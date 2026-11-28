@@ -37,7 +37,12 @@ and `osdwspr` (`wspr::osdwspr::tests`); each was seen to fail with its change ta
 (predicted 5.6 ms, +-2 %), agreement 44 of 44, decoded 6 of 44, stack free 46 544 B (unchanged). `ft8-stage-bench` stage 3 with the capped OSD: decodes
 11 / 5 / 5 and BP passes 1 240 / 951 / 995 as before, 763 / 646 / 648 ms against 774 / 705 / 660.
 
-## WSPR against beta11's `wsprd` (not ported yet)
+## B2: WSPR's `-e` applied once (`0d77a1b5a`; ported)
+
+`wspr/decode.rs`: the window is shifted by `-e` before the first search and no longer again before every later pass. The three cases below that it explains (`f_e45`, `far_e10`,
+`far_B_e10`) are beta11's in `tests/fixtures/wsprd_beta6/` (`SOURCE` says so): they **failed before the change and pass after it**, the other 29 parity cases did not move.
+
+## WSPR against beta11's `wsprd`
 
 `scripts/wsprd/gen_fixtures.sh` run with beta11's `wsprd` (its own procedure: the hash table of `f` seeds the `pre*` cases, `t3*` and `far*` run on the synthetic
 recordings of `gen_wsprd_t3_wav`): **24 of the 28 cases are identical to `wsprd_beta6`**. The four that are not:

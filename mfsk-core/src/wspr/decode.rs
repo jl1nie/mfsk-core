@@ -1189,7 +1189,7 @@ pub(crate) struct ScanDepth {
     /// them in `wsprd`'s order (the first 200 local maxima, then `-d`'s). `None` is this
     /// crate's own (the strongest `max_candidates`, no window).
     pub freq_window: Option<(f32, f32)>,
-    /// `-e` (`wsprd.c:1172-1176`): added to the window, once per pass the loop runs.
+    /// `-e` (`wspr_decoder.c`, beta11; `wsprd.c:1172-1176` in beta6 added it on every pass): added to the window once.
     pub dial_error_hz: f64,
 }
 
@@ -1837,11 +1837,10 @@ pub(super) fn decode_scan_inner(
     // at the right (freq, dt) for weak signals next to strong ones
     // (W5BIT, W3BI). See `coarse_baseband.rs`.
     let max_drift = 4i32;
-    // `wsprd.c:1172-1176`: `fmin += dialfreq_error; fmax += dialfreq_error;` runs **once per
-    // pass the loop executes**, inside it, so with `-e` the window drifts by `-e` more every
-    // pass: ported as it is (a deliberate faithful port of what looks like an upstream
-    // oversight). On the golden `-e 45` shows it: the final pass's window starts at +25 Hz
-    // and so loses G8VDQ (-35 Hz), where shifting once would keep it (fixture `f_e45`).
+    // The dial-frequency error (`-e`) moves the window **once**, before the first search and for every pass alike: beta11's `wspr_decoder.c` adds it to the bounds when it
+    // makes them (`search_low_hz - center + dialfreq_error`; `0d77a1b5a`, "keep calibrated search bounds stable across passes"). beta6's `wsprd.c:1172-1176` did
+    // `fmin += dialfreq_error; fmax += dialfreq_error;` inside the pass loop, so the window moved by `-e` more every pass; this port reproduced that on purpose and
+    // measured it (`-e 45` lost `G8VDQ` at -35 Hz because the final pass's window started at +25 Hz; fixtures `f_e45`, `far_e10`). Those three cases are beta11's now.
     let mut window = depth.freq_window;
     let shift_window = |w: &mut Option<(f32, f32)>| {
         if let Some((lo, hi)) = w {
@@ -1994,7 +1993,6 @@ pub(super) fn decode_scan_inner(
         let pass_cands = match first_pass_cands.take() {
             Some(c) => c,
             None => {
-                shift_window(&mut window);
                 let mut c = super::coarse_baseband::coarse_baseband_ext(
                     &idat,
                     &qdat,

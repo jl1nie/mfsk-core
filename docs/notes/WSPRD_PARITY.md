@@ -32,7 +32,7 @@ old order-2 sweep matches none of them. So `osdwspr.f90` and `indexx.f90` (whose
 | 1 | `-s` (npasses 1, no subtraction) | did not exist |
 | 2 | `ipass==1 && ndecodes_pass==0 && npasses>2` | `-B` stopped after an empty pass 0; the C keeps pass 1. Unobservable with a fixed window (pass 1 on unchanged data finds nothing), observable with `-e`, which moves the window between the passes: fixture `far_B_e10` (a call at f1 -126 Hz, outside the window on pass 0, inside on pass 1) |
 | 3 | `ndepth >= 0` | OSD always on, final pass only, its own algorithm; now `-o`, every rung of every pass, `osdwspr` |
-| 4 | `fmin`/`fmax` -110..110, `-w` ±150, `fmin += dialfreq_error` | no window; the C adds `-e` **inside the pass loop**, so it accumulates (window `-110+e`, `-110+2e`, `-110+3e`): ported and marked |
+| 4 | `fmin`/`fmax` -110..110, `-w` ±150, `fmin += dialfreq_error` | no window; beta6's C added `-e` **inside the pass loop**, so it accumulated (window `-110+e`, `-110+2e`, `-110+3e`): ported and marked; **beta11 (`0d77a1b5a`) applies it once** and so does the port now (the `-e` cases `f_e45`, `far_e10`, `far_B_e10` are beta11's) |
 | 5 | `-z` | constant |
 | 6 | `if (quickmode) break` | already matched |
 
@@ -59,7 +59,7 @@ Run with the final tree, one mutation at a time, `cargo test --release --test ws
 | `-o -1` is none | run OSD at depth 0 | `pre` |
 | window | ignore `freq_span_hz` | `f_e60` |
 | default span | ±50 instead of ±110 | every case on the default span except `f_w` (ND6P at -98 Hz is lost), including `f_B`, `f_q`, `f_e45`, `far_*` (re-run with them present) |
-| `-e` accumulation | shift the window once | `f_e45`, `far_B_e10`, `far_e10` |
+| `-e` accumulation (beta6's; ported until beta11 fixed it) | shift the window once (what beta6's C should have done, and beta11's does) | `f_e45`, `far_B_e10`, `far_e10` |
 | `-B` keeps pass 1 | skip it after an empty pass 0 for `-B` too | `far_B_e10` |
 | `-e` implies the span | no implied window | `dial_error_implies_the_span` |
 | subtraction centre | `1500 + f1` through `float` | `f_z040`, `f_C500_o4_d`, `pre_C500_o4_d` |

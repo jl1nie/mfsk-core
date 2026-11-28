@@ -1216,8 +1216,8 @@ replaces that one setting of the depth's mapping (`-qB` / `-C 500 -o 4` / `+ -d`
 of every pass, accepting only what the callsign table holds, `wsprd.c:1462-1468`, a depth above 5 is 5; `Crate`, the
 default, is the depth's own order-2 OSD on the final pass, which matches none of `wsprd -o 0..5`), `freq_span_hz` (`fmin` /
 `fmax`, `wsprd.c:781`, `-w` is ±150; it also selects candidates in `wsprd`'s order, so `search.max_candidates` then means the
-first N spectral peaks in frequency order, then the window, not the strongest N), `dial_error_hz` (`-e`; shifts the window once
-per pass the loop runs, as `wsprd.c:1172-1176` does; it implies `wsprd`'s ±110 Hz window when `freq_span_hz` is unset),
+first N spectral peaks in frequency order, then the window, not the strongest N), `dial_error_hz` (`-e`; shifts the window once,
+as WSJT-X v3.3.0-beta11 does (beta6's `wsprd.c:1172-1176` shifted it again on every pass); it implies `wsprd`'s ±110 Hz window when `freq_span_hz` is unset),
 `fano_bias` (`-z`, default 0.45), `replica_from_text` and `wsprd_gates`. `replica_from_text` reproduces how `wsprd` subtracts
 (`wsprd.c:1497-1503`): it rebuilds the signal from the *printed text*, so a Type 3 whose call is not in the table
 (`<...>`) is subtracted as the codeword of `nhash("...")`, the wrong one, its `nhardmin` is counted against that, a text the

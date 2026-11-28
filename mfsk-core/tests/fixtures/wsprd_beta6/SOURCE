@@ -1,2 +1,3 @@
 wsprd 7255454d37c4c834dc88869bce810e39df91582b (v3.3.0-beta6, scripts/wsprd/build_wsprd.sh)
 input embedded-poc/assets/golden/wspr/150426_0918.wav sha256 0f1e41e6a94fefd3df9efd8234dd6342dfd7e6675700f70e79e69eec955537da
+cases f_e45, far_e10, far_B_e10: wsprd d3603460ce6b92aa5e7c4968caf6ab897572f129 (v3.3.0-beta11, scripts/wsprd/build_wsprd.sh), 2026-11-29: B2 (0d77a1b5a), the dial correction applied once, not on every pass. The other 25 cases are byte-identical between beta6 and beta11 except t3 (A2, the fifth metric trial, not ported yet: still beta6's).

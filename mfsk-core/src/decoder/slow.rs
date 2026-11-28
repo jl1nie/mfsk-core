@@ -120,11 +120,9 @@ mod wspr_impl {
         /// them, and only then the window; the default is the strongest N of the whole
         /// baseband. `None` keeps this crate's.
         pub freq_span_hz: Option<(f32, f32)>,
-        /// `dialfreq_error` (`-e`, `wsprd.c:1172-1176`, Hz): added to the window once per pass
-        /// the loop runs, as `wsprd` does (the window is `-110 + e`, `-110 + 2e`, ...). Because
-        /// `wsprd` always has a window, `Some` here without `freq_span_hz` means `wsprd`'s
-        /// +/-110 Hz one. The printed frequency's own correction, `dialfreq - e * 1e-6`, is
-        /// the caller's, in the dial it gives `mfsk_core::wspr::wsprd_fmt`.
+        /// `dialfreq_error` (`-e`, Hz): added to the window **once**, so it is `-110 + e` on every pass (WSJT-X v3.3.0-beta11, `0d77a1b5a`; beta6's `wsprd.c:1172-1176`
+        /// added it again on every pass: `-110 + e`, `-110 + 2e`, ...). Because `wsprd` always has a window, `Some` here without `freq_span_hz` means `wsprd`'s
+        /// +/-110 Hz one. The printed frequency's own correction, `dialfreq - e * 1e-6`, is the caller's, in the dial it gives `mfsk_core::wspr::wsprd_fmt`.
         pub dial_error_hz: Option<f64>,
         /// The subtraction replica and `unpk_` limits of `wsprd` (`wsprd.c:1497-1503`).
         /// `wsprd` rebuilds the signal it subtracts from the **printed text**: a Type 3 call

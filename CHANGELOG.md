@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### WSPR: the dial correction (`-e`) shifts the search window once (WSJT-X v3.3.0-beta11 `0d77a1b5a`; #767 B2; host)
+
+- **What**: beta6's `wsprd` added `-e` to `fmin` / `fmax` on every pass, so the window drifted by `-e` each pass; this port reproduced it on purpose. beta11 applies it once, and so does `wspr::decode` now (`WsprExtras::with_dial_error_hz`: the window is `-110 + e` on every pass).
+- **Measured**: against beta11's own `wsprd` (`scripts/wsprd/gen_fixtures.sh` run with it): of the 28 parity cases three change, all `-e` (`f_e45` gains `G8VDQ` at -23 dB, `far_e10` / `far_B_e10` lose `K1ABC`); those three are beta11's now, failed before and pass after; the other 29 tests are unchanged. `docs/notes/WSJTX_BETA11_PORT.md`.
+
 ### OSD: the missed-pivot fix of WSJT-X v3.3.0-beta11 (`08534063d`, `fd0fe8fc6`; #767 B1; host + CoreS3)
 
 - **What**: when the OSD's bounded pivot search (`id..k+20`) leaves the basis nonsystematic, candidates are scored by the encoded word's own distance, not the shortcut that misstated it and could make a better candidate lose. `osd_npre` (FT8 / FT4 / FST4), `osd_emb` (the CoreS3's) and `wspr::osdwspr`.

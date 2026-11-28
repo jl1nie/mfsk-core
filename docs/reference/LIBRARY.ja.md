@@ -1146,7 +1146,7 @@ depth の `nvec`）。
 その深さで実行し、コールサイン表にあるものだけを受理する、`wsprd.c:1462-1468`、5 を超える深さは 5。既定の `Crate` は depth 自前の
 最終パスの order-2 OSD で、`wsprd -o 0..5` のどれとも一致しない）、`freq_span_hz`（`fmin` / `fmax`、`wsprd.c:781`、`-w` は ±150。
 候補を `wsprd` の順で選ぶ指定も兼ねるので、`search.max_candidates` は、このとき強い順の N 個ではなく、周波数順の先頭 N 個のスペクトル
-ピーク、その後に窓、の意味になる）、`dial_error_hz`（`-e`。`wsprd.c:1172-1176` と同じく、ループが回るパスごとに窓を 1 回ずらす。
+ピーク、その後に窓、の意味になる）、`dial_error_hz`（`-e`。窓を 1 回だけずらす（WSJT-X v3.3.0-beta11 と同じ。beta6 の `wsprd.c:1172-1176` はパスごとにもう一度ずらしていた）。
 `freq_span_hz` が未設定なら `wsprd` の ±110 Hz の窓を意味する）、`fano_bias`（`-z`、既定 0.45）、`replica_from_text`、`wsprd_gates`。
 `replica_from_text` は `wsprd` の減算（`wsprd.c:1497-1503`）を再現する: 信号を*表示テキスト*から作り直すので、表にない Type 3
 （`<...>`）は `nhash("...")` の符号語、つまり誤った符号語として減算され、`nhardmin` もそれに対して数えられ、作り直しが拒むテキストは
