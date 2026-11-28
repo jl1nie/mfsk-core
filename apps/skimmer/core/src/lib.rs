@@ -1662,7 +1662,7 @@ fn session(
             sync = wait_for_move(&mut c, stop, sync, until_ns)?;
             continue;
         }
-        let Some(p) = plan::plan_of(
+        let Some(mut p) = plan::plan_of(
             &cfg.channels,
             &mask,
             cfg.center_hz,
@@ -1702,6 +1702,15 @@ fn session(
                 .collect(),
             channelizer: channelizer_for(cfg, p.active.len()),
         });
+        // The filter bank takes only some rates (an even M with Fs/M in 20..32 kHz dividing 2Fs: 184 375 S/s has
+        // none). SpyServer's rate is exact, so give the chain the nearest rate it plans and the offset that is left.
+        let mut setup = RateSetup::default();
+        if channelizer_for(cfg, p.active.len()) == Channelizer::Pfb
+            && let Some((nominal, ppm)) = bank_rate(p.rate, p.center_hz)
+        {
+            p.rate = nominal;
+            setup.ppm = ppm;
+        }
         c.set(SET_STREAMING_ENABLED, 1)?;
         match stream(
             &mut c,
@@ -1712,7 +1721,7 @@ fn session(
             sync,
             until_ns,
             &mut wf_bank,
-            &mut RateSetup::default(),
+            &mut setup,
             on_event,
         )? {
             StreamEnd::Stopped => return Ok(End::Stopped),
@@ -2142,6 +2151,16 @@ impl RateSetup {
             acquisition_hz: None,
         }
     }
+}
+
+/// For an exact stream rate the filter bank does not take (an even `M` with `Fs/M` in 20..32 kHz dividing `2Fs`:
+/// 184 375 S/s has none), the nearest rate it does and the offset that is left; `None` when the rate is taken as it is.
+fn bank_rate(rate: u32, center_hz: f64) -> Option<(u32, f64)> {
+    let stream = IqStream::new(rate, center_hz, IqSampleFormat::Cf32);
+    IqReceiver::with_channelizer(stream, Channelizer::Pfb)
+        .is_err()
+        .then(|| mfsk_core::iq::plannable_rate(f64::from(rate)))
+        .flatten()
 }
 
 /// A receiver for the plan's channels, built for the format the server sends.
@@ -2755,6 +2774,21 @@ fn stream_inner(
 
 #[cfg(test)]
 mod tests {
+    /// SpyServer hands over an exact rate; 184 375 S/s (5^5 * 59) has no bank (the filter bank needs an even M
+    /// with Fs/M in 20..32 kHz dividing 2Fs) but plans on the direct path. The session used to end with
+    /// "no small rational ratio from this IQ rate to 12 kHz" and retry forever.
+    #[test]
+    fn bank_rate_replaces_a_rate_the_bank_refuses() {
+        let stream = IqStream::new(184_375, 7.014e6, IqSampleFormat::Cf32);
+        assert!(IqReceiver::with_channelizer(stream, Channelizer::Pfb).is_err());
+        let (nominal, ppm) = bank_rate(184_375, 7.014e6).expect("a nearby rate the bank takes");
+        assert!(ppm.abs() <= 500.0, "{ppm} ppm");
+        let stream = IqStream::new(nominal, 7.014e6, IqSampleFormat::Cf32);
+        assert!(IqReceiver::with_channelizer(stream, Channelizer::Pfb).is_ok());
+        // A rate the bank takes is left alone.
+        assert_eq!(bank_rate(192_000, 7.014e6), None);
+    }
+
     use super::*;
 
     fn rotating() -> Config {

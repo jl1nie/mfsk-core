@@ -7,6 +7,11 @@
 - **What**: `msg::wspr::pack_message` is now beta11's `wspr_pack_message` (a malformed text is refused: 292 of 2 226 corpus messages that rc1's `wqencode` packed, and its 213 aborts and 66 uninitialised reads, are refusals; 6 Type 3 packings change). The decoder subtracts the decoded bits in every mode and gates a Type 1 / 2 whose text the packer refuses (`continue`, no longer `break`). **Removed**: `WsprExtras::replica_from_text` and `with_replica_from_text`.
 - **Measured**: against beta11's C, 2 226 of 2 226 packer messages equal (301 failed before); the parity case `t3` (a -27 dB `W1AW` that beta6's text rebuild hid) is beta11's and passes, the other 32 unchanged; `unpk_` unchanged on 26 046 rows. `docs/notes/WSJTX_BETA11_PORT.md`.
 
+### Skimmer: a SpyServer rate the filter bank does not take no longer ends the session (host)
+
+- **What**: 184 375 S/s (5^5 * 59) gave `no small rational ratio from this IQ rate to 12 kHz` and a retry loop: the bank needs an even `M` with `Fs/M` in 20..32 kHz dividing `2Fs`, which that rate has none of (the direct path plans it, `D=7 L=672 M=1475`). SpyServer's rate is exact, so it never went through `plannable_rate`; it does now when the bank is chosen and refuses the rate (nearest bank rate within 500 ppm, the rest as the rate offset, as for rtl_tcp, #686).
+- **Measured**: test `bank_rate_replaces_a_rate_the_bank_refuses`; not tried against a live SpyServer, and the `Streaming` event before the swap still carries the exact rate.
+
 ### WSPR: the fifth demodulation trial, the seven-symbol fading likelihood (WSJT-X v3.3.0-beta11 `b7cf7fdf7` / `184381a6f`; #767 A2; host)
 
 - **What**: from pass 2 the scan tries five trials (block 1, 2, 3, block 1 normalized, **fading 7**: `wspr::demod::fading_bit_metrics`, in the C's precision). Fano / OSD acceptance unchanged; the embedded top-N path keeps four.
