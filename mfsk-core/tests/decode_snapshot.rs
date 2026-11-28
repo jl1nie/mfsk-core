@@ -114,6 +114,9 @@
 //! then `freq_hz`, `dt_sec`, `snr_db`, `sync_score` as f32 bit patterns in
 //! hex, then `hard_errors` and `pass`. Other families and the IQ path: the
 //! common `Decoded` row, text then `freq_hz`, `dt_sec`, `snr_db` as bits.
+
+// The FT8 cases do not run under `nstep-half` (see `ft8_request_shapes`): what only they use is then unused.
+#![cfg_attr(feature = "nstep-half", allow(unused_imports, dead_code))]
 #![cfg(feature = "full")]
 
 use std::path::PathBuf;
@@ -322,6 +325,10 @@ fn ft8_hint() -> ApHint {
     ApHint::new().with_call1("K1JT")
 }
 
+// Not under `nstep-half` (so not under `fixed-point`, which implies it): the half-step build has 80 ms rows and its own search grid, and FT8's frequency, DT and SNR columns differ from
+// the fixtures by design (measured 2026-11-29: `full,nstep-half,internal-testing` fails exactly these three, `full,internal-testing` passes all 15; row 0 of `ft8_default` -8.85 against
+// -10.40 dB). The fixtures freeze the float path; the half-step numeric path's FT8 is guarded by the recall floors of `scripts/pre-push-check.sh` (issue #359) and `cells_*` tests.
+#[cfg(not(feature = "nstep-half"))]
 #[test]
 fn ft8_request_shapes() {
     let Some(a) = load(FT8_WAV) else { return };
@@ -646,6 +653,10 @@ fn q65_request_shapes() {
 /// 0.12 search (FT8 100-3000 Hz, sync 0.8, 60 candidates; FT4 300-2700 Hz,
 /// sync 1.18, 200). The receiver no longer decodes: one decoder per channel
 /// does, and must reproduce those rows.
+// Not under `nstep-half` (so not under `fixed-point`, which implies it): the half-step build has 80 ms rows and its own search grid, and FT8's frequency, DT and SNR columns differ from
+// the fixtures by design (measured 2026-11-29: `full,nstep-half,internal-testing` fails exactly these three, `full,internal-testing` passes all 15; row 0 of `ft8_default` -8.85 against
+// -10.40 dB). The fixtures freeze the float path; the half-step numeric path's FT8 is guarded by the recall floors of `scripts/pre-push-check.sh` (issue #359) and `cells_*` tests.
+#[cfg(not(feature = "nstep-half"))]
 #[test]
 fn iq_receiver_rows() {
     use common::iq::{add_into, interleave, synth_iq};
@@ -743,6 +754,8 @@ mod via_decoder {
         t
     }
 
+    // Not under `nstep-half`: see `ft8_request_shapes`.
+    #[cfg(not(feature = "nstep-half"))]
     #[test]
     fn ft8() {
         use mfsk_core::decoder::Ft8Extras;

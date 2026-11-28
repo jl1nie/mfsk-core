@@ -13,6 +13,9 @@ use mfsk_core::ft8::decode_block::{
 };
 use mfsk_core::msg::wsjt77::unpack77;
 
+/// A worker's memory: the 79 x 8 spectra staging and the BP scratch.
+type Staging = (Box<[[Cmplx<f32>; 8]; 79]>, Box<Ft8BpScratch>);
+
 fn audio(name: &str) -> Vec<i16> {
     let p = format!(
         "{}/../embedded-poc/assets/{name}.wav",
@@ -261,7 +264,7 @@ fn a_round_shared_by_two_workers_equals_the_sequential_round() {
     let tables = CellTables::new();
     let rate = Ft8Rate::Hz8000;
     let search = GatedSearch::new(200.0, 3000.0, 1.3, 30);
-    let mk = || -> (Box<[[Cmplx<f32>; 8]; 79]>, Box<Ft8BpScratch>) {
+    let mk = || -> Staging {
         (
             vec![[Cmplx::<f32>::default(); 8]; 79].try_into().unwrap(),
             Box::new(Ft8BpScratch::new()),
@@ -484,7 +487,7 @@ fn a_worker_skips_variant_d_under_its_score_floor() {
 fn the_gate_skips_hopeless_candidates_and_nothing_that_decodes() {
     use mfsk_core::ft8::decode_block::CELLS_GATE;
     let tables = CellTables::new();
-    let mk = || -> (Box<[[Cmplx<f32>; 8]; 79]>, Box<Ft8BpScratch>) {
+    let mk = || -> Staging {
         (
             vec![[Cmplx::<f32>::default(); 8]; 79].try_into().unwrap(),
             Box::new(Ft8BpScratch::new()),
@@ -548,7 +551,7 @@ fn the_osd_gate_skips_hopeless_candidates_and_saves_osd_runs() {
         ..DecodeDepth::EMBEDDED
     };
     let tables = CellTables::new();
-    let mk = || -> (Box<[[Cmplx<f32>; 8]; 79]>, Box<Ft8BpScratch>) {
+    let mk = || -> Staging {
         (
             vec![[Cmplx::<f32>::default(); 8]; 79].try_into().unwrap(),
             Box::new(Ft8BpScratch::new()),
@@ -606,7 +609,7 @@ fn osd_seeds_ad_decodes_what_the_ten_runs_do() {
         ..DecodeDepth::EMBEDDED
     };
     let tables = CellTables::new();
-    let mk = || -> (Box<[[Cmplx<f32>; 8]; 79]>, Box<Ft8BpScratch>) {
+    let mk = || -> Staging {
         (
             vec![[Cmplx::<f32>::default(); 8]; 79].try_into().unwrap(),
             Box::new(Ft8BpScratch::new()),
@@ -897,7 +900,7 @@ fn the_osd_pass_split_between_two_workers_equals_one_workers() {
         ..DecodeDepth::EMBEDDED
     };
     let tables = CellTables::new();
-    let mk = || -> (Box<[[Cmplx<f32>; 8]; 79]>, Box<Ft8BpScratch>) {
+    let mk = || -> Staging {
         (
             vec![[Cmplx::<f32>::default(); 8]; 79].try_into().unwrap(),
             Box::new(Ft8BpScratch::new()),
@@ -982,7 +985,7 @@ fn a_worker_that_reserved_the_osd_memory_decodes_the_same() {
         ..DecodeDepth::EMBEDDED
     };
     let tables = CellTables::new();
-    let mk = || -> (Box<[[Cmplx<f32>; 8]; 79]>, Box<Ft8BpScratch>) {
+    let mk = || -> Staging {
         (
             vec![[Cmplx::<f32>::default(); 8]; 79].try_into().unwrap(),
             Box::new(Ft8BpScratch::new()),
@@ -1063,7 +1066,7 @@ fn the_presets_are_the_chains_they_stand_for() {
 
         let (cands, mut cells) =
             coarse_sync_gated_cells(&mut SliceSource(&a), Ft8Rate::Hz8000, &search, 1).unwrap();
-        let mk = || -> (Box<[[Cmplx<f32>; 8]; 79]>, Box<Ft8BpScratch>) {
+        let mk = || -> Staging {
             (
                 vec![[Cmplx::<f32>::default(); 8]; 79].try_into().unwrap(),
                 Box::new(Ft8BpScratch::new()),

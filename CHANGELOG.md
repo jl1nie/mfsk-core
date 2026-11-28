@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Tests: what does not run under `fixed-point` (`nstep-half`) (host; test-only)
+
+- `decode_snapshot`'s three FT8 cases and `ft8_real_recordings_vs_jt9` freeze / compare the float path's output; the half-step build (`nstep-half`, implied by `fixed-point`) searches on 80 ms rows and differs from them by design. Measured: `full,nstep-half` fails exactly those, 20 of 23 of the second **on `bcfa853c` too**; `full,internal-testing` passes all. They are not compiled under `nstep-half` (FT8's `fixed-point` floors stay in `pre-push-check.sh`). `cells_worker_reuse`'s `type_complexity` lints fixed.
+
 ### CoreS3: the partner's AP decode on core 1 (embedded; measured on the board)
 
 - **What**: the activator says what the partner is expected to send (`PartnerStage`), `QsoStep` remembers where the partner was, and from the 14th second of a reply-deadline slot core 1 runs `decode_partner` on a copy of the cells; the window path folds the result in at the end of the slot. **Measured** (wav_sim): 245-248 ms on core 1, the window path unchanged (382-390 ms after the end), SIC every slot, the rung's stack 0.4 KB. The gain itself is not shown in the app (simulated band: the partner decodes anyway). `FT8_WINDOW_AND_COARSE_DESIGN.md` section 35.

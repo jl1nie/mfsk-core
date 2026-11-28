@@ -34,7 +34,11 @@
 //! -0.4..+0.5 dB; the largest are `websdr_test7`'s `LZ2KV PE0TS 73` (+3.4) and `CU2DX SP6DXH -19` (+2.2).
 //! Until #747 the FT8 baseline was fitted over 0-6000 Hz instead of the decode band, which left 8 rows
 //! 4-6.4 dB off, clustered by recording (SD 1.29).
-#![cfg(feature = "fft-rustfft")]
+//!
+//! Not under `nstep-half` (so not under `fixed-point`, which implies it): the half-step build searches on 80 ms rows and not `sync8.f90`'s lag grid, so the faithful pipeline's decodes
+//! differ from `jt9`'s and from the attested list above by design (measured 2026-11-29: `full,fixed-point,internal-testing` fails 20 of the 23 tests, **the same 20 on `bcfa853c`, before
+//! the AP rung**; `full,internal-testing` passes all). What guards FT8 under `fixed-point` is `scripts/pre-push-check.sh`'s recall floors (issue #359).
+#![cfg(all(feature = "fft-rustfft", not(feature = "nstep-half")))]
 
 #[allow(dead_code)]
 mod common;
