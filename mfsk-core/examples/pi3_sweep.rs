@@ -216,7 +216,7 @@ fn hybrid2(spec: &str, audio: &[i16]) -> Vec<String> {
     }
     let sent0 = failed.first().map_or(0, |f| f.len().min(n1));
     let known_list: Vec<_> = {
-        let mut v: Vec<_> = results.iter().cloned().collect();
+        let mut v: Vec<_> = results.to_vec();
         v.sort_by(|a, b| b.snr_db.total_cmp(&a.snr_db));
         if let Some(p) = near_hz {
             v.retain(|k| open.iter().any(|c| (c.freq_hz - k.freq_hz).abs() <= p));

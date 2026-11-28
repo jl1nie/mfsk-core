@@ -303,10 +303,15 @@ pub(crate) fn osdwspr(ss: &[f32; N], ndeep: i32) -> OsdOut {
     }
 
     // Gaussian elimination so the first K ordered columns are the identity. The Fortran
-    // looks for a pivot in columns `id .. K+20` and carries on without one.
+    // looks for a pivot in columns `id .. K+20` and carries on without one. `systematic`
+    // (v3.3.0-beta11 `osdwspr.f90`, `fd0fe8fc6`): every row found its pivot; if not, the
+    // candidates are scored by the encoded word's own distance, not the shortcut.
+    let mut systematic = true;
     for id in 0..K {
+        let mut pivoted = false;
         for icol in id..(K + 20).min(N) {
             if genmrb[id][icol] == 1 {
+                pivoted = true;
                 if icol != id {
                     for row in 0..K {
                         genmrb[row].swap(id, icol);
@@ -323,6 +328,9 @@ pub(crate) fn osdwspr(ss: &[f32; N], ndeep: i32) -> OsdOut {
                 }
                 break;
             }
+        }
+        if !pivoted {
+            systematic = false;
         }
     }
 
@@ -414,7 +422,13 @@ pub(crate) fn osdwspr(ss: &[f32; N], ndeep: i32) -> OsdOut {
                             nx[i] = ce[i] ^ hdec[i];
                         }
                         let mut s = 0f32;
-                        let dd = if n1u == flag {
+                        let dd = if !systematic {
+                            // `dd=sum(nxor*absrx)`
+                            for i in 0..N {
+                                s += f32::from(nx[i]) * absrx[i];
+                            }
+                            s
+                        } else if n1u == flag {
                             for i in 0..N - K {
                                 s += f32::from(e2sub[i]) * absrx[K + i];
                             }
@@ -520,5 +534,98 @@ pub(crate) fn osdwspr(ss: &[f32; N], ndeep: i32) -> OsdOut {
         cw: out,
         nhardmin,
         dmin,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/osd_upstream");
+
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+    }
+
+    /// The inputs that **miss a pivot** (WSJT-X v3.3.0-beta11 `fd0fe8fc6`, issue #767), written by hand (`-- --ignored`): the generator's rows are light codewords (weight
+    /// <= N-(K+20) = 92), and one whose support is the least reliable positions vanishes on the K+20 most reliable columns, so a row finds no pivot. The signs follow a random
+    /// codeword with a few flips; one record in five is a control with no light support. Format: `scripts/osd-upstream/run.sh wspr`.
+    #[test]
+    #[ignore = "writes the fixture's input: run by hand, then run.sh wspr on beta11 for the output"]
+    fn write_pivot_inputs() {
+        let g = generator();
+        let mut rng = Rng(0x0057_5052_0001);
+        let count = 300usize;
+        let mut out = Vec::new();
+        out.extend_from_slice(&(count as i32).to_le_bytes());
+        for i in 0..count {
+            let control = i % 5 == 4;
+            let mut x = [0u8; N];
+            for row in g.iter() {
+                if rng.next() & 1 == 1 {
+                    for j in 0..N {
+                        x[j] ^= row[j];
+                    }
+                }
+            }
+            let light = &g[rng.below(K)];
+            let ndeep = 1 + (i % 3) as i32;
+            out.extend_from_slice(&ndeep.to_le_bytes());
+            for j in 0..N {
+                let support = !control && light[j] == 1;
+                let mag = if support {
+                    1 + rng.below(15)
+                } else {
+                    30 + rng.below(98)
+                } as f32;
+                let flip = rng.below(40) == 0 || support && rng.below(2) == 0;
+                let bit = x[j] ^ u8::from(flip);
+                let v = if bit == 1 { mag } else { -mag };
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        let dir = std::env::var("OSD_PIVOT_OUT").unwrap_or_else(|_| "/tmp".into());
+        std::fs::write(format!("{dir}/osdwspr_pivot_in.bin"), out).unwrap();
+    }
+
+    /// `osdwspr` against v3.3.0-beta11's own `osdwspr.f90` (`scripts/osd-upstream/run.sh wspr`, gfortran, release flags) on the inputs that miss a pivot: the same codeword,
+    /// `nhardmin` and `dmin` on every record. 300 records; v3.2.0-rc1 gives another answer on some of them (counted in the CHANGELOG). **Fails if** the port scores a
+    /// nonsystematic basis by the shortcut.
+    #[test]
+    fn missed_pivots_give_upstream_answers() {
+        let d = std::fs::read(format!("{DIR}/osdwspr_pivot_in.bin")).unwrap();
+        let o = std::fs::read(format!("{DIR}/osdwspr_pivot_out.bin")).unwrap();
+        let count = i32::from_le_bytes(d[0..4].try_into().unwrap()) as usize;
+        let (ri, ro) = (4 + 4 * N, 8 + N);
+        assert_eq!(d.len(), 4 + count * ri);
+        assert_eq!(o.len(), count * ro);
+        for i in 0..count {
+            let r = &d[4 + i * ri..4 + (i + 1) * ri];
+            let q = &o[i * ro..(i + 1) * ro];
+            let ndeep = i32::from_le_bytes(r[0..4].try_into().unwrap());
+            let mut ss = [0f32; N];
+            for (x, c) in ss.iter_mut().zip(r[4..].as_chunks::<4>().0) {
+                *x = f32::from_le_bytes(*c);
+            }
+            let got = osdwspr(&ss, ndeep);
+            let nhardmin = i32::from_le_bytes(q[0..4].try_into().unwrap());
+            let dmin = f32::from_le_bytes(q[4..8].try_into().unwrap());
+            assert_eq!(
+                &got.cw[..],
+                &q[8..],
+                "record {i} (ndeep {ndeep}): another codeword"
+            );
+            assert_eq!(got.nhardmin, nhardmin, "record {i}: nhardmin");
+            assert_eq!(got.dmin, dmin, "record {i}: dmin");
+        }
     }
 }

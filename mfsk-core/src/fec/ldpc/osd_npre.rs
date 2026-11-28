@@ -1,6 +1,6 @@
 //! The ordered-statistics decoder WSJT-X runs on its LDPC codes, ported line
 //! for line from `lib/ft8/osd174_91.f90` and `lib/fst4/osd240_101.f90`
-//! (v3.2.0-rc1) — the two files are the same algorithm on a different
+//! (v3.2.0-rc1; the missed-pivot scoring of v3.3.0-beta11) — the two files are the same algorithm on a different
 //! generator — for the `nord = 1` depths every mode here calls: `ndeep = 2`
 //! (`npre1`) and `ndeep = 3` (`npre1` + `npre2`).
 //!
@@ -10,6 +10,9 @@
 //!   into position `id` (`osd174_91.f90:86-107`). That is not the textbook
 //!   "first `k` independent columns", and a row with no pivot in the window
 //!   is left un-eliminated, as upstream leaves it ("beware").
+//!   Since v3.3.0-beta11 (`08534063d`) upstream scores the candidates of such a
+//!   nonsystematic basis by the encoded word's own distance, not the shortcut
+//!   (`d1 + sum(e2 * absrx(k+1:N))`): so does this (`systematic`).
 //! - Every distance is upstream's own expression, summed in upstream's order,
 //!   so `dd < dmin` ties break as they do there.
 //! - `npre2`'s hash lookup keeps `fetchit91`'s state across calls, and a pair
@@ -290,6 +293,10 @@ pub fn osd_npre<P: LdpcParams>(
     let mut dmin = weighted(&mismatch(&c0), &all, absrx);
     let mut cw = c0;
 
+    // The basis is systematic when every row found its pivot in `id..k+20` (v3.3.0-beta11 `osd174_91.f90` `systematic`, `osd240_101.f90`: `08534063d`). Without it the
+    // shortcut below, which charges only for the intended message flips and the parity, misstates a candidate's distance and a better one can lose.
+    let systematic = all_pivoted;
+
     // ── nord = 1, npre1 = 1 (`osd174_91.f90:177-228`) ──────────────────
     for iflag in (0..k).rev() {
         // Every pattern below contains `iflag`.
@@ -305,7 +312,12 @@ pub fn osd_npre<P: LdpcParams>(
         // `nd1kpt = sum(e2sub(1:nt)) + 1; if (nd1kpt .le. ntheta)`
         let e2sub_w = win(&e2sub);
         if e2sub_w.count_ones() < depth.ntheta {
-            let dd = d1 + weighted(&e2sub, &parity, absrx);
+            // `if(.not.systematic) dd=sum(nxor*absrx)` (beta11, `08534063d`): the whole word's own distance; `e2sub` is its mismatch with `hdec`.
+            let dd = if systematic {
+                d1 + weighted(&e2sub, &parity, absrx)
+            } else {
+                weighted(&e2sub, &all, absrx)
+            };
             if dd < dmin {
                 dmin = dd;
                 cw = ce1;
@@ -328,7 +340,11 @@ pub fn osd_npre<P: LdpcParams>(
             } else {
                 0.0
             };
-            let dd = d1 + x + weighted(&e2, &parity, absrx);
+            let dd = if systematic {
+                d1 + x + weighted(&e2, &parity, absrx)
+            } else {
+                weighted(&e2, &all, absrx)
+            };
             if dd < dmin {
                 dmin = dd;
                 cw = ce;

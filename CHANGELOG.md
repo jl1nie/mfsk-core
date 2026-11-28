@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### OSD: the missed-pivot fix of WSJT-X v3.3.0-beta11 (`08534063d`, `fd0fe8fc6`; #767 B1; host + CoreS3)
+
+- **What**: when the OSD's bounded pivot search (`id..k+20`) leaves the basis nonsystematic, candidates are scored by the encoded word's own distance, not the shortcut that misstated it and could make a better candidate lose. `osd_npre` (FT8 / FT4 / FST4), `osd_emb` (the CoreS3's) and `wspr::osdwspr`.
+- **Measured**: against beta11's own Fortran on inputs that miss a pivot (rc1 differs on 142 of 300 FT8, 102 of 200 FST4, 120 of 300 WSPR records): equal on all, failing before. Real LLRs: 0 of about 500 miss one; `jt9` beta11 prints the same 402 + 2 lines as beta6 on the golden corpora. CoreS3 `ft8-osd-bench` 5 106 us a call (5 131 before), 44 of 44 equal, stack unchanged. `docs/notes/WSJTX_BETA11_PORT.md`.
+
 ### Tests: what does not run under `fixed-point` (`nstep-half`) (host; test-only)
 
 - `decode_snapshot`'s three FT8 cases and `ft8_real_recordings_vs_jt9` freeze / compare the float path's output; the half-step build (`nstep-half`, implied by `fixed-point`) searches on 80 ms rows and differs from them by design. Measured: `full,nstep-half` fails exactly those, 20 of 23 of the second **on `bcfa853c` too**; `full,internal-testing` passes all. They are not compiled under `nstep-half` (FT8's `fixed-point` floors stay in `pre-push-check.sh`). `cells_worker_reuse`'s `type_complexity` lints fixed.

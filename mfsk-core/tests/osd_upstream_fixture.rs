@@ -9,7 +9,8 @@
 //! threshold), every one upstream decodes plus a sample of the rest, and
 //! synthetic codewords with and without an a-priori mask, at `ndeep` 2 and 3.
 //! The outputs are upstream's, from `scripts/osd-upstream/run.sh` (gfortran,
-//! release flags, v3.2.0-rc1); re-running it on the inputs reproduces them
+//! release flags, v3.2.0-rc1; v3.3.0-beta11 gives the same on these: its change is the
+//! `*_pivot` inputs below); re-running it on the inputs reproduces them
 //! byte for byte. The full set behind the subset (16 230 + 2 630 inputs)
 //! agreed as well.
 
@@ -104,29 +105,47 @@ fn check(name: &str, n: usize, run: impl Fn(&Case, Option<&[bool]>) -> Option<(V
     );
 }
 
+fn run174(c: &Case, mask: Option<&[bool]>) -> Option<(Vec<u8>, u32)> {
+    let depth = if c.ndeep == 3 {
+        NDEEP3_174_91
+    } else {
+        NDEEP2_174_91
+    };
+    osd_npre::<Ldpc174_91Params>(&c.llr, depth, None, mask, Some(check_crc14))
+        .map(|r| (r.codeword, r.hard_errors))
+}
+
+fn run240(c: &Case, mask: Option<&[bool]>) -> Option<(Vec<u8>, u32)> {
+    // `osd240_101.f90`: `ntheta = 12` at both depths, `ntau = 14` at 3.
+    let depth = NpreDepth {
+        ntheta: 12,
+        npre2: c.ndeep == 3,
+        ntau: 14,
+    };
+    osd_npre::<Ldpc240_101Params>(&c.llr, depth, Some(FST4_PC), mask, Some(crc24_ok))
+        .map(|r| (r.codeword, r.hard_errors))
+}
+
 #[test]
 fn osd174_91_matches_upstream() {
-    check("osd174_91", 174, |c, mask| {
-        let depth = if c.ndeep == 3 {
-            NDEEP3_174_91
-        } else {
-            NDEEP2_174_91
-        };
-        osd_npre::<Ldpc174_91Params>(&c.llr, depth, None, mask, Some(check_crc14))
-            .map(|r| (r.codeword, r.hard_errors))
-    });
+    check("osd174_91", 174, run174);
+}
+
+/// Inputs that **miss a pivot** (`tests/osd_pivot_gen.rs`), against v3.3.0-beta11's `osd174_91` (`08534063d`: when the pivot search leaves the basis nonsystematic the
+/// candidates are scored by the encoded word's own distance). 300 records, 60 of them controls; v3.2.0-rc1 gives another answer on 142 of them (the decode / no decode
+/// outcome on 34), the controls agree. **Fails if** the port scores a nonsystematic basis by the shortcut.
+#[test]
+fn osd174_91_pivot_matches_upstream() {
+    check("osd174_91_pivot", 174, run174);
 }
 
 #[test]
 fn osd240_101_matches_upstream() {
-    check("osd240_101", 240, |c, mask| {
-        // `osd240_101.f90`: `ntheta = 12` at both depths, `ntau = 14` at 3.
-        let depth = NpreDepth {
-            ntheta: 12,
-            npre2: c.ndeep == 3,
-            ntau: 14,
-        };
-        osd_npre::<Ldpc240_101Params>(&c.llr, depth, Some(FST4_PC), mask, Some(crc24_ok))
-            .map(|r| (r.codeword, r.hard_errors))
-    });
+    check("osd240_101", 240, run240);
+}
+
+/// The same for FST4's `osd240_101` at `Keff = 91` (v3.3.0-beta11's `08534063d`): 200 records, 40 controls; rc1 differs on 102 (the outcome on 19).
+#[test]
+fn osd240_101_pivot_matches_upstream() {
+    check("osd240_101_pivot", 240, run240);
 }

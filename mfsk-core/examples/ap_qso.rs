@@ -703,9 +703,9 @@ fn a8cells(trials: u64, cal: u64, fa: u64) {
                     let mut veto = 0u32;
                     for sym in (7..36).chain(43..72) {
                         let (mut mx, mut at) = (0f32, 0usize);
-                        for t in 0..8 {
-                            if sh[sym][t] > mx {
-                                (mx, at) = (sh[sym][t], t);
+                        for (t, &v) in sh[sym].iter().enumerate() {
+                            if v > mx {
+                                (mx, at) = (v, t);
                             }
                         }
                         if mx >= 0.7 && at != tones[sym] as usize {
@@ -789,7 +789,8 @@ fn a8cells(trials: u64, cal: u64, fa: u64) {
                 && (y.starts_with('+') || y.starts_with('-'))
                 && y[1..].chars().all(|c| c.is_ascii_digit())
         };
-        let kinds: [(&str, f32, &dyn Fn(&str) -> bool); 2] = [
+        type Kind<'a> = (&'a str, f32, &'a dyn Fn(&str) -> bool);
+        let kinds: [Kind; 2] = [
             ("Rogers", 74.66 + 1.0, &is_rogers),
             ("Report", 78.17 + 1.0, &is_report),
         ];

@@ -273,8 +273,11 @@ pub fn osd174_91_into(
 
     // ── Gaussian elimination, upstream's column-swap search ─────────────
     let upper = (K + PIVOT_WINDOW_SLACK).min(N);
+    // `systematic`: every row found its pivot (beta11 `osd174_91.f90`, `08534063d`); without it a candidate's distance is the encoded word's own.
+    let mut systematic = true;
     for id in 0..K {
         let Some(icol) = (id..upper).find(|&c| bit(&g[id], c)) else {
+            systematic = false;
             continue;
         };
         if icol != id {
@@ -343,10 +346,16 @@ pub fn osd174_91_into(
         let e2sub = mismatch(&ce1);
         let d1 = absrx[iflag];
         let e2sub_w = window(&e2sub);
+        // systematic: `d1 + sum(e2sub over the parity)`; not: `sum(nxor*absrx)`, `e2sub` being the whole word's mismatch
+        let (m1, b1) = if systematic {
+            (&PARITY, d1)
+        } else {
+            (&ALL, 0.0)
+        };
         if e2sub_w.count_ones() < NTHETA
-            && let Some(sum) = weighted_below(&e2sub, &PARITY, absrx, d1, dmin)
+            && let Some(sum) = weighted_below(&e2sub, m1, absrx, b1, dmin)
         {
-            let dd = d1 + sum;
+            let dd = b1 + sum;
             if dd < dmin {
                 dmin = dd;
                 cw = ce1;
@@ -368,8 +377,12 @@ pub fn osd174_91_into(
             } else {
                 0.0
             };
-            let base = d1 + x;
-            if let Some(sum) = weighted_below(&e2, &PARITY, absrx, base, dmin) {
+            let (m2, base) = if systematic {
+                (&PARITY, d1 + x)
+            } else {
+                (&ALL, 0.0)
+            };
+            if let Some(sum) = weighted_below(&e2, m2, absrx, base, dmin) {
                 let dd = base + sum;
                 if dd < dmin {
                     dmin = dd;

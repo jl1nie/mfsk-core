@@ -64,8 +64,19 @@ fn same(
 
 #[test]
 fn the_upstream_fixture_inputs_give_upstream_answers() {
-    let d = std::fs::read(format!("{DIR}/osd174_91_in.bin")).unwrap();
-    let o = std::fs::read(format!("{DIR}/osd174_91_out.bin")).unwrap();
+    fixture("osd174_91");
+}
+
+/// The inputs that miss a pivot (`tests/osd_pivot_gen.rs`, v3.3.0-beta11's `08534063d`): the embedded OSD must score a nonsystematic basis as upstream and `osd_npre` do.
+/// **Fails if** its shortcut is not switched off when a row finds no pivot (it then differs from upstream on about a third of these).
+#[test]
+fn the_pivot_fixture_gives_upstream_answers() {
+    fixture("osd174_91_pivot");
+}
+
+fn fixture(name: &str) {
+    let d = std::fs::read(format!("{DIR}/{name}_in.bin")).unwrap();
+    let o = std::fs::read(format!("{DIR}/{name}_out.bin")).unwrap();
     let n = LDPC_N;
     let count = i32::from_le_bytes(d[0..4].try_into().unwrap()) as usize;
     let (ri, ro) = (4 + n + 4 * n, 8 + n);
