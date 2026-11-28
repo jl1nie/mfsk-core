@@ -1,9 +1,12 @@
 //! A scan for the decode-level effect of WSJT-X v3.3.0-beta11's fifth demodulation trial (the seven-symbol fading likelihood; #767 A2): `#[ignore]`d, run by hand.
 //!
-//! `write_wavs` writes `seed_<n>_<snr>.wav` into `$WSPR_FADE_DIR`: 120 s at 12 kHz, noise (sigma 3000, `i16` units) and one `K1ABC FN42 37` at 1500 Hz from 1 s in,
+//! `write_wavs` writes `s<seed>_m<-snr>.wav` into `$WSPR_FADE_DIR` (`WSPR_FADE_SEEDS`, default 16 seeds; `WSPR_FADE_SNRS`, default `-24,-26,-28,-30`; **`-90` makes noise-only slots**; the
+//! 200 recordings of `docs/notes/WSJTX_BETA11_PORT.md` are 40 seeds at `-29,-30,-31,-32,-33`, its noise-only ones 60 seeds at `-90`): 120 s at 12 kHz, noise (sigma 3000, `i16` units) and one `K1ABC FN42 37` at 1500 Hz from 1 s in,
 //! at `snr` dB in 2500 Hz, **multiplied by a slowly varying complex gain** (Rayleigh-like: two lowpass Gaussian processes of six sinusoids each, below 0.3 Hz), the
-//! channel the trial is built for. `decode_wavs` decodes every `*.wav` of the directory as `wsprd` with no options does and writes `<name>.port.txt` (wsprd's stdout
-//! lines). Run `wsprd` of beta6 and of beta11 on the same files (scripts in the module docs of `docs/notes/WSJTX_BETA11_PORT.md`) and count the decodes of each.
+//! channel the trial is built for. `decode_wavs` decodes every `*.wav` of the directory and writes `<name>.port.txt` (wsprd's stdout lines): as `wsprd` with no options does
+//! (`WsprExtras::wsprd()`, the default here), or, with `WSPR_FADE_EXTRAS=default`, **through this crate's default extras** (its own OSD and float RMS gate), and with
+//! `WSPR_FADE_TABLE=1` from a callsign table that holds `K1ABC`, `W1AW` and `JA1ZZZ` (an OSD codeword is accepted only for a call the table has). Run `wsprd` of beta6 and of
+//! beta11 on the same files, as `docs/notes/WSJTX_BETA11_PORT.md` shows, and count the decodes of each.
 //! The generator uses `f64` `sin` / `cos`: the files are for this scan, not fixtures.
 
 use std::path::PathBuf;
@@ -152,8 +155,25 @@ fn decode_wavs() {
             .iter()
             .map(|c| i16::from_le_bytes(*c))
             .collect();
-        let mut d = Decoder::<Wspr>::new(DecodeParams::for_band((1400.0, 1620.0)))
-            .with_extras(WsprExtras::wsprd());
+        let mut d = Decoder::<Wspr>::new(DecodeParams::for_band((1400.0, 1620.0)));
+        if std::env::var("WSPR_FADE_EXTRAS").as_deref() != Ok("default") {
+            d = d.with_extras(WsprExtras::wsprd());
+        }
+        if std::env::var("WSPR_FADE_TABLE").is_ok() {
+            for (callsign, grid, power_dbm) in [
+                ("K1ABC", "FN42", 37i32),
+                ("W1AW", "FN31", 30),
+                ("JA1ZZZ", "PM95", 20),
+            ] {
+                d.state_mut()
+                    .table_mut()
+                    .record(&mfsk_core::msg::WsprMessage::Type1 {
+                        callsign: callsign.into(),
+                        grid: grid.into(),
+                        power_dbm,
+                    });
+            }
+        }
         let rows = d.decode(&SlotInput::i16(&samples)).rows;
         let results: Vec<_> = rows.into_iter().map(|r| r.native).collect();
         let mut out = String::new();

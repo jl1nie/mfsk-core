@@ -5,7 +5,7 @@
 ### WSPR: the fifth demodulation trial, the seven-symbol fading likelihood (WSJT-X v3.3.0-beta11 `b7cf7fdf7` / `184381a6f`; #767 A2; host)
 
 - **What**: from pass 2 the scan tries five trials (block 1, 2, 3, block 1 normalized, **fading 7**: `wspr::demod::fading_bit_metrics`, in the C's precision). Fano / OSD acceptance unchanged; the embedded top-N path keeps four.
-- **Measured**: soft symbols identical to beta11's `wspr_noncoherent.c` on its own tones (5 records, bit level oracle `tests/wspr_fading_oracle.rs`); on 200 faded-channel recordings (-29..-33 dB) beta6 decodes 120, beta11 **134**, this port **134, the same files**; 0 phantoms in those and in 60 noise-only slots; the 32 parity cases unchanged. Cost not measured. `docs/notes/WSJTX_BETA11_PORT.md`.
+- **Measured**: soft symbols identical to beta11's `wspr_noncoherent.c` on its own tones (5 records, bit level oracle `tests/wspr_fading_oracle.rs`); on 200 faded-channel recordings (-29..-33 dB) beta6 decodes 120, beta11 **134**, this port **134, the same files**; 0 phantoms in those and in 60 noise-only slots, also through the default extras (own OSD, seeded table); the parity cases unchanged plus a new `fade` one (beta11 decodes, beta6 does not; the port equals beta11 on 64 such recordings). Cost not measured. `docs/notes/WSJTX_BETA11_PORT.md`.
 
 ### WSPR: the dial correction (`-e`) shifts the search window once (WSJT-X v3.3.0-beta11 `0d77a1b5a`; #767 B2; host)
 

@@ -40,6 +40,7 @@ CASES=(
   "t3_long|-f 10.1387"
   "far_B_e10|-f 10.1387 -B -e -10"
   "far_e10|-f 10.1387 -e -10"
+  "fade|-f 10.1387"
   "pre|-f 10.1387|f"
   "pre_o0|-f 10.1387 -o 0|f"
   "pre_o1|-f 10.1387 -o 1|f"
@@ -60,11 +61,17 @@ T3WAV="$TMP/250101_0000.wav"
 FARWAV="$TMP/far/250101_0002.wav"; mkdir -p "$TMP/far"
 (cd "$REPO_ROOT" && cargo run -q --release -p mfsk-core --example gen_wsprd_t3_wav \
    --features full,internal-testing -- "$FARWAV" far)
+# `fade`: one `K1ABC FN42 37` under a slow random amplitude envelope (`wspr_t3::build_fade(1, 75)`), -27 dB or so: beta11's fifth demodulation trial decodes it,
+# beta6's four do not.
+FADEWAV="$TMP/fade/250101_0004.wav"; mkdir -p "$TMP/fade"
+(cd "$REPO_ROOT" && cargo run -q --release -p mfsk-core --example gen_wsprd_t3_wav \
+   --features full,internal-testing -- "$FADEWAV" fade 1 75)
 run() { # dir, seed hashtable ('' for none), options...
   local d=$1 seed=$2; shift 2
   local wavsrc=$WAV
   [[ "$(basename "$d")" == t3* ]] && wavsrc=$T3WAV
   [[ "$(basename "$d")" == far* ]] && wavsrc=$FARWAV
+  [[ "$(basename "$d")" == fade* ]] && wavsrc=$FADEWAV
   local wavname; wavname=$(basename "$wavsrc")
   mkdir -p "$d"; cp "$wavsrc" "$d/$wavname"
   if [[ -n "$seed" ]]; then cp "$seed" "$d/hashtable.txt"; fi

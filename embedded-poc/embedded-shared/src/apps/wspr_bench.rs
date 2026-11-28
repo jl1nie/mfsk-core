@@ -30,6 +30,8 @@
 //!   exactly as `wsprd.c:999` does.
 //! - Pass 2's ladder is `[1, 2, 3, 0]` — four rungs, not three. The
 //!   fourth is wsprd's `ib == 4` bit-by-bit rung.
+//!   (WSJT-X v3.3.0-beta11 added a fifth, the seven-symbol fading likelihood: the host's final pass has it, the embedded top-N path
+//!   `wspr-pass2-topn` keeps four, and this bench's budgets are for four.)
 //!
 //! Per-pass totals are logged separately so the plan's
 //! "pass 1 + pass 2" subtotal stays derivable from the same run.

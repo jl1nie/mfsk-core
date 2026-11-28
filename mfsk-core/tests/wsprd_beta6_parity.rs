@@ -56,6 +56,13 @@ fn source(case: &str) -> Option<(Audio, &'static str, &'static str)> {
     if case.starts_with("t3") {
         return Some((Audio::Synthetic(wspr_t3::build()), "250101", "0000"));
     }
+    if case.starts_with("fade") {
+        return Some((
+            Audio::Synthetic(wspr_t3::build_fade(1, 75.0)),
+            "250101",
+            "0004",
+        ));
+    }
     if case.starts_with("far") {
         return Some((Audio::Synthetic(wspr_t3::build_far()), "250101", "0002"));
     }
@@ -245,6 +252,10 @@ cases! {
     t3_long => "t3_long",
     far_b_e10 => "far_B_e10",
     far_e10 => "far_e10",
+    // Synthetic: one `K1ABC FN42 37` under a slow random amplitude envelope, near -27 dB: beta11's fifth demodulation trial (the seven-symbol fading
+    // likelihood) decodes it and beta6's four do not. The fixture is beta11's (the other cases are beta6's, identical in beta11): **fails if** the final pass
+    // does not reach that trial.
+    fade => "fade",
     // Started from the table `f` saved: OSD now has calls to accept.
     pre => "pre",
     pre_o0 => "pre_o0",

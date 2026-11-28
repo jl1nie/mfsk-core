@@ -1,0 +1,2 @@
+0004 -31  0.1  10.140202  0  K1ABC FN42 37 
+<DecodeFinished>

@@ -85,9 +85,9 @@ pub struct WsprResult {
     /// 2 the final one. `ALL_WSPR.TXT` prints it plus one. A skipped pass 1 (`wsprd.c:1065`)
     /// leaves a final-pass decode at 2.
     pub pass: u8,
-    /// `wsprd`'s `decodes[].blocksize` (`blocksize + 3 * bitmetric`): the rung of the
-    /// final pass's ladder that decoded, 1 to 3 coherent symbols, or 4 for the
-    /// bit-by-bit metric (this crate's `nblock` 0).
+    /// `wsprd`'s `decodes[].blocksize` (`wspr_demodulation_legacy_code`, `block_symbols + 3 * normalized`): the rung of the
+    /// final pass's ladder that decoded, 1 to 3 coherent symbols, 4 for the bit-by-bit metric (this crate's `nblock` 0),
+    /// or 7 for the seven-symbol fading likelihood (beta11's fifth trial).
     pub blocksize: u8,
     /// `wsprd`'s `decodes[].jitter` (`ii`): how far, in 375 Hz baseband samples, the
     /// successful demodulation was from the refined alignment, `iifac * k` with `k` in
@@ -781,7 +781,7 @@ fn ladder_decode(
     use crate::engine::{FecCodec, MessageCodec};
     let codec = crate::fec::ConvFano;
     // Pooled across the whole `nblocks` sweep below (up to 3 values in
-    // pass 2) instead of `fano_decode` allocating a fresh `Vec<Node>`
+    // pass 2; the fading rung, 7, takes no scratch) instead of `fano_decode` allocating a fresh `Vec<Node>`
     // scratch per call — see `fano::fano_decode_with_scratch`'s doc
     // comment for why reuse is safe here.
     let mut fano_scratch = crate::fec::conv::fano::FanoScratch::new();
@@ -1125,11 +1125,11 @@ pub(crate) const WSPR_FANO_CYCLE_BUDGET: u64 = 5_000;
 
 /// The rung number of beta11's fifth demodulation trial, the seven-symbol fading likelihood (`demod::fading_bit_metrics`), in the `nblocks` ladder: `[1, 2, 3, 0]` are
 /// wsprd's four (`0` is block size 1 with the alternate bit metric).
-pub const FADING_RUNG: usize = 7;
+pub(crate) const FADING_RUNG: usize = 7;
 
 /// The rungs of the scan's final pass (pass 2 on): beta11's five demodulation trials in `wspr_demodulation.c`'s order, block 1, 2 and 3 by magnitude difference, block 1
 /// normalized (`0`), then the fading likelihood. Passes 0 and 1 try `[1]` only.
-pub const FINAL_PASS_RUNGS: [usize; 5] = [1, 2, 3, 0, FADING_RUNG];
+pub(crate) const FINAL_PASS_RUNGS: [usize; 5] = [1, 2, 3, 0, FADING_RUNG];
 
 /// Which OSD a scan runs, `wsprd`'s `-o` (`wsprd.c:826,1422`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1407,6 +1407,8 @@ pub fn deep_decode_pass2_candidate(
         r.lag,
         r.drift,
         Some(&r.isqs),
+        // **A divergence from WSJT-X v3.3.0-beta11, on purpose**: four rungs, not `FINAL_PASS_RUNGS`' five. This is the embedded top-N final pass
+        // (`wspr-pass2-topn`), this crate's own cheaper path; the fading trial's cost on a board is not measured (`docs/notes/WSJTX_BETA11_PORT.md`, A2).
         &[1, 2, 3, 0],
         Some(confirmed),
         budget,
@@ -1931,7 +1933,7 @@ pub(super) fn decode_scan_inner(
     // two, and they are not all configured alike (`wsprd.c:998-1010`):
     //
     //   pass 0, 1 : nblocksize = 1, maxdrift = 4, minsync2 = 0.12
-    //   pass 2    : nblocksize = 4, maxdrift = 0, minsync2 = 0.10
+    //   pass 2    : nblocksize = 4 (beta6; beta11's `trial_count` is 5, with the fading trial), maxdrift = 0, minsync2 = 0.10
     //
     // `minsync2` is applied inside
     // `decode_at_baseband_inner`, keyed off the same
@@ -1988,7 +1990,7 @@ pub(super) fn decode_scan_inner(
     // is not a pass 2 (`maxdrift = 0`, `minsync2 = 0.10`, the coherent-block ladder) that was
     // moved: the loop still ends at `npasses`.
     //
-    // Passes 0 and 1: `nblocksize = 1`, `maxdrift = 4`, `minsync2 = 0.12`; pass 2: all four
+    // Passes 0 and 1: `nblocksize = 1`, `maxdrift = 4`, `minsync2 = 0.12`; pass 2: all five (`FINAL_PASS_RUNGS`; four in beta6)
     // rungs, `maxdrift = 0`, `minsync2 = 0.10` ("no drift for smaller frequency estimator
     // variance"). Each pass searches the data as the one before left it.
     let mut first_pass_cands = Some(core::mem::take(&mut cands));

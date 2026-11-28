@@ -3,8 +3,8 @@
 //! `wspr_noncoherent_prepare_tones`) to the rounding of a 256-term single-precision sum.
 //!
 //! The records (`tests/fixtures/wspr_fading/in.bin`, written by [`write_inputs`], `-- --ignored`) are 375 Hz baseband I/Q as **integers** (`i16`: no FFT's last bit decides
-//! the input on another machine), 42 240 samples each: noise only (the degenerate branch: every symbol 128), a clean signal, signals at two low levels, a faded one, and one with
-//! drift at another lag. The outputs (`out.bin`) are the C's, from `scripts/wsprd/build_fading_oracle.sh` (beta11, built from `git archive`) and
+//! the input on another machine), 42 240 samples each: noise only, a clean signal, signals at two low levels, a faded one, one with drift at another lag, and **all zeros** (the degenerate branch
+//! of the C: no tone power, `noise` is 0, every symbol 128). The outputs (`out.bin`) are the C's, from `scripts/wsprd/build_fading_oracle.sh` (beta11, built from `git archive`) and
 //! `wspr_fading_oracle in.bin out.bin`. **Fails if** the kernel, the window placement, the Gray-order update, the `exp` / `ln` combination, the noise estimate or the
 //! scaling differs from the C's.
 
@@ -17,12 +17,14 @@ const SAMPLES: usize = 42_240;
 const SYMFAC: i32 = 50;
 
 /// One record: (baseband frequency Hz, start sample, drift Hz, signal amplitude over the noise sigma, fading depth, data seed).
-const RECORDS: [(f32, i32, f32, f64, f64, u64); 5] = [
+const RECORDS: [(f32, i32, f32, f64, f64, u64); 6] = [
     (12.3, 300, 0.0, 0.0, 0.0, 1),
     (-20.7, 256, 0.0, 2.0, 0.0, 2),
     (31.1, 311, 0.2, 0.40, 0.0, 3),
     (4.4, 280, -0.3, 0.30, 0.0, 4),
     (-48.0, 290, 0.5, 0.55, 0.7, 5),
+    // all zeros: `amp < 0`
+    (0.0, 300, 0.0, -1.0, 0.0, 6),
 ];
 
 struct Rng(u64);
@@ -54,6 +56,9 @@ fn baseband(
     fading: f64,
     seed: u64,
 ) -> (Vec<i16>, Vec<i16>) {
+    if amp < 0.0 {
+        return (vec![0; SAMPLES], vec![0; SAMPLES]);
+    }
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let sigma = 1500.0;
     let df = 375.0 / 256.0;
@@ -216,9 +221,8 @@ fn fading_soft_symbols_match_upstream() {
             );
         }
     }
-    // the noise-only record is not degenerate here (noise is positive): every record exercises the metric
     assert!(
-        not_degenerate >= 4,
-        "{not_degenerate} records with symbols other than 128"
+        not_degenerate == RECORDS.len() - 1,
+        "{not_degenerate} records with symbols other than 128 (all but the all-zero one)"
     );
 }

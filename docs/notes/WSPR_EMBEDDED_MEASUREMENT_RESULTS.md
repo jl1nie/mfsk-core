@@ -1602,7 +1602,7 @@ production cost:
    pass 0 + pass 2 only. The bench runs all three and logs each, so the
    plan's subtotal stays derivable: **1 041.5 s** for pass 0 + pass 2.
 2. **Pass 2's ladder is `[1, 2, 3, 0]` — four rungs, not three.** The
-   fourth is wsprd's `ib == 4` bit-by-bit rung.
+   fourth is wsprd's `ib == 4` bit-by-bit rung. *(2026-11-29: WSJT-X v3.3.0-beta11 added a fifth rung, the seven-symbol fading likelihood; the host's final pass has it, the embedded top-N path keeps four, and every figure in this document is for four. Not measured with five.)*
 3. **The traffic model omits the DT peak-up loop.** The plan counts the
    refine cascade's 9 or 17-19 `tone_amplitudes` evaluations and stops.
    But mode 2 wraps its decode in a peak-up loop of up to 17 positions

@@ -84,6 +84,18 @@ as plain `wsprd` by beta6's, beta11's and this port):
 | -33 dB | 40 | 6 | 9 | 9 | 0 |
 | all | 200 | 120 | **134** | **134** | 0 / 0 / 0 |
 
-The port equals beta11 on **every** one of the 200 recordings; the 14 that beta11 decodes and beta6 does not, it decodes too. Sixty noise-only slots: 0 decodes in all three. The 32 parity cases of
-`wsprd_beta6_parity` are unchanged (A2 does not touch them: the 24 beta6 / beta11 identical cases above). **Not measured**: the cost (the final pass pays a fifth rung on every candidate that fails
+The port equals beta11 on **every** one of the 200 recordings; the 14 that beta11 decodes and beta6 does not, it decodes too. Sixty noise-only slots (`WSPR_FADE_SNRS=-90`): 0 decodes in all three. The 33 parity cases of
+`wsprd_beta6_parity` are unchanged (A2 does not touch the 24 beta6 / beta11 identical cases above), and one is new: **`fade`** (`wspr_t3::build_fade(1, 75)`: `K1ABC FN42 37` under a slow random amplitude envelope, integer
+noise, no libm), where beta11's `wsprd` decodes `K1ABC FN42 37` at -31 dB and beta6's does not; of 64 such recordings (4 levels, 16 seeds) beta11 decodes 10 that beta6 does not, **the port equals beta11 on all 64**.
+`fade` is the **wiring** guard: with the fifth rung taken out it fails (checked).
+
+**Precision through this crate's default extras** (its own OSD and float RMS gate, a table holding `K1ABC`, `W1AW`, `JA1ZZZ`, so an OSD codeword for those calls can be accepted; the scan above ran `WsprExtras::wsprd()`, which has no OSD):
+200 faded recordings: 176 decodes of the message, **0 other lines**, none twice; 60 noise-only slots: 0; the 64 deterministic recordings: 42 decodes, 0 other lines. `tests/wspr_fading_phantoms.rs` keeps it in CI
+(six noise-only slots decode nothing; the `fade` recording decodes its message once and nothing else: through these extras the OSD finds it with or without the fifth trial, so that test guards precision and not the
+wiring). **Not measured**: the cost (the final pass pays a fifth rung on every candidate that fails the first four; in this port each rung recomputes the tones per jitter position, where beta11 caches them), and the
+embedded budgets of `WSPR_EMBEDDED_MEASUREMENT_RESULTS.md`, which assume four rungs (the embedded top-N path keeps four, with a comment at its call).
+
+**Reproducing the tables.** `WSPR_FADE_DIR=<dir> WSPR_FADE_SEEDS=40 WSPR_FADE_SNRS=-29,-30,-31,-32,-33 cargo test -p mfsk-core --release --features full,internal-testing --test wspr_fading_scan write_wavs -- --ignored`; for each wav
+copy it to `250101_0000.wav` in an empty directory and run `wsprd -a . 250101_0000.wav > <name>.<v>.txt` with beta6's (`scripts/wsprd/build_wsprd.sh`) and beta11's (`scripts/build_jt9_upstream.sh ../WSJT-X v3.3.0-beta11`);
+then `WSPR_FADE_DIR=<dir> cargo test ... --test wspr_fading_scan decode_wavs -- --ignored` writes `<name>.port.txt` (`WSPR_FADE_EXTRAS=default WSPR_FADE_TABLE=1` for the default path).
 the first four; in this port each rung recomputes the tones per jitter position, where beta11 caches them), and the embedded budgets of `WSPR_EMBEDDED_MEASUREMENT_RESULTS.md`, which assume four rungs.
