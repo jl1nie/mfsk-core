@@ -38,7 +38,7 @@
 //! application's schedule, as in WSJT-X's GUI; [`encode`] sends the one it is
 //! given. The text is upper-cased and its blank runs are collapsed before it
 //! is packed; the power is rounded to a value WSPR sends (38 dBm goes out as
-//! 37), as `wqencode` does.
+//! 37), as `wspr_pack_message` does.
 //!
 //! # Example
 //!
@@ -152,11 +152,11 @@ pub enum EncodeError {
     /// `reason` is why `pack77_message` refused it. (WSPR texts have their
     /// own variant, [`EncodeError::Wspr`]; this one is used for WSPR only when
     /// the packed bits do not unpack, `RoundtripRejected`: a `CQ` call or a
-    /// report in the grid slot, which `wqencode` packs and no receiver reads.)
+    /// report in the grid slot, which the older `wqencode` packed and no receiver reads: `wspr_pack_message` refuses it.)
     Message { mode: Mode, reason: Pack77Error },
     /// A message form this mode has but this crate does not encode.
     Unsupported { mode: Mode, what: &'static str },
-    /// WSPR: `wqencode` does not take the text (`reason` says how).
+    /// WSPR: `wspr_pack_message` does not take the text (`reason` says how).
     Wspr {
         mode: Mode,
         reason: crate::msg::wspr::WsprPackError,
@@ -211,7 +211,7 @@ pub fn encode(mode: Mode, text: &str) -> Result<Encoded, EncodeError> {
 ///
 /// WSPR: `CALL GRID4 DBM` (type 1), `PFX/CALL DBM` / `CALL/SFX DBM` (type 2)
 /// and `<CALL> GRID6 DBM` (type 3), packed by `msg::wspr::pack_message` (the
-/// port of `wqencode`); a text it refuses is [`EncodeError::Wspr`].
+/// port of `wspr_pack_message`); a text it refuses is [`EncodeError::Wspr`].
 ///
 /// JT9 and JT65: `packmsg` takes any text, as WSJT-X does: a callsign form
 /// (standard, add-on prefix or suffix) when it parses as one, else free
@@ -389,7 +389,7 @@ fn route_fst4w<P: crate::engine::Protocol>(mode: Mode, text: &str) -> Result<Rou
 #[cfg(feature = "wspr")]
 fn route_wspr(mode: Mode, text: &str) -> Result<Routed, EncodeError> {
     use crate::msg::wspr::{WsprMessage, pack_message, unpack};
-    // WSJT-X's GUI hands `wqencode` an upper-case, single-blank message.
+    // WSJT-X's GUI hands `wspr_pack_message` an upper-case, single-blank message.
     let norm = text
         .split_whitespace()
         .map(str::to_ascii_uppercase)

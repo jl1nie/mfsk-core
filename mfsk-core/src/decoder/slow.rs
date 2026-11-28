@@ -124,21 +124,16 @@ mod wspr_impl {
         /// added it again on every pass: `-110 + e`, `-110 + 2e`, ...). Because `wsprd` always has a window, `Some` here without `freq_span_hz` means `wsprd`'s
         /// +/-110 Hz one. The printed frequency's own correction, `dialfreq - e * 1e-6`, is the caller's, in the dial it gives `mfsk_core::wspr::wsprd_fmt`.
         pub dial_error_hz: Option<f64>,
-        /// The subtraction replica and `unpk_` limits of `wsprd` (`wsprd.c:1497-1503`).
-        /// `wsprd` rebuilds the signal it subtracts from the **printed text**: a Type 3 call
-        /// that is not in the table prints `<...>`, so it subtracts the codeword of
-        /// `nhash("...")`, the wrong one, counts `nhardmin` against it, and ends the pass's
-        /// candidate loop where the rebuild refuses a text; a hashed call of 11 or 12
-        /// characters does not fit `unpk_`'s 13-byte buffer and is not printed
-        /// (`wsprd_utils.c:392-393`). `Some(true)` reproduces all of that,
-        /// [`WsprExtras::wsprd`] sets it. `None` / `Some(false)` subtract the decoded
-        /// codeword, which is right and **a deliberate divergence from `wsprd`**.
-        pub replica_from_text: Option<bool>,
         /// `wsprd`'s acceptance rules, where the default keeps this crate's: the RMS gate on
         /// the quantised soft symbols (`wsprd.c:1400-1408`; the crate's reads the floats) and
         /// the duplicate rule, the same call text within 4 Hz with no time test, at most 50
         /// decodes (`wsprd.c:1506-1516`; the crate's is the same message within 5 Hz and a
-        /// symbol). [`WsprExtras::wsprd`] sets it.
+        /// symbol), and the two limits of what `wsprd` prints: a hashed call of 11 or 12 characters does not fit `unpk_`'s 13-byte buffer and is not printed
+        /// (`wsprd_utils.c:392-393`), and, with subtraction on, a Type 1 or 2 decode whose printed text `wspr_pack_message` refuses (a call no WSPR encoder makes) is neither
+        /// subtracted nor printed (WSJT-X v3.3.0-beta11, `wspr_decoder.c:1342-1345`). [`WsprExtras::wsprd`] sets it.
+        ///
+        /// What is subtracted is the signal of **the bits decoded** in every mode (beta11, `f28bd7b43`); beta6's `wsprd` rebuilt it from the printed text, and a Type 3 whose
+        /// call was not in the table was then subtracted as the wrong codeword. The option that selected that (`replica_from_text`) is gone.
         pub wsprd_gates: Option<bool>,
         /// `bias` (`wsprd -z`, `wsprd.c:830,944-945`): the Fano metric table's bias,
         /// 0.45 by default.
@@ -161,7 +156,6 @@ mod wspr_impl {
             e.osd = Some(WsprOsd::Off);
             e.freq_span_hz = Some((-110.0, 110.0));
             e.dial_error_hz = Some(0.0);
-            e.replica_from_text = Some(true);
             e.wsprd_gates = Some(true);
             e.fano_bias = Some(0.45);
             e
@@ -204,11 +198,6 @@ mod wspr_impl {
         /// See [`Self::osd`].
         pub fn with_osd(mut self, osd: WsprOsd) -> Self {
             self.osd = Some(osd);
-            self
-        }
-        /// See [`Self::replica_from_text`].
-        pub fn with_replica_from_text(mut self, on: bool) -> Self {
-            self.replica_from_text = Some(on);
             self
         }
         /// See [`Self::wsprd_gates`].
@@ -327,9 +316,6 @@ mod wspr_impl {
             d.dial_error_hz = e;
             // `wsprd` always has a window for `-e` to move.
             d.freq_window.get_or_insert((-110.0, 110.0));
-        }
-        if let Some(on) = extras.replica_from_text {
-            d.ladder.replica_from_text = on;
         }
         if let Some(on) = extras.wsprd_gates {
             d.ladder.wsprd_gates = on;

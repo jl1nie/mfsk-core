@@ -118,7 +118,7 @@ audio, 0 Hz none; memory grows with rate × frame, FST4-1800 at 192 kHz is about
 Every message form a mode has is sent, and no mode returns `EncodeError::Unsupported`: WSPR types 1, 2 and 3
 (`CALL GRID4 DBM`, `PFX/CALL DBM` or `CALL/SFX DBM`, `<CALL> GRID6 DBM`; a station with a compound call alternates
 type 2 and type 3, and that schedule is the application's, as in WSJT-X's GUI; the power is rounded to a value WSPR
-sends, 38 dBm goes out as 37, as `wqencode` does) and JT9 / JT65 standard messages, compound calls and free text
+sends, 38 dBm goes out as 37, as `wspr_pack_message` does) and JT9 / JT65 standard messages, compound calls and free text
 (13 characters). The C ABI has the same call, `mfsk_encode` / `mfsk_encode_info` (`BINDINGS.md` §2.6).
 
 ```rust
@@ -452,7 +452,7 @@ the design is `docs/notes/API_0_14_DESIGN.md`.
 | `msg::wsjt77::is_plausible_callsign` | checked the ITU prefix table | kept, and now the same as `is_valid_callsign` (no code change; see the results table) |
 | `msg::jt72::Jt72Message` | `Standard { call1, call2, grid_or_report }` and `Unsupported { nc1, nc2, ng }` | `Standard { .. }`, `Compound(String)` (add-on prefix or suffix, a grid read as a prefix location) and `FreeText(String)`; `Unsupported` is gone, since upstream renders every bit pattern. `Display` is upstream's text. A `match` needs arms for the two new variants |
 | `encoder::EncodeError` | `Message { mode, reason }`, `Unsupported { mode, what }` | adds `Wspr { mode, reason: WsprPackError }` and `Jt72 { mode, reason: Jt72PackError }` (the only refusal of `msg::jt72::pack_message` is a non-ASCII character). `#[non_exhaustive]`, so a `_` arm covers them; `Unsupported` stays in the type and no mode produces it |
-| WSPR power in `encoder::encode` | a power outside the WSPR set was refused | clamped to 0..60 and rounded to the nearest power WSPR sends (38 → 37), as `wqencode`; a power that is no number is `WsprPackError::BadPower` |
+| WSPR power in `encoder::encode` | a power outside the WSPR set was refused | clamped to 0..60 and rounded to the nearest power WSPR sends (38 → 37), as `wspr_pack_message`; a power that is no number is `WsprPackError::BadPower` |
 | the text of a `WsprMessage` | `Display` printed a Type 3 call as `<#hhhhh>` | `WsprMessage::render(resolved)` is `wsprd`'s text (`<CALL>` for `Some`, `<...>` for `None`); `Display` is `render(None)`; `WsprResult::to_decoded()` passes `WsprResult::hashed_call`. `WsprCallsignTable::resolve(hash)` looks a Type 3 hash up |
 
 **Removed, and what to do instead.**
@@ -485,7 +485,7 @@ the design is `docs/notes/API_0_14_DESIGN.md`.
 | `registry::Mode` discriminants | FST4 and FST4W modes inserted before WSPR: `Mode::Wspr as u8` is 13, not 7 (name a mode with its variant, `Mode::ALL` or `meta().name`; see the `CHANGELOG`) |
 
 New, additive: `encoder::{encode, encode_with, Encoded, EncodeOptions, TxAudio, EncodeError}` ([§1](#1-quick-start)),
-`msg::wsjt77::pack77_message` (WSJT-X's whole-message `pack77`), `msg::wspr::pack_message` (`wqencode`: WSPR types 1, 2, 3) and
+`msg::wsjt77::pack77_message` (WSJT-X's whole-message `pack77`), `msg::wspr::pack_message` (`wspr_pack_message`: WSPR types 1, 2, 3) and
 `msg::jt72::pack_message` (`packmsg`: JT9 / JT65 standard, compound, free text), `prelude`, `Decoder::decode_i16`,
 `Decoder::set_ap_hint`, `AnyDecoder::extras()`, and `Debug` on every public type with `Display` + `Error` on every error type.
 
@@ -1218,12 +1218,9 @@ default, is the depth's own order-2 OSD on the final pass, which matches none of
 `fmax`, `wsprd.c:781`, `-w` is ±150; it also selects candidates in `wsprd`'s order, so `search.max_candidates` then means the
 first N spectral peaks in frequency order, then the window, not the strongest N), `dial_error_hz` (`-e`; shifts the window once,
 as WSJT-X v3.3.0-beta11 does (beta6's `wsprd.c:1172-1176` shifted it again on every pass); it implies `wsprd`'s ±110 Hz window when `freq_span_hz` is unset),
-`fano_bias` (`-z`, default 0.45), `replica_from_text` and `wsprd_gates`. `replica_from_text` reproduces how `wsprd` subtracts
-(`wsprd.c:1497-1503`): it rebuilds the signal from the *printed text*, so a Type 3 whose call is not in the table
-(`<...>`) is subtracted as the codeword of `nhash("...")`, the wrong one, its `nhardmin` is counted against that, a text the
-rebuild refuses ends the pass's candidate loop, and a hashed call of 11 or 12 characters (it does not fit `unpk_`'s 13-byte
-buffer) is not printed; off, the decoded codeword is subtracted, which is right and a deliberate divergence. `wsprd_gates` is
-`wsprd`'s RMS gate on the quantised soft symbols (`wsprd.c:1400-1408`) and its duplicate rule (same call text within 4 Hz,
+`fano_bias` (`-z`, default 0.45) and `wsprd_gates`. What is subtracted is the signal of **the decoded bits** in every mode (WSJT-X v3.3.0-beta11; beta6's `wsprd` rebuilt it from the
+*printed text*, so a Type 3 whose call was not in the table was subtracted as the wrong codeword: the option `replica_from_text` that reproduced that is gone). `wsprd_gates` is
+`wsprd`'s RMS gate on the quantised soft symbols (`wsprd.c:1400-1408`), the two limits of what it prints (a hashed call of 11 or 12 characters is not printed; with subtraction on, a Type 1 or 2 decode whose text `wspr_pack_message` refuses is neither subtracted nor printed) and its duplicate rule (same call text within 4 Hz,
 at most 50 decodes, `wsprd.c:1506-1516`) in place of the crate's. `WsprExtras::wsprd()` sets every field to bare `wsprd`'s
 default, so the depth no longer matters; `with_*` builders change one. Each `WsprResult` also carries what `wsprd` prints and
 keeps: `sync`, `pass`, `blocksize`, `jitter`, `decode_type`, `nhardmin`, `cycles`, `metric`, and `f1_hz` (the four-tone centre as an offset from

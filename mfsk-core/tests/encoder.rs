@@ -409,12 +409,12 @@ fn errors() {
     #[cfg(feature = "wspr")]
     {
         use mfsk_core::msg::wspr::WsprPackError;
-        // What `wqencode` does not take is `EncodeError::Wspr`, with its reason.
+        // What `wspr_pack_message` does not take is `EncodeError::Wspr`, with its reason.
         for (t, want) in [
             ("K1ABC ZZ99 37", WsprPackError::BadGrid),
             ("K1ABC FN42 xx", WsprPackError::BadPower),
             ("", WsprPackError::NotWsprMessage),
-            ("ONE", WsprPackError::BadCall),
+            ("ONE", WsprPackError::NotWsprMessage),
             ("<K1ABC FN42LX 37", WsprPackError::UnclosedHashedCall),
         ] {
             let e = encode(Mode::Wspr, t).unwrap_err();
@@ -522,7 +522,7 @@ fn q65_copied_last_tx_changes_the_tones_as_the_flagged_encoder_does() {
     );
 }
 
-/// WSPR types 2 and 3 (`wqencode`): encode -> synthesize -> decode reads back what `Encoded::text` says.
+/// WSPR types 2 and 3 (`wspr_pack_message`): encode -> synthesize -> decode reads back what `Encoded::text` says.
 #[cfg(feature = "wspr")]
 #[test]
 fn wspr_types_2_and_3_round_trip() {
@@ -603,7 +603,7 @@ fn jt9_and_jt65_free_text_and_compound_calls_round_trip() {
     }
 }
 
-/// A power outside the set is rounded as `wqencode` does (38 -> 37), not refused.
+/// A power outside the set is rounded as `wspr_pack_message` does (38 -> 37), not refused.
 #[cfg(feature = "wspr")]
 #[test]
 fn wspr_power_is_rounded_as_upstream() {

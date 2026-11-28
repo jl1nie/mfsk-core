@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### WSPR: subtract the decoded bits, and one packer that refuses malformed messages (WSJT-X v3.3.0-beta11 `f28bd7b43`; #767 B3; host) — **API change**
+
+- **What**: `msg::wspr::pack_message` is now beta11's `wspr_pack_message` (a malformed text is refused: 292 of 2 226 corpus messages that rc1's `wqencode` packed, and its 213 aborts and 66 uninitialised reads, are refusals; 6 Type 3 packings change). The decoder subtracts the decoded bits in every mode and gates a Type 1 / 2 whose text the packer refuses (`continue`, no longer `break`). **Removed**: `WsprExtras::replica_from_text` and `with_replica_from_text`.
+- **Measured**: against beta11's C, 2 226 of 2 226 packer messages equal (301 failed before); the parity case `t3` (a -27 dB `W1AW` that beta6's text rebuild hid) is beta11's and passes, the other 32 unchanged; `unpk_` unchanged on 26 046 rows. `docs/notes/WSJTX_BETA11_PORT.md`.
+
 ### WSPR: the fifth demodulation trial, the seven-symbol fading likelihood (WSJT-X v3.3.0-beta11 `b7cf7fdf7` / `184381a6f`; #767 A2; host)
 
 - **What**: from pass 2 the scan tries five trials (block 1, 2, 3, block 1 normalized, **fading 7**: `wspr::demod::fading_bit_metrics`, in the C's precision). Fano / OSD acceptance unchanged; the embedded top-N path keeps four.

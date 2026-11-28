@@ -14,7 +14,7 @@
 //! Valid "power-in-dBm" values (0, 3, 7, 10, …, 60) mark Type 1; other
 //! positive ntype is Type 2; negative ntype is Type 3.
 //!
-//! All three types pack (`pack_message`, a port of `wqencode`) and unpack
+//! All three types pack (`pack_message`, a port of `wspr_pack_message`) and unpack
 //! (`unpack`, a port of `wsprd`'s `unpk_`, the text WSJT-X prints).
 //!
 //! The decoded representation is a `WsprMessage` enum so callers can
@@ -351,7 +351,7 @@ fn apply_prefix(nprefix: u32, base_call: &str) -> Option<String> {
 /// `ntype == 63` (a 22-bit field whose low seven bits are 127) is reserved: `unpk_` returns 1
 /// for it since v3.3.0-beta6 (`ffa884606`; before, 0 with an empty message), and so does this.
 ///
-/// Measured against `unpk_` itself on `tests/fixtures/wsprd_unpack_beta6.tsv` by
+/// Measured against `unpk_` itself on `tests/fixtures/wsprd_unpack_beta11.tsv` by
 /// `tests/wsprd_unpack.rs`.
 pub fn unpack(bits: &[u8; 50]) -> Option<WsprMessage> {
     // Pack bit vector back into the 7-byte word format unpack50 expects.
@@ -505,45 +505,39 @@ pub(crate) fn osd_probe(bits: &[u8; 50]) -> OsdProbe {
 // pack_message: wqencode (types 1, 2 and 3)
 // ─────────────────────────────────────────────────────────────────────────
 
-/// What [`pack_message`] returns: `wqencode`'s `data0` and `ntype`.
+/// What [`pack_message`] returns: `wspr_pack_message`'s payload and `ntype`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct WsprPacked {
     /// The 50 information bits, one per element, MSB first (the layout of
     /// [`pack_type1`]).
     pub bits: [u8; 50],
-    /// `wqencode`'s `ntype`: the rounded power (0..=60) for type 1,
+    /// `ntype`: the rounded power (0..=60) for type 1,
     /// `power + 1 + nadd` for type 2, `-(power + 1)` for type 3.
     pub ntype: i32,
-    /// Type 3 only: the call between `<` and `>`, as typed (what `wqencode`
-    /// hashes; not one of its outputs, the encoder needs it).
+    /// Type 3 only: the call between `<` and `>`, as typed (what is hashed;
+    /// not one of `wspr_pack_message`'s outputs, the encoder needs it).
     pub hashed_call: Option<String>,
 }
 
-/// Why [`pack_message`] refused a text. Each variant is a way `wqencode`
-/// (`lib/wqencode.f90`, rc1) fails: it returns without writing `data0`,
-/// aborts with a Fortran runtime error, or reads memory it never wrote (see
-/// the divergence note on [`pack_message`]).
+/// Why [`pack_message`] refused a text. `wspr_pack_message` (v3.3.0-beta11) returns one failure value, `WSPR_PACK_INVALID`; the variants are this crate's classification of
+/// the reason, in the order the C checks them (the text's shape, then the power, then the fields).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum WsprPackError {
-    /// No form of `wqencode` takes the text (not `CALL GRID4 DBM`,
-    /// `PFX/CALL DBM`, `CALL/SFX DBM` nor `<CALL> GRID6 DBM`); upstream
-    /// returns with nothing written.
+    /// The text is not a message: empty, a blank first character, 23 characters or more, a NUL, fewer than two fields or more than three, or the field count its form does not
+    /// take (`CALL GRID4 DBM` and `<CALL> GRID DBM` have three, `PFX/CALL DBM` and `CALL/SFX DBM` two).
     NotWsprMessage,
-    /// The call does not pack (`packcall`).
+    /// The call does not pack: a base call of 3 to 6 characters, or a compound `PFX/CALL` (prefix of up to 3 characters) / `CALL/SFX` (suffix of 1 or 2), or a character in
+    /// a hashed `<CALL>` that is not a letter, a digit or `/`.
     BadCall,
-    /// The 4-character grid (type 1) or the 6-character grid (type 3) does
-    /// not pack.
+    /// The locator is not `AA00..RR99` (type 1), or not 4 or 6 characters of `AA00..RR99` and `AA..XX` (type 3).
     BadGrid,
-    /// The power is missing or is not a list-directed integer; upstream's
-    /// `read(...,*) ndbm` aborts.
+    /// The power (the last field) is missing, or is not an optionally signed decimal integer in `int`'s range.
     BadPower,
-    /// A `<` at the start but no closing `>`.
+    /// A hashed call that begins with `<` but does not end with `>`, or is shorter than `<X>`.
     UnclosedHashedCall,
-    /// A call longer than `wqencode`'s 12-character buffers (a `<CALL>` of
-    /// more than 12 characters, a `/` at position 11 or later of the first
-    /// word): upstream reads past the buffer.
+    /// A hashed `<CALL>` of more than 14 characters with its brackets.
     CallTooLong,
 }
 
@@ -557,14 +551,14 @@ impl core::fmt::Display for WsprPackError {
             Self::BadGrid => "the grid locator cannot be packed",
             Self::BadPower => "the power is missing or not an integer",
             Self::UnclosedHashedCall => "a '<' without a closing '>'",
-            Self::CallTooLong => "a callsign longer than WSPR's 12-character buffer",
+            Self::CallTooLong => "a hashed callsign of more than 12 characters",
         })
     }
 }
 
 impl core::error::Error for WsprPackError {}
 
-/// `nhash(key, len, 146) & 0x7fff` as `lib/hash.f90` calls it
+/// `nhash(key, len, 146) & 0x7fff` as `wspr_pack_message` (`lib/wsprd/wspr_pack.c`) calls it
 /// (`lib/wsprd/nhash.c`, `lib/lookup3.c:160` `wsjt_hashlittle`, Jenkins lookup3).
 pub(crate) fn hash15(key: &[u8]) -> u32 {
     fn rot(x: u32, k: u32) -> u32 {
@@ -629,283 +623,15 @@ pub(crate) fn hash15(key: &[u8]) -> u32 {
     c & 0x7fff
 }
 
-/// Result of a Fortran list-directed `read(str,*) integer`.
-enum ListInt {
-    Value(i32),
-    /// A null value (`,` or `/` first): the variable keeps its value.
-    Null,
-    /// End of file or a bad item: the read fails.
-    Error,
-}
+// ─────────────────────────────────────────────────────────────────────────
+// pack_message: wspr_pack_message (v3.3.0-beta11, `lib/wsprd/wspr_pack.c`)
+//
+// Ported from `lib/wsprd/wspr_pack.c` (`f28bd7b43`), the one packer `wsprd`, `wsprsim` and the Fortran generators (`genwspr` through `wqencode`) share since v3.3.0-beta11. It replaces
+// rc1's `wqencode` (Fortran list-directed reads that abort, buffers read past their end) and `wsprsim_utils.c`'s: **a malformed text is refused**, and every text it packs
+// packs to the same bits for every caller.
+// ─────────────────────────────────────────────────────────────────────────
 
-/// The subset of gfortran's list-directed integer input the WSPR parsers
-/// reach: blanks and tabs skipped, one item ended by a separator, `r*c`
-/// repeat counts and null values (checked against the rc1 oracle in
-/// `tests/wspr_pack_message.rs`).
-fn list_read_int(s: &[u8]) -> ListInt {
-    let sep = |c: u8| matches!(c, b' ' | b'\t' | b',' | b'/' | b'\r' | b'\n');
-    let mut i = 0;
-    while i < s.len() && matches!(s[i], b' ' | b'\t') {
-        i += 1;
-    }
-    if i == s.len() {
-        return ListInt::Error;
-    }
-    if s[i] == b',' || s[i] == b'/' {
-        return ListInt::Null;
-    }
-    let mut j = i;
-    let neg = s[j] == b'-';
-    let signed = neg || s[j] == b'+';
-    if signed {
-        j += 1;
-    }
-    let mut v: i64 = 0;
-    let d0 = j;
-    while j < s.len() && s[j].is_ascii_digit() {
-        v = (v * 10 + i64::from(s[j] - b'0')).min(1 << 40);
-        j += 1;
-    }
-    if j == d0 {
-        return ListInt::Error;
-    }
-    if j < s.len() && s[j] == b'*' && !signed {
-        // r*c: `v` copies of the value after the star; r must be positive.
-        if v == 0 || v > i64::from(i32::MAX) {
-            return ListInt::Error;
-        }
-        j += 1;
-        if j == s.len() || sep(s[j]) {
-            return ListInt::Null;
-        }
-        let neg2 = s[j] == b'-';
-        if neg2 || s[j] == b'+' {
-            j += 1;
-        }
-        let d1 = j;
-        let mut w: i64 = 0;
-        while j < s.len() && s[j].is_ascii_digit() {
-            w = (w * 10 + i64::from(s[j] - b'0')).min(1 << 40);
-            j += 1;
-        }
-        if j == d1 || (j < s.len() && !sep(s[j])) {
-            return ListInt::Error;
-        }
-        v = if neg2 { -w } else { w };
-    } else {
-        if j < s.len() && !sep(s[j]) {
-            return ListInt::Error;
-        }
-        if neg {
-            v = -v;
-        }
-    }
-    match i32::try_from(v) {
-        Ok(x) => ListInt::Value(x),
-        Err(_) => ListInt::Error,
-    }
-}
-
-const NGBASE: u32 = 180 * 180;
-
-/// `packcall` (`lib/packjt.f90:54-136`), for a 6-character field. `None` is
-/// upstream's `text = .true.`.
-///
-/// Ported from lib/packjt.f90:54-136 (rc1). The `CQ nnn` frequency form
-/// (`:73-77`) cannot arise here: the field has no blank inside.
-fn packcall(field: &[u8; 6]) -> Option<u32> {
-    let mut c = *field;
-    // Swaziland, Guinea work-arounds (:61-65).
-    if &c[..4] == b"3DA0" {
-        c = [b'3', b'D', b'0', c[4], c[5], b' '];
-    }
-    if &c[..2] == b"3X" && c[2].is_ascii_uppercase() {
-        c = [b'Q', c[2], c[3], c[4], c[5], b' '];
-    }
-    if &c[..3] == b"CQ " {
-        return Some(crate::msg::callsign28::NBASE + 1);
-    }
-    if &c[..4] == b"QRZ " {
-        return Some(crate::msg::callsign28::NBASE + 2);
-    }
-    if &c[..3] == b"DE " {
-        return Some(267_796_945);
-    }
-    let mut t = c;
-    t.make_ascii_uppercase(); // :90-93 (after the digit-position tests, which are case blind)
-    let end = t.iter().rposition(|&b| b != b' ').map_or(0, |p| p + 1);
-    if !t.is_ascii() {
-        return None;
-    }
-    let s = core::str::from_utf8(&t[..end]).ok()?;
-    pack_call(s)
-}
-
-/// `packgrid` (`lib/packjt.f90:279-354`) for a 4-character grid; `None` is
-/// `text = .true.`.
-///
-/// Ported from lib/packjt.f90:279-354 (rc1).
-fn packgrid(grid: &[u8; 4]) -> Option<u32> {
-    if grid == b"    " {
-        return Some(NGBASE + 1);
-    }
-    let in_range = |n: i32| (1..=30).contains(&n);
-    if grid[0] == b'-' {
-        match list_read_int(&grid[1..3]) {
-            ListInt::Error => return None,
-            ListInt::Value(n) if in_range(n) => return Some(NGBASE + 1 + n as u32),
-            ListInt::Null | ListInt::Value(_) => {}
-        }
-    } else if &grid[..2] == b"R-" {
-        match list_read_int(&grid[2..4]) {
-            ListInt::Error => return None,
-            ListInt::Value(n) if in_range(n) => return Some(NGBASE + 31 + n as u32),
-            ListInt::Null | ListInt::Value(_) => {}
-        }
-    } else if grid == b"RO  " {
-        return Some(NGBASE + 62);
-    } else if grid == b"RRR " {
-        return Some(NGBASE + 63);
-    } else if grid == b"73  " {
-        return Some(NGBASE + 64);
-    }
-    // Extended-range reports (:75-95): -50..-31 and 0..+49 become KAnn / LAnn.
-    let mut n = 99;
-    match list_read_int(grid) {
-        ListInt::Value(v) => n = v,
-        ListInt::Null => {}
-        ListInt::Error => {
-            if let ListInt::Value(v) = list_read_int(&grid[1..4]) {
-                n = v;
-            }
-        }
-    }
-    let mut g = *grid;
-    if (-50..=49).contains(&n) {
-        let k = (n + 50) as u8;
-        g = [
-            if grid[0] == b'R' { b'L' } else { b'K' },
-            b'A',
-            b'0' + k / 10,
-            b'0' + k % 10,
-        ];
-    }
-    let ok = (b'A'..=b'R').contains(&g[0])
-        && (b'A'..=b'R').contains(&g[1])
-        && g[2].is_ascii_digit()
-        && g[3].is_ascii_digit();
-    if !ok {
-        return None;
-    }
-    // `grid2deg(grid//'mm55')`, `ng = ((long+180)/2)*180 + lat` is the `m` of pack_grid4_power.
-    let n2 = pack_grid4_power(core::str::from_utf8(&g).ok()?, 0)?;
-    Some((n2 - 64) / 128)
-}
-
-/// 1-based `index(s, c)`; 0 when absent.
-fn findex(s: &[u8], c: u8) -> usize {
-    s.iter().position(|&b| b == c).map_or(0, |p| p + 1)
-}
-
-/// Fortran assignment to `character*12`: truncate, blank pad.
-fn field12(s: &[u8]) -> [u8; 12] {
-    let mut f = [b' '; 12];
-    for (d, &b) in f.iter_mut().zip(s) {
-        *d = b;
-    }
-    f
-}
-
-fn first6(s: &[u8; 12]) -> [u8; 6] {
-    let mut f = [b' '; 6];
-    f.copy_from_slice(&s[..6]);
-    f
-}
-
-/// `msg(a:b)` with 1-based bounds; empty when `a > b`, `Err` when outside the buffer
-/// (upstream reads past it).
-fn sub(m: &[u8], a: isize, b: isize) -> Result<&[u8], WsprPackError> {
-    if a > b {
-        return Ok(&[]);
-    }
-    if a < 1 || b as usize > m.len() {
-        return Err(WsprPackError::CallTooLong);
-    }
-    Ok(&m[a as usize - 1..b as usize])
-}
-
-/// `ndbm` of `read(str,*) ndbm`, clamped to 0..=60 and rounded with `nu`
-/// (`lib/wqencode.f90:25-29`).
-fn read_power(s: &[u8]) -> Result<i32, WsprPackError> {
-    const NU: [i32; 10] = [0, -1, 1, 0, -1, 2, 1, 0, -1, 1];
-    let n = match list_read_int(s) {
-        ListInt::Value(v) => v,
-        ListInt::Null => 0,
-        ListInt::Error => return Err(WsprPackError::BadPower),
-    };
-    let n = n.clamp(0, 60);
-    Ok(n + NU[(n % 10) as usize])
-}
-
-/// `packpfx` (`lib/packjt.f90:979-1037`): `(n1, ng, nadd)`; `n1` is `None`
-/// where upstream leaves it unset.
-fn packpfx(call1: &[u8; 12]) -> Result<(Option<u32>, i32, i32), WsprPackError> {
-    let i1 = findex(call1, b'/');
-    let at = |k: usize| -> Result<u8, WsprPackError> {
-        call1.get(k - 1).copied().ok_or(WsprPackError::CallTooLong)
-    };
-    let head = &call1[..i1.saturating_sub(1)];
-    if at(i1 + 2)? == b' ' {
-        // Single-character add-on suffix (:988-1004).
-        let n1 = packcall(&first6(&field12(head)));
-        let nc = i32::from(at(i1 + 1)?);
-        let n = if (48..=57).contains(&nc) {
-            nc - 48
-        } else if (65..=90).contains(&nc) {
-            nc - 65 + 10
-        } else {
-            38
-        };
-        Ok((n1, 60000 - 32768 + n, 1))
-    } else if at(i1 + 3)? == b' ' {
-        // Two-character numerical suffix, /10 to /99 (:1005-1012).
-        let n1 = packcall(&first6(&field12(head)));
-        let n = 10 * (i32::from(at(i1 + 1)?) - 48) + i32::from(at(i1 + 2)?) - 48;
-        Ok((n1, 60000 + 26 + n, 1))
-    } else {
-        // Prefix of 1 to 3 characters (:1013-1035).
-        let mut pfx = [b' '; 3];
-        for (d, &b) in pfx.iter_mut().zip(head) {
-            *d = b;
-        }
-        for _ in 0..2 {
-            if pfx[2] == b' ' {
-                pfx = [b' ', pfx[0], pfx[1]];
-            }
-        }
-        let call0 = field12(&call1[i1..]);
-        let n1 = packcall(&first6(&call0));
-        let mut ng = 0i32;
-        for &c in &pfx {
-            let nc = i32::from(c);
-            let n = if (48..=57).contains(&nc) {
-                nc - 48
-            } else if (65..=90).contains(&nc) {
-                nc - 65 + 10
-            } else {
-                36
-            };
-            ng = 37 * ng + n;
-        }
-        let mut nadd = 0;
-        if ng >= 32768 {
-            ng -= 32768;
-            nadd = 1;
-        }
-        Ok((n1, ng, nadd))
-    }
-}
-
+/// `bits` (MSB first) of the 50-bit payload `n1` (28 bits), `n2` (22 bits) make: `wspr_pack_message`'s `bytes[0..7]`.
 fn bits_of(n1: u32, n2: u32) -> [u8; 50] {
     let bytes = pack50(n1, n2);
     let mut bits = [0u8; 50];
@@ -915,99 +641,239 @@ fn bits_of(n1: u32, n2: u32) -> [u8; 50] {
     bits
 }
 
-/// Pack a WSPR message text, as WSJT-X's `wqencode` does.
+/// `call_code`: a digit is its value, a capital letter `10 + index`, a blank 36, anything else refused.
+fn call_code(c: u8) -> Option<u32> {
+    match c {
+        b'0'..=b'9' => Some(u32::from(c - b'0')),
+        b'A'..=b'Z' => Some(u32::from(c - b'A') + 10),
+        b' ' => Some(36),
+        _ => None,
+    }
+}
+
+/// `pack_call_field`: the mixed-radix callsign field (`37 * 36 * 10 * 27 * 27 * 27`). A rotated Type 3 locator also fits it. The caller has checked every code.
+fn pack_call_field(field: &[u8; 6]) -> u32 {
+    let code = |c: u8| call_code(c).unwrap_or(0);
+    let mut n = code(field[0]);
+    n = n * 36 + code(field[1]);
+    n = n * 10 + code(field[2]);
+    for &c in &field[3..6] {
+        n = n * 27 + code(c).wrapping_sub(10);
+    }
+    n
+}
+
+/// `pack_base_call`: a call of 3 to 6 characters; the on-air aliases `3DA0..` (as `3D0..`) and `3X<letter>..` (as `Q<letter>..`) of packjt's callsign encoding.
+fn pack_base_call(call: &[u8]) -> Option<u32> {
+    let len = call.len();
+    if !(3..=6).contains(&len) {
+        return None;
+    }
+    let mut field = [b' '; 6];
+    if call.starts_with(b"3DA0") {
+        field[..3].copy_from_slice(b"3D0");
+        field[3..len - 1].copy_from_slice(&call[4..]);
+    } else if call.starts_with(b"3X") && call[2].is_ascii_uppercase() {
+        field[0] = b'Q';
+        field[1..len - 1].copy_from_slice(&call[2..]);
+    } else {
+        let start = usize::from(!call[2].is_ascii_digit() && call[1].is_ascii_digit());
+        if start + len > field.len() {
+            return None;
+        }
+        field[start..start + len].copy_from_slice(call);
+    }
+    field.make_ascii_uppercase();
+    let second = call_code(field[1])?;
+    call_code(field[0])?;
+    if second >= 36 || !field[2].is_ascii_digit() {
+        return None;
+    }
+    if field[3..]
+        .iter()
+        .any(|&c| call_code(c).is_none_or(|v| v < 10))
+    {
+        return None;
+    }
+    Some(pack_call_field(&field))
+}
+
+/// `pack_compound`: `PFX/CALL` (a prefix of up to 3 characters) or `CALL/SFX` (a suffix of 1 or 2 characters). Returns `(n1, grid, offset)`.
+fn pack_compound(call: &[u8], slash: usize) -> Option<(u32, u32, i32)> {
+    let (head, suffix) = (&call[..slash], &call[slash + 1..]);
+    if suffix.is_empty() || slash == 0 {
+        return None;
+    }
+    if suffix.len() <= 2 {
+        let base = pack_base_call(head)?;
+        let mut code = call_code(suffix[0])?;
+        if code >= 36 {
+            return None;
+        }
+        if suffix.len() == 2 {
+            // Codes below /10 overlap the single-letter suffixes.
+            if !suffix[0].is_ascii_digit() || suffix[0] == b'0' || !suffix[1].is_ascii_digit() {
+                return None;
+            }
+            code = 26 + 10 * code + u32::from(suffix[1] - b'0');
+        }
+        Some((base, 60000 - 32768 + code, 2))
+    } else {
+        if head.len() > 3 {
+            return None;
+        }
+        let base = pack_base_call(suffix)?;
+        let mut prefix = 0u32;
+        for _ in head.len()..3 {
+            prefix = prefix * 37 + 36;
+        }
+        for &c in head {
+            let code = call_code(c)?;
+            if code >= 36 {
+                return None;
+            }
+            prefix = prefix * 37 + code;
+        }
+        Some((base, prefix % 32768, 1 + i32::from(prefix >= 32768)))
+    }
+}
+
+/// `valid_grid4`: `AA00` to `RR99`.
+fn valid_grid4(g: &[u8]) -> bool {
+    (b'A'..=b'R').contains(&g[0])
+        && (b'A'..=b'R').contains(&g[1])
+        && g[2].is_ascii_digit()
+        && g[3].is_ascii_digit()
+}
+
+/// `pack_hashed`: `<CALL>` of up to 12 characters and a 4 or 6-character locator, rotated into the callsign field (an omitted subsquare stays a blank). Returns `(n1, hash)`.
+fn pack_hashed(call: &[u8], grid: &[u8]) -> Result<(u32, u32), WsprPackError> {
+    if call.len() < 3 || call[call.len() - 1] != b'>' {
+        return Err(WsprPackError::UnclosedHashedCall);
+    }
+    if call.len() > 14 {
+        return Err(WsprPackError::CallTooLong);
+    }
+    for &c in &call[1..call.len() - 1] {
+        if call_code(c.to_ascii_uppercase()).is_none() && c != b'/' {
+            return Err(WsprPackError::BadCall);
+        }
+    }
+    if grid.len() != 4 && grid.len() != 6 {
+        return Err(WsprPackError::BadGrid);
+    }
+    let mut normalized = [b' '; 6];
+    for (d, &s) in normalized.iter_mut().zip(grid) {
+        *d = s.to_ascii_uppercase();
+    }
+    if !valid_grid4(&normalized) {
+        return Err(WsprPackError::BadGrid);
+    }
+    if grid.len() == 6 && !normalized[4..6].iter().all(|c| (b'A'..=b'X').contains(c)) {
+        return Err(WsprPackError::BadGrid);
+    }
+    // Omitted subsquares stay blanks in the rotated locator.
+    let rotated = [
+        normalized[1],
+        normalized[2],
+        normalized[3],
+        normalized[4],
+        normalized[5],
+        normalized[0],
+    ];
+    Ok((pack_call_field(&rotated), hash15(&call[1..call.len() - 1])))
+}
+
+/// `pack_power`: an optionally signed decimal integer (anything else is refused), clamped to 0..=60 and moved to the nearest power a WSPR transmission can carry
+/// (`+ {0, -1, 1, 0, -1, 2, 1, 0, -1, 1}[dbm % 10]`: 38 is sent as 37, 58 as 57, 61 as 60).
+fn pack_power(text: &[u8]) -> Option<i32> {
+    let digits = match text.first() {
+        Some(b'-' | b'+') => &text[1..],
+        _ => text,
+    };
+    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    // `strtol` out of `long`'s range is `ERANGE`, and anything outside `int` is refused: both are a refusal here.
+    let value: i64 = core::str::from_utf8(text).ok()?.parse().ok()?;
+    let dbm = i32::try_from(value).ok()?.clamp(0, 60);
+    const ADJUSTMENT: [i32; 10] = [0, -1, 1, 0, -1, 2, 1, 0, -1, 1];
+    Some(dbm + ADJUSTMENT[(dbm % 10) as usize])
+}
+
+/// Pack a WSPR message text, as WSJT-X v3.3.0-beta11's `wspr_pack_message` does.
 ///
-/// Forms (all on the first 22 bytes of `text`, blank padded, no case
-/// folding: the caller upper-cases, as WSJT-X's GUI does):
+/// Forms (the text is split on blanks, trailing blanks dropped, at most 22 characters, no case folding of the call: the caller upper-cases, as WSJT-X's GUI does):
 ///
 /// - type 1, `CALL GRID4 DBM`: `ntype` is the power;
-/// - type 2, `PFX/CALL DBM` or `CALL/SFX DBM`: `ntype = power + 1 + nadd`;
-/// - type 3, `<CALL> GRID6 DBM`: the call is sent as a 15-bit hash,
-///   `ntype = -(power + 1)`.
+/// - type 2, `PFX/CALL DBM` or `CALL/SFX DBM`: `ntype = power + offset` (1 or 2);
+/// - type 3, `<CALL> GRID DBM` (the grid of 4 or 6 characters): the call is sent as a 15-bit hash, `ntype = -(power + 1)`.
 ///
-/// The power is read as Fortran list-directed input, clamped to 0..=60 and
-/// rounded to the nearest power WSPR sends (`nu` table): a power such as 38
-/// is sent as 37, not refused.
+/// The power is an optionally signed decimal integer, clamped to 0..=60 and rounded to a power WSPR can send (38 is sent as 37, 58 as 57, 61 as 60). **A malformed text is
+/// refused** (`wspr_pack_message` returns `WSPR_PACK_INVALID`): a missing or non-numeric power, a call that does not pack, a locator outside `AA00..RR99`, a blank or a tab where a
+/// field should be, a fourth field. The error says which kind; upstream says only "invalid".
 ///
-/// Ported from lib/wqencode.f90:15-61 (rc1; unchanged in v3.3.0-beta2),
-/// with `packcall` (lib/packjt.f90:54-136), `packgrid` (:279-354), `packpfx`
-/// (:979-1037), `pack50` (:953-977), `hash` (lib/hash.f90) over
-/// `wsjt_hashlittle` (lib/lookup3.c:160).
-///
-/// **Divergence (deliberate).** Upstream ignores the `lbad`/`text` flag of
-/// `packpfx` and `packcall` in the type 2 and 3 branches and packs an unset
-/// `n1`, and hashes `len` bytes of a 12-byte buffer. These return
-/// [`WsprPackError::BadCall`], [`WsprPackError::BadGrid`] and
-/// [`WsprPackError::CallTooLong`] here instead of undefined bits.
+/// Ported from `lib/wsprd/wspr_pack.c:145-199` (v3.3.0-beta11; `f28bd7b43`) with `pack_base_call`, `pack_compound`, `pack_hashed`, `pack_power`, `pack_call_field`, and
+/// `nhash(call, len, 146)` (`lib/wsprd/nhash.c`) for the hash. Before beta11 this was a port of rc1's `wqencode` and reproduced its Fortran faults.
 pub fn pack_message(text: &str) -> Result<WsprPacked, WsprPackError> {
-    let mut msg = [b' '; 22];
-    for (d, &s) in msg.iter_mut().zip(text.as_bytes()) {
-        *d = s;
+    let bytes = text.as_bytes();
+    let mut length = bytes.len();
+    while length > 0 && bytes[length - 1] == b' ' {
+        length -= 1;
     }
-    let i1 = findex(&msg, b' ');
-    let i2 = findex(&msg, b'/');
-    let i3 = findex(&msg, b'<');
-    let ii1 = i1 as isize;
-    let call1 = field12(sub(&msg, 1, ii1 - 1)?);
-
-    // Standard WSPR message (wqencode.f90:16-33).
-    if (3..=7).contains(&i1) && i2 == 0 && i3 == 0 {
-        let mut grid4 = [b' '; 4];
-        grid4.copy_from_slice(sub(&msg, ii1 + 1, ii1 + 4)?);
-        let n1 = packcall(&first6(&call1)).ok_or(WsprPackError::BadCall)?;
-        let ng = packgrid(&grid4).ok_or(WsprPackError::BadGrid)?;
-        let ndbm = read_power(sub(&msg, ii1 + 5, 22)?)?;
-        let n2 = 128 * ng + (ndbm + 64) as u32;
-        return Ok(WsprPacked {
-            bits: bits_of(n1, n2),
-            ntype: ndbm,
-            hashed_call: None,
-        });
+    // `length >= sizeof text` (23), a leading blank, an embedded NUL
+    if length == 0 || length >= 23 || bytes[0] == b' ' || bytes[..length].contains(&0) {
+        return Err(WsprPackError::NotWsprMessage);
     }
+    // At most three fields, split on blanks only (a tab is part of a field).
+    let fields: Vec<&[u8]> = bytes[..length]
+        .split(|&b| b == b' ')
+        .filter(|f| !f.is_empty())
+        .collect();
+    if fields.len() > 3 || fields.len() < 2 {
+        return Err(WsprPackError::NotWsprMessage);
+    }
+    let count = fields.len();
+    let mut ntype = pack_power(fields[count - 1]).ok_or(WsprPackError::BadPower)?;
 
-    if i2 >= 2 && i3 < 1 {
-        // Type 2 (:35-44).
-        let (n1, ng, nadd) = packpfx(&call1)?;
-        let ndbm = read_power(sub(&msg, ii1 + 1, 22)?)?;
-        let n1 = n1.ok_or(WsprPackError::BadCall)?;
-        let ntype = ndbm + 1 + nadd;
-        let n2 = (128 * ng + ntype + 64) as u32;
-        Ok(WsprPacked {
-            bits: bits_of(n1, n2),
-            ntype,
-            hashed_call: None,
-        })
-    } else if i3 == 1 {
-        // Type 3 (:45-60).
-        let i4 = findex(&msg, b'>');
-        if i4 == 0 {
-            return Err(WsprPackError::UnclosedHashedCall);
+    let call = fields[0];
+    let (n, grid, hashed_call);
+    if call[0] == b'<' {
+        if count != 3 {
+            return Err(WsprPackError::NotWsprMessage);
         }
-        let hl = i4 - 2;
-        if hl > 12 {
-            return Err(WsprPackError::CallTooLong);
+        let (n1, hash) = pack_hashed(call, fields[1])?;
+        (n, grid) = (n1, hash);
+        ntype = -(ntype + 1);
+        hashed_call = Some(String::from_utf8_lossy(&call[1..call.len() - 1]).into_owned());
+    } else if let Some(slash) = call.iter().position(|&b| b == b'/') {
+        if count != 2 {
+            return Err(WsprPackError::NotWsprMessage);
         }
-        let call = field12(sub(&msg, 2, i4 as isize - 1)?);
-        let ih = hash15(&call[..hl]);
-        let tail = sub(&msg, ii1 + 1, 22)?;
-        let tail = &tail[..tail.iter().rposition(|&b| b != b' ').map_or(0, |p| p + 1)];
-        let i5 = findex(tail, b' ') as isize;
-        let mut c2 = Vec::new();
-        c2.extend_from_slice(sub(&msg, ii1 + 2, ii1 + i5 - 1)?);
-        c2.extend_from_slice(sub(&msg, ii1 + 1, ii1 + 1)?);
-        let n1 = packcall(&first6(&field12(&c2)));
-        let ndbm = read_power(sub(&msg, ii1 + i5 + 1, 22)?)?;
-        let n1 = n1.ok_or(WsprPackError::BadGrid)?;
-        let ntype = -(ndbm + 1);
-        let n2 = (128 * ih as i32 + ntype + 64) as u32;
-        Ok(WsprPacked {
-            bits: bits_of(n1, n2),
-            ntype,
-            hashed_call: Some(String::from_utf8_lossy(&call[..hl]).into_owned()),
-        })
+        let (n1, g, offset) = pack_compound(call, slash).ok_or(WsprPackError::BadCall)?;
+        (n, grid) = (n1, g);
+        ntype += offset;
+        hashed_call = None;
     } else {
-        Err(WsprPackError::NotWsprMessage)
+        if count != 3 {
+            return Err(WsprPackError::NotWsprMessage);
+        }
+        let loc = fields[1];
+        if loc.len() != 4 || !valid_grid4(loc) {
+            return Err(WsprPackError::BadGrid);
+        }
+        n = pack_base_call(call).ok_or(WsprPackError::BadCall)?;
+        grid = (179 - 10 * u32::from(loc[0] - b'A') - u32::from(loc[2] - b'0')) * 180
+            + 10 * u32::from(loc[1] - b'A')
+            + u32::from(loc[3] - b'0');
+        hashed_call = None;
     }
+    let m = 128 * grid + (ntype + 64) as u32;
+    Ok(WsprPacked {
+        bits: bits_of(n, m),
+        ntype,
+        hashed_call,
+    })
 }
 
 // ─────────────────────────────────────────────────────────────────────────

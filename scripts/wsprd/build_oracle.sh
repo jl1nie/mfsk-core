@@ -16,7 +16,8 @@ OUT_DIR="$(realpath -m "${2:-$REPO_ROOT/target/wsprd-unpack-oracle}")"
 git -C "$WSJTX_DIR" rev-parse --verify --quiet "$TAG^{commit}" >/dev/null \
   || { echo "tag $TAG not found in $WSJTX_DIR" >&2; exit 1; }
 rm -rf "$OUT_DIR"; mkdir -p "$OUT_DIR/src"
-git -C "$WSJTX_DIR" archive "$TAG" lib | tar -x -C "$OUT_DIR/src"
+# v3.3.0-beta11 and later: lib/wsprd/wsprd_utils.h includes ../../DecoderEngine.h (the repository root; it includes DecoderMessage.h), which beta6 does not have
+git -C "$WSJTX_DIR" archive "$TAG" lib $(git -C "$WSJTX_DIR" ls-tree --name-only "$TAG" | grep -E '^Decoder[A-Za-z]*\.h$' || true) | tar -x -C "$OUT_DIR/src"
 git -C "$WSJTX_DIR" rev-parse "$TAG^{commit}" > "$OUT_DIR/exported-commit"
 LIB="$OUT_DIR/src/lib"
 gcc -O0 -w -I"$LIB" -I"$LIB/wsprd" \

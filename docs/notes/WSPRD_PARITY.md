@@ -75,14 +75,13 @@ Run with the final tree, one mutation at a time, `cargo test --release --test ws
 
 Not distinguishable on any recording used (mutation stays green), stated rather than hidden: `-w` (every peak the golden has lies
 inside ±110 Hz), and the quantised RMS gate (`wsprd_gates`: the float and quantised RMS differ only within a quantisation step of
-the threshold). The `noprint` ladder stop and the replica-refusal `break` are covered by reading and by the unit test of
-`replica_info_from_text`, not by a fixture. Mutations were run with `--no-fail-fast` (a failing unit test otherwise hides the
+the threshold). The `noprint` ladder stop is covered by reading, and the encodability gate's definition by the unit test `the_gate_takes_the_texts_wspr_pack_message_takes` (beta11 refuses with `continue`, where beta6's replica refusal was a `break`), not by a fixture. Mutations were run with `--no-fail-fast` (a failing unit test otherwise hides the
 integration binary).
 
 ## `wsprd` mode and the `Depth` path
 
-`WsprExtras::wsprd()` sets `replica_from_text` and `wsprd_gates` besides the options; the `Depth` path keeps its own behaviour in
-those three places and marks each at the code (CLAUDE.md §2.1):
+`WsprExtras::wsprd()` sets `wsprd_gates` besides the options; the `Depth` path keeps its own behaviour in
+those places and marks each at the code (CLAUDE.md §2.1):
 
 - **Subtraction replica** (`wsprd.c:1497-1503`): `wsprd` rebuilds the signal from the printed text, so a Type 3 whose call is not in
   the table is subtracted as the codeword of `nhash("...")`, counts `nhardmin` against it, and a text the rebuild refuses ends the
@@ -111,15 +110,9 @@ those three places and marks each at the code (CLAUDE.md §2.1):
 - OSD acceptance: the C's probe (`unpackcall` / `unpackgrid` / `unpackpfx` failing breaks the DT loop; `ntype` outside 0..62 is
   skipped) is `msg::wspr::osd_probe`; a Type 2 with an implausible power is accepted by the gate and then `NoPrint`, as in the C.
   The Break path is tested by `ladder_tests::an_unpackable_osd_codeword_ends_the_dt_loop`.
-- The replica (`replica_from_text`) keeps the decoded bits for Types 1 and 2 and for the grid half of a Type 3, assuming the
-  printed text re-packs to them. It does not always: `unpackcall` turns blanks into NULs (`wsprd_utils.c:191-195`), so a call
-  field with an inner blank (`AB1C D` prints `AB1C`; a Type 3 grid slot `N42A F` prints `FN42A`) re-packs to a different
-  codeword in `get_wspr_channel_symbols` (`wsprsim_utils.c:165-262`), as does a Type 2 prefix with an inner blank or a short base
-  call misread by `pack_prefix` (`:86-111`). Only false decodes have such fields; on one, `wsprd`'s residual, `nhardmin` and
-  `hashtable.txt` (`unpk_` of the replica's check data, `wsprsim_utils.c:~292`, not ported) can differ from the crate's.
-  Follow-up: port `get_wspr_channel_symbols` as a function of the text.
-- The replica-refusal `break` (`decode.rs`, `None => break`) is covered by the unit test of `replica_info_from_text` only;
-  no fixture reaches it (documented debt).
+- **The replica** (what is subtracted) is the decoded bits in every mode since WSJT-X v3.3.0-beta11 (`f28bd7b43`); beta6 rebuilt it from the printed text, and this crate reproduced that on purpose until beta11 removed it
+  (the parity case `t3`: a Type 3 whose call is not in the table printed `<...>`, was subtracted as the wrong codeword and hid a -27 dB `W1AW` three Hz away). The gate that remains is
+  beta11's: a Type 1 or 2 whose printed text `wspr_pack_message` refuses is neither subtracted nor printed, and the pass goes on (`text_is_encodable`). `WsprExtras::replica_from_text` is gone.
 - The `wspr-pass2-topn` embedded final pass fills `sync` (its refined sync) and `pass` (2) but none of the other new fields beyond
   what its ladder gives, and it neither subtracts nor deduplicates in `wsprd`'s way.
 

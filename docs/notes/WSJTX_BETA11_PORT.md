@@ -51,12 +51,12 @@ recordings of `gen_wsprd_t3_wav`): **24 of the 28 cases are identical to `wsprd_
 |---|---|---|
 | `f_e45` (`-e 45`) | `G8VDQ IO91` at -23 dB **appears** | **B2** (`0d77a1b5a`): the dial correction was added to `fmin` / `fmax` on *every pass*, so the window drifted by `-e` each pass; beta11 shifts once. Our `wspr/decode.rs:1840` ported the accumulation on purpose ("fixture `f_e45`": the comment predicted this) |
 | `far_e10`, `far_B_e10` (`-e -10`) | `K1ABC FN42` **disappears** | **B2**: a call at -126 Hz was brought inside the +-110 Hz window by two accumulated shifts of -10 Hz; with one it stays outside |
-| `t3` (synthetic: Type 3 + a -27 dB `W1AW`) | `W1AW FN31` at -27 dB **appears** | **not A2** (an earlier version of this note said so, wrongly): a `CAND` trace of beta11's own `wsprd` shows `W1AW` (f1 2.147) found in **pass 1 by its first trial** (`trials=1`), after pass 0 decoded and subtracted the strong Type 3. beta11's `f28bd7b43` (B3) subtracts from the *received bits* where beta6 rebuilt the signal from the printed text, which for an unresolved `<...>` call is another hash: the strong signal was not removed and hid `W1AW`, 3 Hz away. This is B3's, not yet ported |
+| `t3` (synthetic: Type 3 + a -27 dB `W1AW`) | `W1AW FN31` at -27 dB **appears** | **not A2** (an earlier version of this note said so, wrongly): a `CAND` trace of beta11's own `wsprd` shows `W1AW` (f1 2.147) found in **pass 1 by its first trial** (`trials=1`), after pass 0 decoded and subtracted the strong Type 3. beta11's `f28bd7b43` (B3) subtracts from the *received bits* where beta6 rebuilt the signal from the printed text, which for an unresolved `<...>` call is another hash: the strong signal was not removed and hid `W1AW`, 3 Hz away. This is **B3**, ported (below) |
 
 (An earlier quick comparison that ran the cases without the seeded tables and synthetic recordings showed 12 differing: that was the harness, not beta11.)
 B3 (`f28bd7b43`, one C packer, malformed messages refused) has no golden case: it shows in `wspr_pack_rc1.tsv`-style packing fixtures.
 
-**Sizes.** B2: remove the per-pass `shift_window` (one line) and rebuild `f_e45`, `far_e10`, `far_B_e10` from beta11. B3 (a decode change after all, see `t3`): `lib/wsprd/wspr_pack.c` against `msg/wspr.rs`, and the subtraction's source (`replica_from_text`, `wsprd_gates`: beta6's replica from the printed text is a deliberate port of what beta11 changed); `t3` is its test. The WSPR golden (`wsprd_beta6`) is rebuilt from beta11 once B3 is in (`t3`; the other 27 cases are beta6's and beta11's).
+**Sizes.** B2: remove the per-pass `shift_window` (one line) and rebuild `f_e45`, `far_e10`, `far_B_e10` from beta11.  The WSPR golden directory `tests/fixtures/wsprd_beta6/` now holds beta11's output for every case (`SOURCE` says which; 24 of the 28 original cases are byte-identical between beta6 and beta11); its rename to `wsprd` / `wsprd_parity.rs` is the last cleanup of the audit.
 
 ## A2: the fifth demodulation trial, the seven-symbol fading likelihood (`b7cf7fdf7`, `184381a6f`; ported)
 
@@ -99,3 +99,26 @@ embedded budgets of `WSPR_EMBEDDED_MEASUREMENT_RESULTS.md`, which assume four ru
 copy it to `250101_0000.wav` in an empty directory and run `wsprd -a . 250101_0000.wav > <name>.<v>.txt` with beta6's (`scripts/wsprd/build_wsprd.sh`) and beta11's (`scripts/build_jt9_upstream.sh ../WSJT-X v3.3.0-beta11`);
 then `WSPR_FADE_DIR=<dir> cargo test ... --test wspr_fading_scan decode_wavs -- --ignored` writes `<name>.port.txt` (`WSPR_FADE_EXTRAS=default WSPR_FADE_TABLE=1` for the default path).
 the first four; in this port each rung recomputes the tones per jitter position, where beta11 caches them), and the embedded budgets of `WSPR_EMBEDDED_MEASUREMENT_RESULTS.md`, which assume four rungs.
+
+## B3: subtract the decoded bits, and one packer that refuses malformed messages (`f28bd7b43`; ported)
+
+**Upstream.** `wspr_decoder.c:1332-1352`: the replica that is subtracted is the symbols of **the decoded bits** (beta6 rebuilt it from the printed text: an unresolved Type 3 prints `<...>`, whose hash is not the
+one sent); a Type 1 or 2 decode whose printed text `wspr_pack_message` refuses is neither subtracted nor printed, and the pass goes on (beta6's refusal ended the pass's candidate loop). `lib/wsprd/wspr_pack.c`
+(new) is the one packer of `wsprd`, `wsprsim` and the generators (`genwspr`): it refuses a malformed text where rc1's `wqencode` aborted, read uninitialised memory or packed garbage.
+
+**Ported.** `msg::wspr::pack_message` is `wspr_pack.c` line for line (`pack_base_call`, `pack_compound`, `pack_hashed`, `pack_power`; the same accept / refuse decision and the same `ntype` and bits), the error variants
+classify the one refusal; `wspr/decode.rs`: always subtract `d.info_bits`, gate by `text_is_encodable` (with `wsprd_gates`), `continue` on refusal; `WsprExtras::replica_from_text` and `with_replica_from_text` are
+**removed** (public API, 0.x: they selected beta6's text rebuild). The error enum's variants stay (`#[non_exhaustive]`): there were no "abort" / "undefined" variants to remove (those were fixture statuses), only reasons, now
+documented as this crate's classification of beta11's single refusal.
+
+**Against beta11's own C.**
+- *Packer* (`tests/wspr_pack_message.rs`, fixture `wspr_pack_beta11.tsv` from `scripts/wspr/gen_cases_c.sh`, oracle `scripts/wspr/build_pack_c_oracle.sh` from `git archive`): the 2 226 messages of `scripts/wspr/corpus.py`
+(the corpus of rc1's fixture, now shared). rc1 against beta11 on them: 1 289 pack to the same bits; **292 that rc1 packed beta11 refuses** (`K1ABC FN42-5`: no blank before the power; a power of `37,` or `3*5` or with a tab;
+`CQ FN42 37`), 213 aborts and 66 uninitialised reads of rc1 are refusals, **6 pack to other bits** (Type 3 with a 4-character locator: the padded form is kept), 3 messages beta11 packs that rc1 did not
+(`K1ABC  FN42 37`: two blanks). The port failed 301 of them before the change and matches all 2 226 after. The test that compared the text with `wqdecode`'s is gone with its fixture column (the unpacking is
+`wsprd`'s `unpk_`, below).
+- *Unpacking* is not changed by beta11: its `unpk_` (now a wrapper of `wsprd_interpret`) gives the same answer as beta6's on all 26 046 rows of the earlier fixture; `tests/fixtures/wsprd_unpack_beta11.tsv` is that
+fixture made by beta11's oracle (`scripts/wsprd/build_oracle.sh` now exports `DecoderEngine.h`), plus the 8 payloads beta11's packer adds.
+- *Decode level*: the parity case **`t3` is beta11's** (the weak `W1AW FN31`, -27 dB, found in pass 1): it failed before the change and passes after; the other 32 cases are unchanged. The old test that pinned the
+divergence ("the `Depth` path decodes `W1AW`, `wsprd`'s replica does not") now asserts that both paths do (`both_paths_subtract_the_decoded_codeword`). The encodability gate's definition is a unit test
+(`the_gate_takes_the_texts_wspr_pack_message_takes`); that the refusal `continue`s and no longer `break`s is by reading: no fixture reaches it (a false decode with such a text).

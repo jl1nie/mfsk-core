@@ -286,12 +286,11 @@ fn hashtable_round_trip() {
     assert!(n >= 11, "only {n} hashtables found");
 }
 
-/// The `Depth` path subtracts the codeword it decoded, not the one `wsprd` rebuilds from the
-/// printed `<...>` text (a deliberate divergence, CLAUDE.md §2.1), so on the `t3` recording it
-/// decodes the weak W1AW beside the Type 3 that `wsprd` never hears, and with `wsprd`'s replica
-/// switched on it does not.
+/// Every path subtracts the codeword it decoded (WSJT-X v3.3.0-beta11, `f28bd7b43`), not the one beta6's `wsprd` rebuilt from the printed `<...>` text, so on the `t3` recording
+/// the weak W1AW beside the Type 3 whose call is not in the table is decoded by `wsprd`'s extras and by the default ones alike. (Before beta11 only the default path did:
+/// `wsprd`'s replica from the text was the wrong codeword and left the strong signal in the data; this test pinned that divergence.) **Fails if** a path subtracts anything else.
 #[test]
-fn depth_path_subtracts_the_decoded_codeword() {
+fn both_paths_subtract_the_decoded_codeword() {
     let samples = wspr_t3::build();
     let texts = |e: WsprExtras| -> Vec<String> {
         let mut d = Decoder::<Wspr>::new(DecodeParams::for_band((1400.0, 1620.0))).with_extras(e);
@@ -302,16 +301,13 @@ fn depth_path_subtracts_the_decoded_codeword() {
             .collect()
     };
     let wsprd = texts(WsprExtras::wsprd());
-    assert_eq!(wsprd, ["<...> FN42AB 37"], "wsprd's replica");
+    assert_eq!(wsprd.len(), 2, "{wsprd:?}");
+    assert!(wsprd[0].starts_with("<...> FN42AB 37"), "{wsprd:?}");
+    assert!(wsprd[1].starts_with("W1AW FN31"), "{wsprd:?}");
     let depth = texts(WsprExtras::default());
     assert!(
         depth.iter().any(|t| t.starts_with("W1AW FN31")),
         "{depth:?}"
-    );
-    let right = texts(WsprExtras::wsprd().with_replica_from_text(false));
-    assert!(
-        right.iter().any(|t| t.starts_with("W1AW FN31")),
-        "{right:?}"
     );
 }
 

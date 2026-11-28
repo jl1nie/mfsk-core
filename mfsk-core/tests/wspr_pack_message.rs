@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! `msg::wspr::pack_message` against WSJT-X v3.2.0-rc1's own `wqencode` (tier A: bit-exact parity on a
-//! vendored fixture; a missing fixture is a failure).
+//! `msg::wspr::pack_message` against WSJT-X v3.3.0-beta11's own `wspr_pack_message` (tier A: bit-exact parity on a
+//! vendored fixture; a missing fixture is a failure; #767 B3).
 //!
-//! `tests/fixtures/wspr_pack_rc1.tsv` is made by `scripts/wspr/gen_cases.sh` from
-//! `scripts/wspr/wspr_pack_oracle.f90`, which calls rc1's `wqencode` and then `wqdecode` (built from the tag
-//! by `scripts/wspr/build_oracle.sh`). Each row records what upstream does with one message: packs it
-//! (`ok`, with `ntype` and the 50 bits), returns without writing (`reject`), aborts with a Fortran runtime
-//! error (`abort`), or reads memory it never wrote (`undefined`: two builds with different fill disagree).
+//! `tests/fixtures/wspr_pack_beta11.tsv` is made by `scripts/wspr/gen_cases_c.sh` from `scripts/wspr/wspr_pack_c_oracle.c`, which calls
+//! beta11's `lib/wsprd/wspr_pack.c` (built from the tag's `git archive` by `scripts/wspr/build_pack_c_oracle.sh`) on the 2 226 messages of
+//! `scripts/wspr/corpus.py`. Each row records what upstream does with one message: packs it (`ok`, with `ntype` and the 50 bits) or refuses it
+//! (`reject`). Since `f28bd7b43` there is one packer, which refuses a malformed message: the Fortran aborts and the reads of uninitialised
+//! memory of rc1's `wqencode` (215 + 66 of these messages) are gone, and so are the 292 messages rc1 packed that beta11 refuses.
 
 #![cfg(feature = "wspr")]
 
@@ -17,7 +17,6 @@ struct Row {
     status: String,
     ntype: i32,
     bits: String,
-    decoded: String,
 }
 
 fn unescape(s: &str) -> String {
@@ -40,9 +39,9 @@ fn unescape(s: &str) -> String {
 fn fixture_text() -> String {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/wspr_pack_rc1.tsv"
+        "/tests/fixtures/wspr_pack_beta11.tsv"
     );
-    std::fs::read_to_string(path).expect("tests/fixtures/wspr_pack_rc1.tsv is vendored")
+    std::fs::read_to_string(path).expect("tests/fixtures/wspr_pack_beta11.tsv is vendored")
 }
 
 fn rows() -> Vec<Row> {
@@ -51,14 +50,13 @@ fn rows() -> Vec<Row> {
         .filter(|l| !l.starts_with('#'))
         .map(|line| {
             let f: Vec<&str> = line.split('\t').collect();
-            // The message holds no raw tab (escaped), so five columns.
-            assert_eq!(f.len(), 5, "malformed fixture row: {line:?}");
+            // The message holds no raw tab (escaped), so four columns.
+            assert_eq!(f.len(), 4, "malformed fixture row: {line:?}");
             Row {
                 msg: unescape(f[0]),
                 status: f[1].to_string(),
                 ntype: f[2].parse().unwrap(),
                 bits: f[3].to_string(),
-                decoded: f[4].to_string(),
             }
         })
         .collect()
@@ -68,28 +66,25 @@ fn bit_string(bits: &[u8; 50]) -> String {
     bits.iter().map(|&b| char::from(b'0' + b)).collect()
 }
 
-fn squash(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
 #[test]
 fn fixture_is_the_one_documented() {
     let text = fixture_text();
     let header: Vec<&str> = text.lines().take_while(|l| l.starts_with('#')).collect();
     assert!(
-        header[0].contains("v3.2.0-rc1 (567ad29ce6abf3d4a44f181cdbc7ceba0d73e5f4)"),
+        header[0].contains("v3.3.0-beta11 (d3603460ce6b92aa5e7c4968caf6ab897572f129)"),
         "{}",
         header[0]
     );
     let rows = rows();
     assert!(rows.len() > 2000, "{}", rows.len());
-    for status in ["ok", "reject", "abort", "undefined"] {
+    for status in ["ok", "reject"] {
         assert!(rows.iter().any(|r| r.status == status), "{status}");
     }
 }
 
+/// **Fails if** `pack_message` packs a message `wspr_pack_message` refuses, refuses one it packs, or packs it to other bits or another `ntype`.
 #[test]
-fn pack_message_matches_wqencode() {
+fn pack_message_matches_wspr_pack_message() {
     let mut failures = Vec::new();
     let mut compared = 0;
     for r in rows() {
@@ -108,22 +103,7 @@ fn pack_message_matches_wqencode() {
                     ));
                 }
             }
-            (
-                "reject",
-                Err(
-                    WsprPackError::NotWsprMessage | WsprPackError::BadCall | WsprPackError::BadGrid,
-                ),
-            ) => {}
-            (
-                "abort",
-                Err(
-                    WsprPackError::BadPower
-                    | WsprPackError::UnclosedHashedCall
-                    | WsprPackError::CallTooLong,
-                ),
-            ) => {}
-            // Upstream packs garbage here; this crate refuses (documented divergence).
-            ("undefined", Err(_)) => {}
+            ("reject", Err(_)) => {}
             (status, got) => failures.push(format!("{:?}: upstream {status}, got {got:?}", r.msg)),
         }
     }
@@ -141,15 +121,15 @@ fn pack_message_matches_wqencode() {
     );
 }
 
-/// The `wsprd` oracle's answer (`tests/fixtures/wsprd_unpack_beta6.tsv`, see `tests/wsprd_unpack.rs`)
+/// The `wsprd` oracle's answer (`tests/fixtures/wsprd_unpack_beta11.tsv`, see `tests/wsprd_unpack.rs`)
 /// for a payload with an empty hash table: `Some(text)`, or `None` when `wsprd` prints nothing.
 fn wsprd_prints(bits: &str) -> Option<String> {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/wsprd_unpack_beta6.tsv"
+        "/tests/fixtures/wsprd_unpack_beta11.tsv"
     );
     let text =
-        std::fs::read_to_string(path).expect("tests/fixtures/wsprd_unpack_beta6.tsv is vendored");
+        std::fs::read_to_string(path).expect("tests/fixtures/wsprd_unpack_beta11.tsv is vendored");
     let line = text
         .lines()
         .filter(|l| !l.starts_with('#'))
@@ -159,26 +139,13 @@ fn wsprd_prints(bits: &str) -> Option<String> {
     (f[2] == "0").then(|| f[3].to_string())
 }
 
-/// Every accepted row reads back as `wqdecode` prints it, except where `wsprd` differs from
-/// `wqdecode`. WSJT-X's WSPR receiver runs `wsprd` (`lib/wsprd/wsprd_utils.c`), whose `unpk_` is
-/// what `msg::wspr::unpack` ports and `tests/wsprd_unpack.rs` compares row by row; `wqdecode`
-/// (`lib/wqdecode.f90`) is only the other half of the encoder's roundtrip. Blank runs aside
-/// (`wsprd`'s `%2d` power against `wqdecode`'s left-trimmed one) the differences are, each
-/// asserted below against the `wsprd` oracle's own answer for the same bits:
-///
-/// * Swaziland `3DA0..`: `packcall` packs it as `3D0..`; `wqdecode`'s `unpackcall` turns that back
-///   into `3DA0..`, `wsprd`'s (`wsprd_utils.c:154-199`) does not, and prints `3D0..`;
-/// * a prefix with a character outside `0-9A-Z`, or none: `packpfx` packs a blank for it,
-///   `wqdecode` prints a blank for the whole call, `wsprd` prints the part after the last blank
-///   (`:259`), `/CALL` when nothing is left;
-/// * a call of `CQ` / `QRZ` / `DE`, or a report / `RO` / `RRR` / `73` in the grid slot: `unpackcall`
-///   / `unpackgrid` refuse the field (`:330-331`), `wsprd` prints nothing, `unpack` is `None`.
-///
-/// A type 3 call is `<...>` in both for an empty table (`:394`).
+/// Every accepted row reads back as `wsprd` prints it: `unpack` is the port of `wsprd`'s `unpk_`, compared row by row in `tests/wsprd_unpack.rs`; here the payloads `pack_message`
+/// makes from the corpus are the inputs. (Until v3.3.0-beta11 this test also compared
+/// the text with `wqdecode`'s; that encoder / decoder pair is gone from the decoder's path, and the differences it documented were `wsprd`'s own.)
 #[test]
-fn accepted_rows_unpack_to_what_wqdecode_prints() {
+fn accepted_rows_unpack_to_what_wsprd_prints() {
+    let (mut printed, mut unreadable) = (0, 0);
     let mut failures = Vec::new();
-    let (mut swaziland, mut blank_prefix, mut unreadable) = (0, 0, 0);
     for r in rows().into_iter().filter(|r| r.status == "ok") {
         let p = pack_message(&r.msg).unwrap();
         let oracle = wsprd_prints(&bit_string(&p.bits));
@@ -188,22 +155,12 @@ fn accepted_rows_unpack_to_what_wqdecode_prints() {
             }
             m.to_string()
         });
-        // Whatever the difference from `wqdecode`, the text is `wsprd`'s.
         if got != oracle {
             failures.push(format!("{:?}: wsprd {oracle:?}, unpack {got:?}", r.msg));
-            continue;
         }
         match got {
+            Some(_) => printed += 1,
             None => unreadable += 1,
-            Some(t) if squash(&t) == squash(&r.decoded) => {}
-            Some(t) if r.decoded.starts_with("3DA0") && t.starts_with("3D0") => swaziland += 1,
-            Some(t) if r.msg.contains('/') && !r.decoded.contains('/') && t.contains('/') => {
-                blank_prefix += 1
-            }
-            Some(t) => failures.push(format!(
-                "{:?}: wqdecode {:?}, wsprd {t:?}",
-                r.msg, r.decoded
-            )),
         }
     }
     assert!(
@@ -211,13 +168,8 @@ fn accepted_rows_unpack_to_what_wqdecode_prints() {
         "{}",
         failures[..failures.len().min(30)].join("\n")
     );
-    // The rows of the fixture that are these two documented differences (counted, so a new kind
-    // of difference cannot hide in an allowance).
-    // (`PJ4/K1 37` was a 12th `blank_prefix` row until v3.3.0-beta6: its payload carries an `nprefix`
-    // past 60255, which `wsprd` used to wrap into the suffix `/15` and now refuses, so it is
-    // `unreadable` and `unpack` agrees.)
-    assert_eq!((swaziland, blank_prefix), (4, 11));
-    assert!(unreadable > 0);
+    // beta11's packer refuses what `unpk_` would refuse (a report in the grid slot, `CQ` as the call): every payload it makes reads back
+    assert!(printed > 1000 && unreadable == 0, "{printed} {unreadable}");
 }
 
 #[test]
@@ -236,13 +188,18 @@ fn error_variants() {
     use WsprPackError::*;
     let e = |t: &str| pack_message(t).unwrap_err();
     assert_eq!(e("K1ABC fn42 37"), BadGrid);
-    assert_eq!(e("K1ABC.. FN42 37"), NotWsprMessage);
+    // a call of 7 characters does not pack (`pack_base_call`: 3 to 6)
+    assert_eq!(e("K1ABC.. FN42 37"), BadCall);
     assert_eq!(e("K1ABC FN42 xx"), BadPower);
     assert_eq!(e("K1ABC FN42"), BadPower);
-    assert_eq!(e("ONE"), BadCall);
+    // one field is not a message (`count < 2`)
+    assert_eq!(e("ONE"), NotWsprMessage);
     assert_eq!(e(""), NotWsprMessage);
     assert_eq!(e("<K1ABC FN42LX 37"), UnclosedHashedCall);
-    assert_eq!(e("<ABCDEFGHIJKLM> FN42LX 37"), CallTooLong);
+    // a hashed call of 13 characters (`<..>` is 15 of the 22 the message may have): `pack_hashed` takes at most 14 with the brackets
+    assert_eq!(e("<ABCDEFGHIJKLM> FN42 3"), CallTooLong);
+    // and a whole text of 23 characters or more is refused before any field is read
+    assert_eq!(e("<ABCDEFGHIJKLM> FN42LX 37"), NotWsprMessage);
     assert_eq!(e("PJ4/ABC 37"), BadCall);
     assert_eq!(e("<K1ABC> ZZ 37"), BadGrid);
     let t3 = pack_message("<K1ABC> FN42LX 27").unwrap();

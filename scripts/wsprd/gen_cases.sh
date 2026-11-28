@@ -1,22 +1,22 @@
 #!/usr/bin/env bash
 # Golden cases for msg::wspr::unpack and the WSPR decoder's message text: a deterministic list of
-# 50-bit payloads, each run through WSJT-X's own `unpk_` (lib/wsprd/wsprd_utils.c, v3.3.0-beta6;
+# 50-bit payloads, each run through WSJT-X's own `unpk_` (lib/wsprd/wsprd_utils.c, v3.3.0-beta11 (the same answers as beta6's on the 26 046 rows of the earlier fixture: `wsprd_interpret` kept `unpk_` as a wrapper, and the text did not change);
 # scripts/wsprd/wsprd_unpack_oracle.c, built by scripts/wsprd/build_oracle.sh).
 #
 #   scripts/wsprd/gen_cases.sh [oracle-dir] [out-file]
 #
 #   oracle-dir  target/wsprd-unpack-oracle
-#   out-file    mfsk-core/tests/fixtures/wsprd_unpack_beta6.tsv
+#   out-file    mfsk-core/tests/fixtures/wsprd_unpack_beta11.tsv
 #
-# Needs mfsk-core/tests/fixtures/wspr_pack_rc1.tsv (scripts/wspr/): its `ok` rows are payloads.
+# Needs mfsk-core/tests/fixtures/wspr_pack_rc1.tsv and wspr_pack_beta11.tsv (scripts/wspr/): the `ok` rows of both are payloads (the rc1 rows kept for the payloads they add).
 # Columns: 50 bits, seed call (the hash table holds it; `-` = empty table), rc (unpk_'s return,
 # 1 = wsprd prints nothing), text (wsprd's message field; `-` when rc is 1).
 # Seeded, so the file is reproducible byte for byte from the same oracle.
 set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 ORDIR="${1:-$REPO_ROOT/target/wsprd-unpack-oracle}"
-OUT="${2:-$REPO_ROOT/mfsk-core/tests/fixtures/wsprd_unpack_beta6.tsv}"
-PACK="$REPO_ROOT/mfsk-core/tests/fixtures/wspr_pack_rc1.tsv"
+OUT="${2:-$REPO_ROOT/mfsk-core/tests/fixtures/wsprd_unpack_beta11.tsv}"
+PACK="$REPO_ROOT/mfsk-core/tests/fixtures/wspr_pack_rc1.tsv:$REPO_ROOT/mfsk-core/tests/fixtures/wspr_pack_beta11.tsv"
 [ -x "$ORDIR/wsprd_unpack_oracle" ] || { echo "no oracle in $ORDIR - run scripts/wsprd/build_oracle.sh first" >&2; exit 1; }
 COMMIT="$(cat "$ORDIR/exported-commit")"
 python3 -I - "$ORDIR" "$OUT" "$COMMIT" "$PACK" <<'PY'
@@ -49,9 +49,13 @@ def n1_text(s6):
 
 # ---- 1. every `ok` row of the wqencode fixture (+ the hash seeded for type 3) --------------
 t3 = {}   # hash -> call, for the crafted type 3 rows below
-for line in open(pack):
-    if line.startswith("#"):
-        continue
+def pack_rows():
+    for pack_file in pack.split(":"):
+        for line in open(pack_file):
+            if not line.startswith("#"):
+                yield line
+
+for line in pack_rows():
     f = line.rstrip("\n").split("\t")
     msg, status, ntype, bits = f[0], f[1], int(f[2]), f[3]
     if status != "ok":
@@ -164,7 +168,7 @@ res = subprocess.run([f"{ordir}/wsprd_unpack_oracle"], input=inp, capture_output
 lines = res.stdout.split("\n")[:-1]
 assert len(lines) == len(cases), (len(lines), len(cases))
 with open(out, "w") as fh:
-    fh.write(f"# msg::wspr::unpack / wspr decode text against WSJT-X's own `unpk_` (lib/wsprd/wsprd_utils.c) of v3.3.0-beta6 ({commit}).\n")
+    fh.write(f"# msg::wspr::unpack / wspr decode text against WSJT-X's own `unpk_` (lib/wsprd/wsprd_utils.c) of v3.3.0-beta11 ({commit}).\n")
     fh.write("# Made by scripts/wsprd/gen_cases.sh from scripts/wsprd/wsprd_unpack_oracle.c, built with scripts/wsprd/build_oracle.sh;\n")
     fh.write("# regenerating it with the same oracle reproduces it byte for byte.\n")
     nprint = sum(1 for l in lines if l.startswith("0\t"))

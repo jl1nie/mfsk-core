@@ -119,7 +119,7 @@ FT8 の既定は `Off`。[§2.2](#22-decodeparams-と-depth)）。
 モードが持つメッセージ形式はすべて送れ、`EncodeError::Unsupported` を返すモードは無い: WSPR の type 1、2、3
 （`CALL GRID4 DBM`、`PFX/CALL DBM` または `CALL/SFX DBM`、`<CALL> GRID6 DBM`。複合コールの局は type 2 と
 type 3 を交互に送るが、その順序は WSJT-X の GUI と同じくアプリケーション側の仕事である。電力は WSPR が送る値に
-丸められ、`wqencode` と同じく 38 dBm は 37 として送られる）と、JT9 / JT65 の標準メッセージ・複合コール・
+丸められ、`wspr_pack_message` と同じく 38 dBm は 37 として送られる）と、JT9 / JT65 の標準メッセージ・複合コール・
 自由文（13 文字）。C ABI にも同じ呼び出し `mfsk_encode` / `mfsk_encode_info` がある（`BINDINGS.md` §2.6）。
 
 ```rust
@@ -440,7 +440,7 @@ API は無い。一発の呼び出しにしかできないことが無いから�
 | `msg::wsjt77::is_plausible_callsign` | ITU のプレフィックス表を見ていた | 残っており、`is_valid_callsign` と同じになった（コードの変更は不要。結果の表を参照） |
 | `msg::jt72::Jt72Message` | `Standard { call1, call2, grid_or_report }` と `Unsupported { nc1, nc2, ng }` | `Standard { .. }`、`Compound(String)`（付加プレフィックス・サフィックス、プレフィックスの位置として読まれるグリッド）、`FreeText(String)`。本家はあらゆるビットパターンを表示できるので `Unsupported` は無い。`Display` は本家の文面。`match` には新しい 2 つの variant の腕が要る |
 | `encoder::EncodeError` | `Message { mode, reason }`、`Unsupported { mode, what }` | `Wspr { mode, reason: WsprPackError }` と `Jt72 { mode, reason: Jt72PackError }` が加わる（`msg::jt72::pack_message` が拒否するのは ASCII 以外の文字だけ）。`#[non_exhaustive]` なので `_` の腕で足りる。`Unsupported` は型に残るが、どのモードも返さない |
-| `encoder::encode` での WSPR の電力 | WSPR の集合に無い電力は拒否された | 0..60 に切り詰め、WSPR が送る最も近い値に丸める（38 → 37）。`wqencode` と同じ。数値でない電力は `WsprPackError::BadPower` |
+| `encoder::encode` での WSPR の電力 | WSPR の集合に無い電力は拒否された | 0..60 に切り詰め、WSPR が送る最も近い値に丸める（38 → 37）。`wspr_pack_message` と同じ。数値でない電力は `WsprPackError::BadPower` |
 | `WsprMessage` の文面 | `Display` は Type 3 のコールを `<#hhhhh>` と表示した | `WsprMessage::render(resolved)` が `wsprd` の文面（`Some` なら `<CALL>`、`None` なら `<...>`）。`Display` は `render(None)`。`WsprResult::to_decoded()` は `WsprResult::hashed_call` を渡す。`WsprCallsignTable::resolve(hash)` で Type 3 のハッシュを引ける |
 
 **無くなったもの、と代わりの方法。**
@@ -473,7 +473,7 @@ API は無い。一発の呼び出しにしかできないことが無いから�
 | `registry::Mode` の判別値 | FST4 と FST4W のモードが WSPR の前に入った: `Mode::Wspr as u8` は 7 でなく 13（モードはキャストでなく variant、`Mode::ALL`、`meta().name` で指す。`CHANGELOG` 参照） |
 
 追加（互換）: `encoder::{encode, encode_with, Encoded, EncodeOptions, TxAudio, EncodeError}`（[§1](#1-クイックスタート)）、
-`msg::wsjt77::pack77_message`（WSJT-X のメッセージ全体の `pack77`）、`msg::wspr::pack_message`（`wqencode`: WSPR の type 1、2、3）、
+`msg::wsjt77::pack77_message`（WSJT-X のメッセージ全体の `pack77`）、`msg::wspr::pack_message`（`wspr_pack_message`: WSPR の type 1、2、3）、
 `msg::jt72::pack_message`（`packmsg`: JT9 / JT65 の標準・複合コール・自由文）、`prelude`、`Decoder::decode_i16`、
 `Decoder::set_ap_hint`、`AnyDecoder::extras()`、全公開型の `Debug` と全エラー型の `Display` + `Error`。
 
@@ -1147,12 +1147,9 @@ depth の `nvec`）。
 最終パスの order-2 OSD で、`wsprd -o 0..5` のどれとも一致しない）、`freq_span_hz`（`fmin` / `fmax`、`wsprd.c:781`、`-w` は ±150。
 候補を `wsprd` の順で選ぶ指定も兼ねるので、`search.max_candidates` は、このとき強い順の N 個ではなく、周波数順の先頭 N 個のスペクトル
 ピーク、その後に窓、の意味になる）、`dial_error_hz`（`-e`。窓を 1 回だけずらす（WSJT-X v3.3.0-beta11 と同じ。beta6 の `wsprd.c:1172-1176` はパスごとにもう一度ずらしていた）。
-`freq_span_hz` が未設定なら `wsprd` の ±110 Hz の窓を意味する）、`fano_bias`（`-z`、既定 0.45）、`replica_from_text`、`wsprd_gates`。
-`replica_from_text` は `wsprd` の減算（`wsprd.c:1497-1503`）を再現する: 信号を*表示テキスト*から作り直すので、表にない Type 3
-（`<...>`）は `nhash("...")` の符号語、つまり誤った符号語として減算され、`nhardmin` もそれに対して数えられ、作り直しが拒むテキストは
-そのパスの候補ループを打ち切り、11〜12 文字のハッシュ化コールサイン（`unpk_` の 13 バイトのバッファに入らない）は表示されない。
-off では復号した符号語を減算する。これは正しく、意図的な相違である。`wsprd_gates` は、量子化したソフトシンボルに対する `wsprd` の
-RMS ゲート（`wsprd.c:1400-1408`）と重複規則（同じコールサイン文字列で 4 Hz 以内、最大 50 件、`wsprd.c:1506-1516`）をこのクレート自前の
+`freq_span_hz` が未設定なら `wsprd` の ±110 Hz の窓を意味する）、`fano_bias`（`-z`、既定 0.45）、`wsprd_gates`。減算するのは、どのモードでも**復号したビット列**の信号である（WSJT-X v3.3.0-beta11 と同じ。beta6 の `wsprd` は
+*表示テキスト*から作り直していたため、表にない Type 3 は誤った符号語として減算されていた。それを再現する `replica_from_text` は削除した）。`wsprd_gates` は、量子化したソフトシンボルに対する `wsprd` の
+RMS ゲート（`wsprd.c:1400-1408`）、表示の 2 つの制限（11〜12 文字のハッシュ化コールサインは表示しない。減算が有効なとき、`wspr_pack_message` が拒むテキストの Type 1/2 の復号は、減算も表示もしない）、重複規則（同じコールサイン文字列で 4 Hz 以内、最大 50 件、`wsprd.c:1506-1516`）をこのクレート自前の
 ものの代わりに使う。`WsprExtras::wsprd()` は全フィールドを素の `wsprd` の既定にするので depth は効かなくなり、`with_*`
 ビルダーが 1 つずつ変える。`WsprResult` は `wsprd` が表示・保持する値も持つ: `sync`、`pass`、`blocksize`、`jitter`、`decode_type`、
 `nhardmin`、`cycles`、`metric`、`f1_hz`（4 トーンの中心の 1500 Hz からのオフセット、`wsprd` の `f1`）。`Decoder::state()` /
