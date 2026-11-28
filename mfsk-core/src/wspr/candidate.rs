@@ -61,7 +61,7 @@ pub struct WsprCandidate<'a> {
     /// around it while [`refine_drift`](Self::refine_drift) is on.
     pub drift_hz: f32,
     /// Coherent block lengths to try, in order (wsprd's `nblocksize` ladder). Default `&[1]`; the scan's final pass uses
-    /// `&[1, 2, 3, 0]`, where `0` is this crate's spelling of wsprd's fourth rung (block size 1 with the alternate bit
+    /// `&[1, 2, 3, 0, 7]` (beta11's five trials; `7` is the fading likelihood), where `0` is this crate's spelling of wsprd's fourth rung (block size 1 with the alternate bit
     /// metric). The hot loop scales with the length.
     pub nblocks: &'a [usize],
     /// Callsigns an earlier Fano decode already established. An OSD result is accepted only if its callsign is in this table

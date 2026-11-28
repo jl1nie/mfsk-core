@@ -345,6 +345,135 @@ pub fn sync_score_isqs(isqs: &IsQs) -> f32 {
     if pow > 0.0 { ss / pow } else { 0.0 }
 }
 
+/// The 7 x 7 kernel `K = I - (I + 1.5 R)^-1` of [`fading_bit_metrics`], for a Gaussian channel correlation `R` at 256/375 s and a 0.2 Hz 2-sigma spread (quiet fading plus
+/// residual frequency error). `wspr_noncoherent.c` (v3.3.0-beta11) `kernel`, digit for digit.
+#[rustfmt::skip]
+const FADING_KERNEL: [[f64; 7]; 7] = [
+    [0.40975263571, 0.270246790252, 0.111340858874, 0.00453218200744, -0.0294107380489, -0.0178243133924, 0.00209882624111],
+    [0.270246790252, 0.286026674379, 0.2192056138, 0.109161203789, 0.0180141055206, -0.0208539042457, -0.0178243133924],
+    [0.111340858874, 0.2192056138, 0.265562236183, 0.21923883576, 0.114572212792, 0.0180141055206, -0.0294107380489],
+    [0.00453218200744, 0.109161203789, 0.21923883576, 0.266992908965, 0.21923883576, 0.109161203789, 0.00453218200744],
+    [-0.0294107380489, 0.0180141055206, 0.114572212792, 0.21923883576, 0.265562236183, 0.2192056138, 0.111340858874],
+    [-0.0178243133924, -0.0208539042457, 0.0180141055206, 0.109161203789, 0.2192056138, 0.286026674379, 0.270246790252],
+    [0.00209882624111, -0.0178243133924, -0.0294107380489, 0.00453218200744, 0.111340858874, 0.270246790252, 0.40975263571],
+];
+
+/// The fifth demodulation trial of WSJT-X v3.3.0-beta11: seven-symbol overlapping likelihoods that model locally correlated (Rayleigh) fading, `blocksize` 7.
+///
+/// **Ported from** `lib/wsprd/wspr_noncoherent.c` `wspr_fading_soft_metrics` (`b7cf7fdf7`, `184381a6f`), in the C's own precision: the arithmetic is `f64`, the tones
+/// `f32` (`is`, `qs`, `cf`, `sf` are the C's `real`, `imag`, `phase_real`, `phase_imag`), a symbol's metric is stored as `f32`. Per symbol, the window of seven symbols
+/// around it (clamped to `0..=155`), the 128 data hypotheses of the window scored by `power / noise` with `power = z^H K z` (`K` is `FADING_KERNEL`; walked in Gray
+/// order so that one hypothesis step changes one tone and `Kz` is updated by one column), and the metric is
+/// `max1 - max0 + ln(sum exp(score - max1)) - ln(sum exp(score - max0))` over the hypotheses with the symbol's bit 1 and 0. `noise` is the mean power of the 324 tones
+/// that are *not* transmitted (`1 - sync`, `3 - sync`).
+///
+/// Returned in this crate's sign (positive: bit 0 more likely, the C's positive is bit 1), unnormalised: the soft symbols Fano and OSD read are made from it by
+/// [`wsprd_normalised_symbols`](crate::fec::conv::fano::wsprd_normalised_symbols), which is `scale_metrics` (divide by the standard deviation, `symfac`, clamp, `+ 128`).
+/// All zero when `noise` is not a positive finite number, where the C writes 128 for every symbol.
+pub fn fading_bit_metrics(isqs: &IsQs) -> [f32; N_SYMBOLS] {
+    const WINDOW: usize = 7;
+    const SEQUENCES: usize = 1 << WINDOW;
+    let mut out = [0.0f32; N_SYMBOLS];
+
+    // `noise`: the tones the symbol did not use, `real * real + imag * imag` in `f32` and added in `f64`.
+    let mut noise = 0f64;
+    for (symbol, &sync) in WSPR_SYNC_VECTOR.iter().enumerate() {
+        let mut tone = 1 - sync as usize;
+        while tone < 4 {
+            let (re, im) = (isqs.is[tone][symbol], isqs.qs[tone][symbol]);
+            noise += f64::from(re * re + im * im);
+            tone += 2;
+        }
+    }
+    noise /= 324.0;
+    if noise.is_nan() || noise <= 0.0 || !noise.is_finite() {
+        return out;
+    }
+
+    for symbol in 0..N_SYMBOLS {
+        let first = (symbol as isize - (WINDOW / 2) as isize)
+            .clamp(0, (N_SYMBOLS - WINDOW) as isize) as usize;
+        let mask = 1usize << (WINDOW - 1 - (symbol - first));
+        let mut tone_real = [[0f64; 2]; WINDOW];
+        let mut tone_imag = [[0f64; 2]; WINDOW];
+        let (mut phase_real, mut phase_imag) = (1f64, 0f64);
+        for offset in 0..WINDOW {
+            let s = first + offset;
+            for bit in 0..2 {
+                let tone = WSPR_SYNC_VECTOR[s] as usize + 2 * bit;
+                let (re, im) = (f64::from(isqs.is[tone][s]), f64::from(isqs.qs[tone][s]));
+                tone_real[offset][bit] = re * phase_real + im * phase_imag;
+                tone_imag[offset][bit] = im * phase_real - re * phase_imag;
+            }
+            // Integer tone spacing makes the boundary phase independent of the data bit.
+            let (cf, sf) = (f64::from(isqs.cf[0][s]), f64::from(isqs.sf[0][s]));
+            let next_real = phase_real * cf - phase_imag * sf;
+            phase_imag = phase_imag * cf + phase_real * sf;
+            phase_real = next_real;
+        }
+
+        let mut real = [0f64; WINDOW];
+        let mut imag = [0f64; WINDOW];
+        let mut projected_real = [0f64; WINDOW];
+        let mut projected_imag = [0f64; WINDOW];
+        for i in 0..WINDOW {
+            real[i] = tone_real[i][0];
+            imag[i] = tone_imag[i][0];
+        }
+        for i in 0..WINDOW {
+            for j in 0..WINDOW {
+                projected_real[i] += FADING_KERNEL[i][j] * real[j];
+                projected_imag[i] += FADING_KERNEL[i][j] * imag[j];
+            }
+        }
+        let mut power = 0f64;
+        for i in 0..WINDOW {
+            power += real[i] * projected_real[i] + imag[i] * projected_imag[i];
+        }
+
+        let mut score = [0f64; SEQUENCES];
+        let mut maximum = [f64::NEG_INFINITY; 2];
+        let mut previous = 0usize;
+        for index in 0..SEQUENCES {
+            let sequence = index ^ (index >> 1);
+            if index != 0 {
+                // Gray order changes one tone, so updating `Kz` costs only one column.
+                let changed = sequence ^ previous;
+                let bit = changed.trailing_zeros() as usize;
+                let offset = WINDOW - 1 - bit;
+                let value = (sequence >> bit) & 1;
+                let delta_real = tone_real[offset][value] - real[offset];
+                let delta_imag = tone_imag[offset][value] - imag[offset];
+                power += 2.0
+                    * (delta_real * projected_real[offset] + delta_imag * projected_imag[offset])
+                    + FADING_KERNEL[offset][offset]
+                        * (delta_real * delta_real + delta_imag * delta_imag);
+                for i in 0..WINDOW {
+                    projected_real[i] += FADING_KERNEL[i][offset] * delta_real;
+                    projected_imag[i] += FADING_KERNEL[i][offset] * delta_imag;
+                }
+                real[offset] = tone_real[offset][value];
+                imag[offset] = tone_imag[offset][value];
+            }
+            score[sequence] = power / noise;
+            let value = usize::from(sequence & mask != 0);
+            if score[sequence] > maximum[value] {
+                maximum[value] = score[sequence];
+            }
+            previous = sequence;
+        }
+        let mut probability = [0f64; 2];
+        for (sequence, &sc) in score.iter().enumerate() {
+            let value = usize::from(sequence & mask != 0);
+            probability[value] += (sc - maximum[value]).exp();
+        }
+        let metric = maximum[1] - maximum[0] + probability[1].ln() - probability[0].ln();
+        // The C stores `float metrics[162]`; this crate's sign is the opposite.
+        out[symbol] = -(metric as f32);
+    }
+    out
+}
+
 pub fn nblock_bit_metrics(isqs: &IsQs, nblock: usize) -> [f32; N_SYMBOLS] {
     debug_assert!(matches!(nblock, 1..=3));
     if nblock == 1 {

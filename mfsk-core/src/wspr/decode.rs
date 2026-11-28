@@ -810,6 +810,8 @@ fn ladder_decode(
     // `nblock == 0` is this crate's spelling of wsprd's fourth ladder
     // rung (`ib == 4` → `blocksize = 1, bitmetric = 1`) — see
     // `demod::nblock1_bit_metrics_opt`.
+    // `nblock == FADING_RUNG` (7) is beta11's fifth trial (`wspr_demodulation.c`: `WSPR_DEMODULATION_FADING, 7`): the seven-symbol fading likelihood,
+    // `demod::fading_bit_metrics`. Its `blocksize` is 7 as `wspr_demodulation_legacy_code` gives.
     // One buffer for the whole ladder, not one per jitter position.
     //
     // `tone_amplitudes`'s by-value form put two 10 368 B `IsQs` on this
@@ -856,6 +858,8 @@ fn ladder_decode(
             let t_bm = crate::clock::Tick::now();
             let bm = if nblock == 0 {
                 super::demod::nblock1_bit_metrics_opt(isqs, true)
+            } else if nblock == FADING_RUNG {
+                super::demod::fading_bit_metrics(isqs)
             } else {
                 super::demod::nblock_bit_metrics(isqs, nblock)
             };
@@ -1118,6 +1122,14 @@ fn ladder_decode(
 pub(crate) const WSPR_FANO_CYCLE_BUDGET: u64 = 10_000;
 #[cfg(feature = "wspr-fano-cap-fast")]
 pub(crate) const WSPR_FANO_CYCLE_BUDGET: u64 = 5_000;
+
+/// The rung number of beta11's fifth demodulation trial, the seven-symbol fading likelihood (`demod::fading_bit_metrics`), in the `nblocks` ladder: `[1, 2, 3, 0]` are
+/// wsprd's four (`0` is block size 1 with the alternate bit metric).
+pub const FADING_RUNG: usize = 7;
+
+/// The rungs of the scan's final pass (pass 2 on): beta11's five demodulation trials in `wspr_demodulation.c`'s order, block 1, 2 and 3 by magnitude difference, block 1
+/// normalized (`0`), then the fading likelihood. Passes 0 and 1 try `[1]` only.
+pub const FINAL_PASS_RUNGS: [usize; 5] = [1, 2, 3, 0, FADING_RUNG];
 
 /// Which OSD a scan runs, `wsprd`'s `-o` (`wsprd.c:826,1422`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2037,7 +2049,8 @@ pub(super) fn decode_scan_inner(
             SicPass {
                 early,
                 index: ipass,
-                nblocks: if early { &[1] } else { &[1, 2, 3, 0] },
+                // beta11 (`wspr_decoder.c:1086-1092`): `trial_count = 1` on passes 0 and 1, the five trials from pass 2 (four for WSPR-15, which this crate does not have)
+                nblocks: if early { &[1] } else { &FINAL_PASS_RUNGS },
                 use_osd: match ladder.osd {
                     OsdSel::Legacy => !early,
                     OsdSel::Off => false,
@@ -2515,5 +2528,23 @@ pub(crate) mod testing {
             }
         }
         all
+    }
+}
+
+#[cfg(test)]
+mod final_pass_rungs {
+    use super::*;
+
+    /// WSJT-X v3.3.0-beta11's `trials[]` (`wspr_demodulation.c`): `{NONCOHERENT, 1, MAGNITUDE_DIFFERENCE}`, `{.., 2, ..}`, `{.., 3, ..}`, `{NONCOHERENT, 1,
+    /// NORMALIZED_MAGNITUDE_DIFFERENCE}`, `{FADING, 7, MAGNITUDE_DIFFERENCE}`, from pass 2 (`wspr_decoder.c:1086-1092`; WSPR-15, absent here, has four). **Fails if** the
+    /// final pass drops or reorders one: the fifth trial recovers weak faded signals (`docs/notes/WSJTX_BETA11_PORT.md`: 134 of 200 faded recordings against beta6's
+    /// 120), and the scan, which has no other test of its own, would go on passing.
+    #[test]
+    fn the_final_pass_tries_beta11s_five_trials_in_its_order() {
+        assert_eq!(FINAL_PASS_RUNGS, [1, 2, 3, 0, 7]);
+        assert_eq!(
+            FADING_RUNG, 7,
+            "`wspr_demodulation_legacy_code` of the fading trial is its block length, 7"
+        );
     }
 }

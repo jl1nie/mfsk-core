@@ -51,11 +51,39 @@ recordings of `gen_wsprd_t3_wav`): **24 of the 28 cases are identical to `wsprd_
 |---|---|---|
 | `f_e45` (`-e 45`) | `G8VDQ IO91` at -23 dB **appears** | **B2** (`0d77a1b5a`): the dial correction was added to `fmin` / `fmax` on *every pass*, so the window drifted by `-e` each pass; beta11 shifts once. Our `wspr/decode.rs:1840` ported the accumulation on purpose ("fixture `f_e45`": the comment predicted this) |
 | `far_e10`, `far_B_e10` (`-e -10`) | `K1ABC FN42` **disappears** | **B2**: a call at -126 Hz was brought inside the +-110 Hz window by two accumulated shifts of -10 Hz; with one it stays outside |
-| `t3` (synthetic: Type 3 + a -27 dB `W1AW`) | `W1AW FN31` at -27 dB **appears** | consistent with **A2** (`wspr_noncoherent.c`, the fifth metric trial for WSPR-2, `b7cf7fdf7` / `184381a6f`); not isolated |
+| `t3` (synthetic: Type 3 + a -27 dB `W1AW`) | `W1AW FN31` at -27 dB **appears** | **not A2** (an earlier version of this note said so, wrongly): a `CAND` trace of beta11's own `wsprd` shows `W1AW` (f1 2.147) found in **pass 1 by its first trial** (`trials=1`), after pass 0 decoded and subtracted the strong Type 3. beta11's `f28bd7b43` (B3) subtracts from the *received bits* where beta6 rebuilt the signal from the printed text, which for an unresolved `<...>` call is another hash: the strong signal was not removed and hid `W1AW`, 3 Hz away. This is B3's, not yet ported |
 
 (An earlier quick comparison that ran the cases without the seeded tables and synthetic recordings showed 12 differing: that was the harness, not beta11.)
 B3 (`f28bd7b43`, one C packer, malformed messages refused) has no golden case: it shows in `wspr_pack_rc1.tsv`-style packing fixtures.
 
-**Sizes.** B2: remove the per-pass `shift_window` (one line) and rebuild `f_e45`, `far_e10`, `far_B_e10` from beta11. A2: `wspr_noncoherent.c` is 267 lines
-(`wspr_fading_soft_metrics`, shared tone correlations) plus its place in `wspr_decoder.c` (1 452 lines, the decoder moved out of `wsprd.c`); `t3` is its test. B3:
-`lib/wsprd/wspr_pack.c` against `msg/wspr.rs`. The WSPR golden (`wsprd_beta6`) is rebuilt from beta11 once these three are in.
+**Sizes.** B2: remove the per-pass `shift_window` (one line) and rebuild `f_e45`, `far_e10`, `far_B_e10` from beta11. B3 (a decode change after all, see `t3`): `lib/wsprd/wspr_pack.c` against `msg/wspr.rs`, and the subtraction's source (`replica_from_text`, `wsprd_gates`: beta6's replica from the printed text is a deliberate port of what beta11 changed); `t3` is its test. The WSPR golden (`wsprd_beta6`) is rebuilt from beta11 once B3 is in (`t3`; the other 27 cases are beta6's and beta11's).
+
+## A2: the fifth demodulation trial, the seven-symbol fading likelihood (`b7cf7fdf7`, `184381a6f`; ported)
+
+**Upstream.** From pass 2, WSPR-2 tries five trials on a candidate (`wspr_demodulation.c`: block 1, 2, 3 by magnitude difference, block 1 normalized, **fading 7**; `trial_count = wspr_type == 15 ? 4 : 5`,
+`wspr_decoder.c:1086-1092`). The fading trial scores the 128 data hypotheses of a seven-symbol window by the likelihood of a correlated-Rayleigh channel (`wspr_fading_soft_metrics`,
+`wspr_noncoherent.c`). Fano / OSD acceptance, the jitter ladder and the RMS gate are unchanged: it is tried only after the four earlier trials failed.
+
+**Ported** as `wspr::demod::fading_bit_metrics` and the rung `FADING_RUNG` (7) of `FINAL_PASS_RUNGS` (`wspr/decode.rs`), in the C's precision (`f64` arithmetic, `f32` tones and metrics).
+Not changed: the embedded top-N path (`wspr-pass2-topn`, `deep_decode_pass2_candidate`) keeps its four rungs: it is this crate's own cheaper path, and the fifth rung's cost there is not measured.
+
+**Against the C, bit level** (`tests/wspr_fading_oracle.rs`; `scripts/wsprd/build_fading_oracle.sh` builds beta11's `wspr_noncoherent.c` from `git archive`): five records of 375 Hz
+baseband as `i16` (noise only, clean, two low levels, faded, with drift, other lags): on the C's own tones the 162 soft symbols are **identical**; on this crate's tones within one step
+(the tones differ from the C's by up to 1e-5 relative: both run the same 256-step oscillator recurrence, but the C takes each step's `cos` / `sin` in `double` and this crate in `f32`: an
+existing small difference of every rung's tones, not made here). The 7 x 7 kernel's 49 digits equal the C source's. A wrong window placement or a missing `ln` term fails the test.
+
+**Against the C, decode level** (`tests/wspr_fading_scan.rs`, `#[ignore]`: `K1ABC FN42 37` at 1500 Hz in noise with a slowly varying complex gain (Rayleigh-like, below 0.3 Hz), 40 seeds a level, decoded
+as plain `wsprd` by beta6's, beta11's and this port):
+
+| SNR in 2500 Hz | recordings | decodes: beta6 | beta11 | this port | other lines (phantoms) |
+|---|---|---|---|---|---|
+| -29 dB | 40 | 40 | 40 | 40 | 0 |
+| -30 dB | 40 | 35 | 38 | 38 | 0 |
+| -31 dB | 40 | 25 | 27 | 27 | 0 |
+| -32 dB | 40 | 14 | 20 | 20 | 0 |
+| -33 dB | 40 | 6 | 9 | 9 | 0 |
+| all | 200 | 120 | **134** | **134** | 0 / 0 / 0 |
+
+The port equals beta11 on **every** one of the 200 recordings; the 14 that beta11 decodes and beta6 does not, it decodes too. Sixty noise-only slots: 0 decodes in all three. The 32 parity cases of
+`wsprd_beta6_parity` are unchanged (A2 does not touch them: the 24 beta6 / beta11 identical cases above). **Not measured**: the cost (the final pass pays a fifth rung on every candidate that fails
+the first four; in this port each rung recomputes the tones per jitter position, where beta11 caches them), and the embedded budgets of `WSPR_EMBEDDED_MEASUREMENT_RESULTS.md`, which assume four rungs.

@@ -294,7 +294,7 @@ impl<'a> SniperRequest<'a> {
 
     /// Coherent block lengths to try, in order (wsprd's `nblocksize`
     /// ladder). Default `&[1]`; the scan's final pass uses
-    /// `&[1, 2, 3, 0]`, where `0` is this crate's spelling of wsprd's
+    /// `&[1, 2, 3, 0, 7]` (beta11's five trials; `7` is the fading likelihood), where `0` is this crate's spelling of wsprd's
     /// fourth rung (`ib == 4`: block size 1 with the alternate bit
     /// metric). The hot loop scales with the slice length.
     pub fn nblocks(mut self, nblocks: &'a [usize]) -> Self {
