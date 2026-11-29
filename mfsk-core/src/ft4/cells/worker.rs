@@ -24,18 +24,6 @@ use super::{NSPS, SAMPLE_RATE_HZ};
 
 /// BP iterations: `ft4_decode.f90:194` (the faithful path's value for FT4).
 const BP_MAX_ITER: u32 = 40;
-/// The DFT of `x[..NSPS]` at `w` radians a sample, f32, the phasor advanced a sample at a time (`x` past its end is zero).
-fn dft_symbol(x: &[i16], w: f32) -> Complex<f32> {
-    let step = Complex::new(w.cos(), w.sin());
-    let mut ph = Complex::new(1.0f32, 0.0);
-    let mut acc = Complex::new(0.0f32, 0.0);
-    for &v in x.iter().take(NSPS) {
-        acc += ph * f32::from(v);
-        ph *= step;
-    }
-    acc
-}
-
 /// Radians a sample of tone `t` above carrier `f`.
 fn tone_w(f: f32, t: usize) -> f32 {
     let df = SAMPLE_RATE_HZ as f32 / NSPS as f32;
@@ -46,6 +34,96 @@ fn tone_w(f: f32, t: usize) -> f32 {
 fn symbol(audio: &[i16], start: i64) -> Option<&[i16]> {
     (start >= 0 && start as usize + NSPS <= audio.len())
         .then(|| &audio[start as usize..start as usize + NSPS])
+}
+
+/// Four f32 at a 16-byte boundary: esp-dsp's PIE dot product (`dot_f32` with `dotprod-extern`) takes its vector path only for
+/// operands aligned so (and a length that is a multiple of 4: a symbol, 576, is).
+#[repr(C, align(16))]
+#[derive(Clone, Copy, Default)]
+struct Quad([f32; 4]);
+
+/// `NSPS` f32 at a 16-byte boundary.
+struct SymbolBuf(Vec<Quad>);
+
+impl SymbolBuf {
+    fn new() -> Self {
+        Self(vec![Quad::default(); NSPS / 4])
+    }
+    fn get(&self) -> &[f32] {
+        // SAFETY: `Quad` is `repr(C)` four f32 with no padding, so the Vec's storage is NSPS contiguous f32
+        unsafe { core::slice::from_raw_parts(self.0.as_ptr() as *const f32, NSPS) }
+    }
+    fn get_mut(&mut self) -> &mut [f32] {
+        // SAFETY: as `get`, uniquely borrowed
+        unsafe { core::slice::from_raw_parts_mut(self.0.as_mut_ptr() as *mut f32, NSPS) }
+    }
+}
+
+/// The DFT's memory: the four tones' phasors at one carrier (`cos` and `sin` of `w_t n`, 576 each) and one symbol as f32. 20.7 kB; a
+/// worker keeps one, so a candidate allocates nothing.
+pub struct DftScratch {
+    cos: [SymbolBuf; 4],
+    sin: [SymbolBuf; 4],
+    x: SymbolBuf,
+    carrier: f32,
+}
+
+impl Default for DftScratch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DftScratch {
+    pub fn new() -> Self {
+        Self {
+            cos: core::array::from_fn(|_| SymbolBuf::new()),
+            sin: core::array::from_fn(|_| SymbolBuf::new()),
+            x: SymbolBuf::new(),
+            carrier: f32::NAN,
+        }
+    }
+
+    /// The phasor tables of carrier `f` (kept while `f` is the one they hold).
+    fn tables(&mut self, f: f32) {
+        if self.carrier == f {
+            return;
+        }
+        for t in 0..4 {
+            let w = tone_w(f, t);
+            let step = Complex::new(w.cos(), w.sin());
+            let mut ph = Complex::new(1.0f32, 0.0);
+            let (c, s) = (
+                self.cos[t].get_mut().as_mut_ptr(),
+                self.sin[t].get_mut().as_mut_ptr(),
+            );
+            for n in 0..NSPS {
+                // SAFETY: n < NSPS, the buffers' length
+                unsafe {
+                    *c.add(n) = ph.re;
+                    *s.add(n) = ph.im;
+                }
+                ph *= step;
+            }
+        }
+        self.carrier = f;
+    }
+
+    /// The symbol `x` into the f32 buffer.
+    fn load(&mut self, x: &[i16]) {
+        for (d, &v) in self.x.get_mut().iter_mut().zip(x) {
+            *d = f32::from(v);
+        }
+    }
+
+    /// The loaded symbol's DFT at tone `t` of the tables' carrier: `sum x[n] exp(j w_t n)`.
+    fn tone(&self, t: usize) -> Complex<f32> {
+        use crate::engine::dsp::dotprod::dot_f32;
+        Complex::new(
+            dot_f32(self.x.get(), self.cos[t].get()),
+            dot_f32(self.x.get(), self.sin[t].get()),
+        )
+    }
 }
 
 /// The refinement's grid: `w` (the carrier offset as radians a symbol) and `beta` (the start offset as radians a tone step) each over
@@ -66,53 +144,91 @@ const FINE_BETA_STEP: f32 = 0.01;
 ///
 /// A divergence: `sync4d.f90` searches start and carrier by correlation over a grid of hypotheses on a baseband.
 pub fn refine(audio: &[i16], cand: &Ft4CellsCand, _opts: &Ft4CellsOptions) -> (i64, f32, f32) {
+    DftScratch::new().refine(audio, cand)
+}
+
+impl DftScratch {
+    /// [`refine`] in this memory (no allocation).
+    pub fn refine(&mut self, audio: &[i16], cand: &Ft4CellsCand) -> (i64, f32, f32) {
+        refine_with(self, audio, cand)
+    }
+
+    /// [`direct_cs`] in this memory (the tables reused while the carrier is the same).
+    pub fn direct_cs(&mut self, audio: &[i16], s0: i64, f: f32) -> Vec<Complex<f32>> {
+        direct_cs_with(self, audio, s0, f)
+    }
+}
+
+fn refine_with(sc_: &mut DftScratch, audio: &[i16], cand: &Ft4CellsCand) -> (i64, f32, f32) {
     let (sc, fc) = (cand.start_sample(), cand.freq_hz());
-    let mut z = [(0.0f32, 0.0f32, Complex::new(0.0f32, 0.0)); 16];
+    sc_.tables(fc);
+    // the sync symbols' values, `v[block][i]` at tone `COSTAS[block].1[i]`; a symbol outside the audio stays zero
+    let mut v = [[Complex::new(0.0f32, 0.0); 4]; 4];
     let mut total = 0.0f32;
-    let mut n = 0;
-    for (start, pat) in COSTAS {
+    for (blk, (start, pat)) in COSTAS.iter().enumerate() {
         for (i, &tone) in pat.iter().enumerate() {
-            let k = start + i;
-            let st = sc + (k * NSPS) as i64;
+            let st = sc + ((start + i) * NSPS) as i64;
             let Some(x) = symbol(audio, st) else {
                 continue;
             };
-            let v = carrier_phase(fc, st) * dft_symbol(x, tone_w(fc, tone));
-            total += v.norm_sqr();
-            z[n] = (k as f32, tone as f32, v);
-            n += 1;
+            sc_.load(x);
+            let z = carrier_phase(fc, st) * sc_.tone(tone);
+            total += z.norm_sqr();
+            v[blk][i] = z;
         }
     }
-    let z = &z[..n];
-    let score = |w: f32, beta: f32| -> f32 {
-        z.iter()
-            .map(|&(k, t, v)| {
-                let a = -(w * k - beta * t);
-                v * Complex::new(a.cos(), a.sin())
-            })
-            .sum::<Complex<f32>>()
-            .norm_sqr()
+    // `|sum_k v_k exp(-j (w k - beta t_k))|^2`, separated: for a `w`, the four tones' sums `a_t = sum_{k: t_k = t} v_k exp(-j w k)`
+    // (five sin / cos: the four blocks' first symbols and one step), then for a `beta` `|sum_t a_t exp(j beta t)|^2`
+    let per_tone = |w: f32| -> [Complex<f32>; 4] {
+        let step = Complex::new((-w).cos(), (-w).sin());
+        let mut a = [Complex::new(0.0f32, 0.0); 4];
+        for (blk, (start, pat)) in COSTAS.iter().enumerate() {
+            let ang = -w * *start as f32;
+            let mut ph = Complex::new(ang.cos(), ang.sin());
+            for (i, &tone) in pat.iter().enumerate() {
+                a[tone] += v[blk][i] * ph;
+                ph *= step;
+            }
+        }
+        a
     };
+    // `exp(j beta)` is made once a `beta` (the coarse ones here, the fine ones below), not once a `(w, beta)`
+    let over_beta = |a: &[Complex<f32>; 4], e: Complex<f32>| -> f32 {
+        let (mut ph, mut sum) = (Complex::new(1.0f32, 0.0), Complex::new(0.0f32, 0.0));
+        for at in a {
+            sum += at * ph;
+            ph *= e;
+        }
+        sum.norm_sqr()
+    };
+    let phasor = |b: f32| Complex::new(b.cos(), b.sin());
+    let coarse: [(f32, Complex<f32>); (2 * COARSE_BETA + 1) as usize] = core::array::from_fn(|j| {
+        let beta = W_MAX * (j as i32 - COARSE_BETA) as f32 / COARSE_BETA as f32;
+        (beta, phasor(beta))
+    });
     let mut best = (f32::MIN, 0.0f32, 0.0f32);
     for i in -COARSE_W..=COARSE_W {
-        for j in -COARSE_BETA..=COARSE_BETA {
-            let (w, beta) = (
-                W_MAX * i as f32 / COARSE_W as f32,
-                W_MAX * j as f32 / COARSE_BETA as f32,
-            );
-            let e = score(w, beta);
-            if e > best.0 {
-                best = (e, w, beta);
+        let w = W_MAX * i as f32 / COARSE_W as f32;
+        let a = per_tone(w);
+        for &(beta, e) in &coarse {
+            let p = over_beta(&a, e);
+            if p > best.0 {
+                best = (p, w, beta);
             }
         }
     }
     let (w0, b0) = (best.1, best.2);
+    let fine: [(f32, Complex<f32>); (2 * FINE + 1) as usize] = core::array::from_fn(|j| {
+        let beta = b0 + FINE_BETA_STEP * (j as i32 - FINE) as f32;
+        (beta, phasor(beta))
+    });
     for i in -FINE..=FINE {
-        for j in -FINE..=FINE {
-            let (w, beta) = (w0 + FINE_W_STEP * i as f32, b0 + FINE_BETA_STEP * j as f32);
-            let e = score(w, beta);
-            if e > best.0 {
-                best = (e, w, beta);
+        let w = w0 + FINE_W_STEP * i as f32;
+        let a = per_tone(w);
+        for &(beta, e) in &fine {
+            let p = over_beta(&a, e);
+            if p > best.0 {
+                best = (p, w, beta);
             }
         }
     }
@@ -133,20 +249,25 @@ fn carrier_phase(f: f32, start: i64) -> Complex<f32> {
 /// The symbol spectra of the frame at start `s0` and carrier `f`, `/1000`-scaled as `symbol_spectra`'s: for each of the 103
 /// symbols the DFT at the four tones, with the baseband path's phase reference (the carrier taken off against the slot's sample
 /// index, the tones against the index in the symbol), so that the coherent LLR rungs see what they see on a baseband. A symbol
-/// outside the audio is zero.
+/// outside the audio is zero. The DFT is two dot products a tone and symbol against phasor tables made once for the carrier.
 pub fn direct_cs(audio: &[i16], s0: i64, f: f32) -> Vec<Complex<f32>> {
+    direct_cs_with(&mut DftScratch::new(), audio, s0, f)
+}
+
+fn direct_cs_with(sc_: &mut DftScratch, audio: &[i16], s0: i64, f: f32) -> Vec<Complex<f32>> {
     let n_sym = <Ft4 as FrameLayout>::N_SYMBOLS as usize;
     let ntones = <Ft4 as ModulationParams>::NTONES as usize;
     let mut cs = vec![Complex::new(0.0f32, 0.0); n_sym * ntones];
-    let w: [f32; 4] = core::array::from_fn(|t| tone_w(f, t));
+    sc_.tables(f);
     for k in 0..n_sym {
         let start = s0 + (k * NSPS) as i64;
         let Some(x) = symbol(audio, start) else {
             continue;
         };
+        sc_.load(x);
         let carrier = carrier_phase(f, start);
         for t in 0..ntones {
-            cs[k * ntones + t] = carrier * dft_symbol(x, w[t]) / 1000.0;
+            cs[k * ntones + t] = carrier * sc_.tone(t) / 1000.0;
         }
     }
     cs
@@ -163,14 +284,18 @@ fn sync_block_power(cs: &[Complex<f32>]) -> [f32; 4] {
     })
 }
 
-/// The decode of one candidate at a time (nothing kept between candidates but the options).
+/// The decode of one candidate at a time: the options and the DFT's memory ([`DftScratch`]), nothing else kept between candidates.
 pub struct Ft4CellsWorker {
     opts: Ft4CellsOptions,
+    dft: DftScratch,
 }
 
 impl Ft4CellsWorker {
     pub fn new(opts: &Ft4CellsOptions) -> Self {
-        Self { opts: *opts }
+        Self {
+            opts: *opts,
+            dft: DftScratch::new(),
+        }
     }
 
     /// Refine `cand` on the slot's `audio` (sample 0 = the slot's start), take its symbol spectra, and run the decoder's ladder if
@@ -184,8 +309,8 @@ impl Ft4CellsWorker {
         cand: &Ft4CellsCand,
         snr: Option<&Ft4SnrProfile>,
     ) -> Option<DecodeResult> {
-        let (s0, f, energy) = refine(audio, cand, &self.opts);
-        let cs = direct_cs(audio, s0, f);
+        let (s0, f, energy) = refine_with(&mut self.dft, audio, cand);
+        let cs = direct_cs_with(&mut self.dft, audio, s0, f);
         let nsync = sync_quality::<Ft4>(&cs);
         if nsync <= self.opts.nsync_gate {
             return None;

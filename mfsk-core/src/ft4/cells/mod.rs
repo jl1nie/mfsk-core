@@ -30,7 +30,7 @@ pub use options::Ft4CellsOptions;
 pub use producer::{Ft4CellsProducer, ft4_gain_shift_for_peak};
 pub use search::{Ft4CellsCand, search};
 pub use store::Ft4Cells;
-pub use worker::{Ft4CellsWorker, direct_cs, refine};
+pub use worker::{DftScratch, Ft4CellsWorker, direct_cs, refine};
 
 use crate::engine::frame::DecodeResult;
 use crate::engine::ft4_coarse::{Ft4SavgBuilder, Ft4SnrProfile};

@@ -13,9 +13,16 @@
 //! 9.9 ms, of which BP 6.6), so **25-40 ms a candidate**, 30 candidates 0.75-1.2 s on one core against the 1 225 ms budget.
 //! Stop rule: 25 % off the prediction means the design is reconsidered before any more board work.
 //!
+//! **That run** (log `logs/ft4_cells_bench_2026-11-29.log`): `direct_cs` 36.6 ms, `refine` 49.3 ms, ladder 8.8 ms, a candidate 94.7 ms; the
+//! stop rule fired (`FT4_CELLS_DESIGN.md` section 10). **Second run, predictions before it** (2026-11-29): the refinement is now 16 DFTs at
+//! one tone and a separated grid (section 11), and the DFT two esp-dsp PIE dot products a tone and symbol against phasor tables made once a
+//! carrier (`FT4_BENCHMARK_LOG.md` section 27 measured that kernel at 7.9 ns a tap aligned): `direct_cs` 474 k taps ~3.7 ms + the f32 loads
+//! and the tables, **4-6 ms**; `refine` 18 k taps + one table + ~600 sin / cos, **1-2 ms**; the ladder ~9 ms as before; **a candidate 14-17
+//! ms, 30 of them 0.4-0.5 s on one core**. Every dot product on the PIE path (the counters below).
+//!
 //! Build: `cargo build --release --bin ft4-cells-bench`.
 
-use mfsk_core::ft4::cells::{Ft4CellsCand, Ft4CellsOptions, Ft4CellsWorker, direct_cs, refine};
+use mfsk_core::ft4::cells::{DftScratch, Ft4CellsCand, Ft4CellsOptions, Ft4CellsWorker};
 use mfsk_core::msg::wsjt77::unpack77;
 
 const GOLDEN_AUDIO: &[u8] = include_bytes!("../../../assets/ft4_golden_audio.bin");
@@ -67,14 +74,15 @@ fn bench() {
         .collect();
     let opts = Ft4CellsOptions::p0();
     let mut worker = Ft4CellsWorker::new(&opts);
+    let mut dft = DftScratch::new();
     let (mut t_ref, mut t_dft, mut t_all, mut worst) = (0i64, 0i64, 0i64, 0i64);
     let (mut same, mut decoded) = (0usize, 0usize);
     for (i, &(b, r0, sc, want)) in CANDS.iter().enumerate() {
         let c = Ft4CellsCand::new(b, r0, sc);
         let t0 = now_us();
-        let (s0, f, _) = refine(&audio, &c, &opts);
+        let (s0, f, _) = dft.refine(&audio, &c);
         let t1 = now_us();
-        let cs = direct_cs(&audio, s0, f);
+        let cs = dft.direct_cs(&audio, s0, f);
         let t2 = now_us();
         core::hint::black_box(&cs);
         let r = worker.decode_candidate(&audio, &c, None);
@@ -108,6 +116,8 @@ fn bench() {
         worst as f64 / 1e3,
         t_all as f64 / 1e3
     );
+    let (fast, slow_align, slow_len) = embedded_shared::esp_dsp_dotprod::dotprod_path_report();
+    log::info!("ft4-cells-bench: dot products on the PIE path {fast}, scalar for alignment {slow_align}, for length {slow_len}");
     log::info!("ft4-cells-bench: done");
 }
 
