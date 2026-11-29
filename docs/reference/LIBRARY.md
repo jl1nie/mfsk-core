@@ -3047,9 +3047,10 @@ faithful one (`getcandidates4.f90`'s score at the decoded carrier). For a board 
   `ft4_gain_shift_for_peak`, `search(&Ft4Cells, n) -> Vec<Ft4CellsCand>` (`ready(filled)` says whether a candidate can be decoded
   before the slot ends), `Ft4CellsWorker::decode_candidate(audio, &cand, Option<&Ft4SnrProfile>)`, `refine`, `direct_cs`.
 * `Ft4CellsOptions::p0()`: 30 candidates, `nsync > 11` (the faithful path's gate is `> 8`: here the search returns its best
-  positions whatever their score, and at `> 8` 1 000 noise-only slots decoded 4 phantoms), 3 starts x 3 carriers. `#[non_exhaustive]`.
+  positions whatever their score, and at `> 8` 1 000 noise-only slots decoded 4 phantoms), the start and carrier refined from the 16 sync symbols' phases (one DFT each at its
+  own tone). `#[non_exhaustive]`.
 * Measured (host): the WSJT-X FT4 sample 9 of `jt9`'s 14 with no phantom and the SNR within 0.6 dB of `jt9`'s (no subtraction:
-  the faithful path reaches 14 with three rounds); 135 of 150 stations on ten synthesised busy slots; no decode in 1 000
+  the faithful path reaches 14 with three rounds); 144 of 150 stations on ten synthesised busy slots; no decode in 1 000
   noise-only slots. **Known loss**: a weak station 100-200 Hz from one 20 dB louder (design note section 7). Not run on a board.
 
 ---

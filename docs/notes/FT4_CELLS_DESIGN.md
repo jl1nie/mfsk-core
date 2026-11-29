@@ -180,3 +180,8 @@ per n; top 12 / top 30):
 symbols to 144 samples and 2.6 Hz, the estimate places them continuously, and the direct `cs` is that much cleaner; it is also why fewer
 noise candidates pass the gate. **At the same candidate count the cells path now decodes more than the baseband path** (282 against 240 on
 n30). The gate stays at `> 11`: with the estimate, `> 8` decodes 5 phantoms in 10 000 noise slots and `> 10` none, `> 11` none.
+
+**In the library** (`ft4::cells::refine`, f32, the grid's constants as above; `Ft4CellsOptions` loses `ref_step` / `ref_carriers`): the busy
+synthesised slots go from 135 to **144 of 150** (the six still missed are among the fifteen the grid missed: none lost), the WSJT-X sample
+stays 9 of 14 with the same twelve decodes (their frequencies within 2.4 Hz of `jt9`'s, against up to 1.5 Hz off before), the SNR test
+and the noise guard pass (the guard's control at `> 8` now decodes 1 phantom in its 1 000 slots, not 4: the guard can still fail).

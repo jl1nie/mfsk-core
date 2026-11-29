@@ -12,23 +12,17 @@ pub struct Ft4CellsOptions {
     pub max_cand: usize,
     /// A candidate goes into the ladder only at `nsync > nsync_gate` (16 sync symbols; the faithful path's gate is 8).
     pub nsync_gate: u32,
-    /// The refinement's starts: every `ref_step` samples within half a row of the cells' start.
-    pub ref_step: i64,
-    /// The refinement's carriers: the cells' carrier and `ref_carriers` either side, 2.6 Hz apart.
-    pub ref_carriers: i32,
     /// The ladder's depth (BP and OSD).
     pub depth: DecodeDepth,
 }
 
 impl Ft4CellsOptions {
-    /// Profile P0 (CoreS3): 30 candidates, `nsync > 11`, 3 starts x 3 carriers (`FT4_CELLS_DESIGN.md` sections 2, 7, 8: on the
-    /// host, no phantom in 10 000 noise-only slots, +8-18 % decodes against the baseband path at the candidates the board affords).
+    /// Profile P0 (CoreS3): 30 candidates, `nsync > 11`, the refinement from the sync symbols' phases (`FT4_CELLS_DESIGN.md` sections
+    /// 7, 8, 11: on the host, no phantom in 10 000 noise-only slots, more decodes than the baseband path at the same candidate count).
     pub const fn p0() -> Self {
         Self {
             max_cand: 30,
             nsync_gate: 11,
-            ref_step: 144,
-            ref_carriers: 1,
             depth: DecodeDepth::FULL,
         }
     }

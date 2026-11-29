@@ -186,10 +186,7 @@ fn ft4_cells_search_finds_synthesised_stations() {
 #[test]
 fn ft4_cells_p0_preset() {
     let p = Ft4CellsOptions::p0();
-    assert_eq!(
-        (p.max_cand, p.nsync_gate, p.ref_step, p.ref_carriers),
-        (30, 11, 144, 1)
-    );
+    assert_eq!((p.max_cand, p.nsync_gate), (30, 11));
 }
 
 /// White Gaussian noise, no signal, 1 000 slots: nothing decodes through the preset. And the guard can fail: with the faithful
@@ -408,24 +405,16 @@ fn ft4_cells_busy_synthesised_slots() {
     );
 }
 
-/// The stations [`ft4_cells_busy_synthesised_slots`] does not decode, `(slot, message)`: 15 of 150 (2026-11-29, the first run
-/// of the library flow). A decode gained is a change to record here, as a decode lost is.
-const BUSY_MISSED: [(u64, &str); 15] = [
+/// The stations [`ft4_cells_busy_synthesised_slots`] does not decode, `(slot, message)`: 6 of 150 (2026-11-29, the refinement from the
+/// sync symbols' phases; 15 with the 3 x 3 grid it replaced, these six among them). A decode gained is a change to record here, as a
+/// decode lost is.
+const BUSY_MISSED: [(u64, &str); 6] = [
     (0, "CQ AA5MNO PM95"),
-    (0, "CQ G4KLM EM12"),
-    (0, "CQ K1ABC FN42"),
-    (0, "CQ WB4JKL EM12"),
     (1, "CQ AA5MNO EM12"),
-    (1, "CQ K0YZA PM95"),
-    (1, "CQ VE3BCD FN42"),
-    (2, "CQ JA1EFG FN42"),
     (2, "CQ K0YZA EM12"),
-    (3, "CQ F5NOP PM95"),
     (5, "CQ W7STU PM95"),
     (5, "CQ WB4JKL PM95"),
-    (7, "CQ K0YZA PM95"),
     (7, "CQ KA1GHI PM95"),
-    (9, "CQ VE3BCD EM12"),
 ];
 
 /// A single station at -12 dB in ten noise draws: decoded every time, its SNR within 1.5 dB of the truth (the faithful path's
