@@ -30,7 +30,25 @@ use mfsk_core::ft8::decode_block::{
 /// Samples of a slot at 8 kHz.
 const SLOT_8K: usize = 120_000;
 /// The row pair the early emit waits for (design note section 31): 174 rows, 14.08 s of audio.
-const EMIT_ROWS: usize = 174;
+///
+/// `MFSK_EMIT_ROWS=N` (compile time) overrides it for a measurement run: the emit is where the jobs that must finish by the reply deadline start, and what is not ready then waits for the slot's end.
+const EMIT_ROWS: usize = match option_env!("MFSK_EMIT_ROWS") {
+    Some(s) => parse_usize(s),
+    None => 174,
+};
+
+/// `str` to `usize` in a `const` context (the digits of a build-time knob).
+const fn parse_usize(s: &str) -> usize {
+    let b = s.as_bytes();
+    let mut n = 0usize;
+    let mut i = 0;
+    while i < b.len() {
+        assert!(b[i] >= b'0' && b[i] <= b'9', "MFSK_EMIT_ROWS is not a number");
+        n = n * 10 + (b[i] - b'0') as usize;
+        i += 1;
+    }
+    n
+}
 /// The first second of a slot sets the producer's gain (what `stage1_inc` does): the cells are made from here on.
 const GAIN_SAMPLES: usize = 8_000;
 /// The search is cut into this many ranges of carriers, a job each (a range is about 60 ms on the board).
@@ -61,6 +79,9 @@ struct Slot {
     end_at: i64,
     /// When the slot's first audio arrived (wall time, µs): `end_at - first_at` is how long the source took to deliver the slot.
     first_at: i64,
+    /// Time spent in jobs that ran after the slot's end, by kind: `[Finish, Decode, Osd, Finalize, other]` (µs), and how many `Decode`s that was.
+    tail_us: [i64; 5],
+    tail_decodes: u32,
     wav_idx: usize,
     total_samples: usize,
     /// Microseconds spent in jobs, by kind (search, decode, OSD, finish).
@@ -87,6 +108,8 @@ impl Slot {
             emit_decoded: 0,
             end_at: 0,
             first_at: 0,
+            tail_us: [0; 5],
+            tail_decodes: 0,
             wav_idx: 0,
             total_samples: 0,
             us_search: 0,
@@ -109,6 +132,9 @@ impl Slot {
         self.cands.clear();
         self.emit_at = 0;
         self.first_at = 0;
+        self.end_at = 0;
+        self.tail_us = [0; 5];
+        self.tail_decodes = 0;
         self.emit_decoded = 0;
         self.us_search = 0;
         self.us_decode = 0;
@@ -254,6 +280,13 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
         } else if let Some(job) = jobs.pop_front() {
             let w = owner.expect("a job runs on the owner's slot");
             let t0 = now_us();
+            let kind = match &job {
+                Job::Finish => 0,
+                Job::Decode(..) => 1,
+                Job::Osd => 2,
+                Job::Finalize => 3,
+                _ => 4,
+            };
             let p = producer.as_mut().expect("the owner has the producer");
             match job {
                 Job::Part(r) => {
@@ -375,6 +408,15 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                         slots[w].total_samples,
                         (slots[w].emit_at - slots[w].first_at) / 1000,
                     );
+                    let t = slots[w].tail_us;
+                    log::info!(
+                        "CELLS slot {slot_n}: after the end, by job: Finish {} ms, {} late Decodes {} ms, OSD {} ms, other {} ms (the Finalize that follows is not in the sum: it resets the slot)",
+                        t[0] / 1000,
+                        slots[w].tail_decodes,
+                        t[1] / 1000,
+                        t[2] / 1000,
+                        t[4] / 1000,
+                    );
                     let s = &slots[w];
                     // `after the end` is what the reply deadline cares about: how long after the slot's last audio its decodes were all out
                     log::info!(
@@ -443,6 +485,10 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
             let took = now_us() - t0;
             if let Some(w) = owner {
                 slots[w].longest_job = slots[w].longest_job.max(took);
+                if slots[w].end_at != 0 && t0 >= slots[w].end_at {
+                    slots[w].tail_us[kind] += took;
+                    slots[w].tail_decodes += u32::from(kind == 1);
+                }
             }
         }
 
