@@ -68,7 +68,9 @@ pub enum CoreOneJob {
 /// touches the store again: `cells_pipeline`'s `Job::Osd`, `drain_tail`).
 pub struct TailJob {
     pub store: usize,
-    pub cands: Vec<(SyncCandidate, u8)>,
+    /// The candidates, best first, and the index of the next one to take: **both cores take from the same list** (`next.fetch_add`), so they finish together whatever each costs.
+    pub cands: std::sync::Arc<Vec<(SyncCandidate, u8)>>,
+    pub next: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 /// Attempts for [`CoreOneJob::Osd`], over the same store.
@@ -220,15 +222,27 @@ fn body(
                 let store = unsafe { &*(j.store as *const HalfDbCells) };
                 let _ = worker.take_osd_attempts();
                 let mut found: Vec<Found> = Vec::new();
-                for (c, hs) in &j.cands {
-                    if let Some(f) = worker.decode_candidate_hs(store, c, *hs, depth, 0.25) {
+                let mut taken = 0usize;
+                loop {
+                    let i = j.next.fetch_add(1, Ordering::AcqRel);
+                    let Some((c, hs)) = j.cands.get(i) else { break };
+                    taken += 1;
+                    let t1 = now_us();
+                    let f = worker.decode_candidate_hs(store, c, *hs, depth, 0.25);
+                    log::debug!(
+                        "TAILC core 1 #{i} {:4.0} Hz hs {hs}: {} in {} ms",
+                        c.freq_hz,
+                        if f.is_some() { "DECODED" } else { "-" },
+                        (now_us() - t1) / 1000
+                    );
+                    if let Some(f) = f {
                         found.push(f);
                     }
                 }
                 let attempts = worker.take_osd_attempts();
                 log::info!(
                     "TAIL: {} candidates decoded on core 1 in {} ms: {} decoded, {} attempts for the OSD",
-                    j.cands.len(),
+                    taken,
                     (now_us() - t0) / 1000,
                     found.len(),
                     attempts.len()
@@ -243,7 +257,17 @@ fn body(
                 let out: Vec<Option<Found>> = j
                     .attempts
                     .iter()
-                    .map(|a| worker.run_osd_attempt(store, a, depth))
+                    .map(|a| {
+                        let t1 = now_us();
+                        let r = worker.run_osd_attempt(store, a, depth);
+                        log::debug!(
+                            "TAILO core 1 logit {:+.2}: {} in {} ms",
+                            a.logit(),
+                            if r.is_some() { "DECODED" } else { "-" },
+                            (now_us() - t1) / 1000
+                        );
+                        r
+                    })
                     .collect();
                 log::info!("TAIL: {} OSD attempts on core 1 in {} ms", j.attempts.len(), (now_us() - t0) / 1000);
                 let _ = tail.send(TailReply::Osd(out));

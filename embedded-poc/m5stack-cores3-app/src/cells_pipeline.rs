@@ -152,6 +152,8 @@ enum Job {
     /// The slot ended before the emit (a short slot): merge and decode all of them.
     MergeAll,
     Decode(SyncCandidate, u8),
+    /// The tail's candidates, shared with core 1: this core takes the next one until none is left (see `cells_sic::TailJob`).
+    TailDecode(std::sync::Arc<Vec<(SyncCandidate, u8)>>, std::sync::Arc<core::sync::atomic::AtomicUsize>),
     /// The slot's end: the rest of the rows.
     Finish,
     /// Decode the candidates kept for after the end.
@@ -313,7 +315,7 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
             let t0 = now_us();
             let kind = match &job {
                 Job::Finish => 0,
-                Job::Decode(..) => 1,
+                Job::Decode(..) | Job::TailDecode(..) => 1,
                 Job::Osd => 2,
                 Job::Finalize => 3,
                 _ => 4,
@@ -359,42 +361,52 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                     p.finish(&slot.audio[..slot.have]);
                 }
                 Job::LateExpand => {
-                    let mut mine = core::mem::take(&mut slots[w].late);
-                    // Half of what the emit did not have the rows for goes to core 1 (idle until the slot's SIC starts): the two halves are independent, read the same store, and the
-                    // decodes are merged (`Job::Osd`). Not while core 1 is busy with the last slot's late path.
-                    if mine.len() >= TAIL_SPLIT_MIN
+                    let mine = core::mem::take(&mut slots[w].late);
+                    // What is left to decode goes into one list that both cores take from (core 1 is idle until the slot's SIC): they finish together, over the complete store (read
+                    // only on both; core 0 waits for the reply in `Job::Osd` before anything writes it). Not while core 1 is busy with the last slot's late path.
+                    let share = mine.len() >= TAIL_SPLIT_MIN
                         && tail_inflight == 0
-                        && !crate::cells_sic::LATE_BUSY.load(core::sync::atomic::Ordering::Acquire)
-                    {
-                        let mut theirs = Vec::with_capacity(mine.len() / 2);
-                        let mut keep = Vec::with_capacity(mine.len() - mine.len() / 2);
-                        for (i, x) in mine.drain(..).enumerate() {
-                            if i % 2 == 1 {
-                                theirs.push(x);
-                            } else {
-                                keep.push(x);
-                            }
-                        }
-                        mine = keep;
+                        && !crate::cells_sic::LATE_BUSY.load(core::sync::atomic::Ordering::Acquire);
+                    let n = mine.len();
+                    let cands = std::sync::Arc::new(mine);
+                    let next = std::sync::Arc::new(core::sync::atomic::AtomicUsize::new(0));
+                    if share {
                         let job = crate::cells_sic::TailJob {
                             store: p.store() as *const HalfDbCells as usize,
-                            cands: theirs,
+                            cands: cands.clone(),
+                            next: next.clone(),
                         };
-                        match late_tx.send(crate::cells_sic::CoreOneJob::Tail(job)) {
-                            Ok(()) => tail_inflight += 1,
-                            Err(std::sync::mpsc::SendError(crate::cells_sic::CoreOneJob::Tail(j))) => mine.extend(j.cands),
-                            Err(_) => {}
+                        if late_tx.send(crate::cells_sic::CoreOneJob::Tail(job)).is_ok() {
+                            tail_inflight += 1;
                         }
                     }
                     log::info!(
-                        "CELLS slot {slot_n}: the tail's decodes: {} here, {} on core 1 (core 1 busy with the last late path: {})",
-                        mine.len(),
-                        tail_inflight,
+                        "CELLS slot {slot_n}: the tail's decodes: {n} candidates for both cores: {} (core 1 busy with the last late path: {})",
+                        tail_inflight > 0,
                         crate::cells_sic::LATE_BUSY.load(core::sync::atomic::Ordering::Acquire)
                     );
-                    for (c, hs) in mine.into_iter().rev() {
-                        jobs.push_front(Job::Decode(c, hs));
+                    jobs.push_front(Job::TailDecode(cands, next));
+                }
+                Job::TailDecode(cands, next) => {
+                    let mut taken = 0usize;
+                    loop {
+                        let i = next.fetch_add(1, core::sync::atomic::Ordering::AcqRel);
+                        let Some((c, hs)) = cands.get(i) else { break };
+                        taken += 1;
+                        let t1 = now_us();
+                        let f = worker.decode_candidate_hs(p.store(), c, *hs, depth, 0.25);
+                        log::debug!(
+                            "TAILC core 0 #{i} {:4.0} Hz hs {hs}: {} in {} ms",
+                            c.freq_hz,
+                            if f.is_some() { "DECODED" } else { "-" },
+                            (now_us() - t1) / 1000
+                        );
+                        if let Some(f) = f {
+                            slots[w].found.push(f);
+                        }
                     }
+                    slots[w].us_decode += now_us() - t0;
+                    slots[w].tail_decodes += taken as u32;
                 }
                 Job::Osd => {
                     // core 0's decodes are in; core 1's come now, with the attempts that failed its BP staircase
@@ -443,7 +455,15 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                         mine.sort_by_key(|m| m.0);
                         let mut results: Vec<(usize, Option<mfsk_core::ft8::decode_block::Found>)> = Vec::new();
                         for (i, a) in &mine {
-                            results.push((*i, worker.run_osd_attempt(p.store(), a, depth)));
+                            let t1 = now_us();
+                            let r = worker.run_osd_attempt(p.store(), a, depth);
+                            log::debug!(
+                                "TAILO core 0 rank {i} logit {:+.2}: {} in {} ms",
+                                a.logit(),
+                                if r.is_some() { "DECODED" } else { "-" },
+                                (now_us() - t1) / 1000
+                            );
+                            results.push((*i, r));
                         }
                         while tail_inflight > 0 {
                             match tail_rx.try_recv() {
@@ -620,7 +640,6 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                 slots[w].longest_job = slots[w].longest_job.max(took);
                 if slots[w].end_at != 0 && t0 >= slots[w].end_at {
                     slots[w].tail_us[kind] += took;
-                    slots[w].tail_decodes += u32::from(kind == 1);
                 }
             }
         }
