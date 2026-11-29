@@ -542,6 +542,11 @@ fn slot_loop() -> ! {
             let mut slot = slot;
             rx::decode_slot_cells(&mut slot, BUDGET_MS)
         };
+        // every fifth slot, after its decode and its slot dropped: internal DRAM (and, with `alloc-probe`, who holds it)
+        #[cfg(feature = "ft4-cells-flow")]
+        if seq % 5 == 0 {
+            crate::log_free_internal("ft4-slot-end");
+        }
         #[cfg(not(feature = "ft4-cells-flow"))]
         let o = rx::decode_slot_with(&slot, BUDGET_MS, early.take());
         log::info!(
