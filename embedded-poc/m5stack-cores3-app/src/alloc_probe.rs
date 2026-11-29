@@ -76,17 +76,30 @@ fn live_remove(a: usize) {
     }
 }
 
+/// The task whose small blocks (32 B and up) are listed too: the FT4 cells flow's core-1 worker (a leak of under 256 B a slot,
+/// 2026-11-29). By name, read without allocating.
+fn is_watched_task() -> bool {
+    // SAFETY: the current task's name, a NUL-terminated C string the kernel owns
+    let p = unsafe { esp_idf_svc::sys::pcTaskGetName(core::ptr::null_mut()) };
+    if p.is_null() {
+        return false;
+    }
+    let name = unsafe { core::ffi::CStr::from_ptr(p) };
+    name.to_bytes() == b"ft4_cells1"
+}
+
 fn add(p: *mut u8, size: usize, sign: i32) {
     let a = p as usize;
     if (INTERNAL_LO..INTERNAL_HI).contains(&a) {
         let t = slot();
         NET[t][class(size)].fetch_add(sign * size as i32, Ordering::Relaxed);
-        if size >= 256 {
-            if sign > 0 {
+        if sign > 0 {
+            if size >= 256 || (size >= 32 && is_watched_task()) {
                 live_add(a, size, t);
-            } else {
-                live_remove(a);
             }
+        } else if size >= 32 {
+            // whichever task frees it: a watched block is often freed by another (the worker's results, by the slot task)
+            live_remove(a);
         }
     }
 }
