@@ -179,3 +179,15 @@ pub fn search_all_positions(cells: &Ft4Cells, n: usize) -> Vec<Ft4CellsCand> {
     all.sort_by(|a, b| b.score.cmp(&a.score));
     select(&all, n)
 }
+
+/// The search's scoring alone, every position, no heap: the sum of the scores (a measurement of the search's two halves on a board).
+#[doc(hidden)]
+pub fn score_every_position(cells: &Ft4Cells) -> i64 {
+    let mut sum = 0i64;
+    for r0 in R0_MIN..=R0_MAX {
+        for b in CARRIER_BIN_MIN..=CARRIER_BIN_MAX {
+            sum += i64::from(score_at(cells, b, r0));
+        }
+    }
+    sum
+}

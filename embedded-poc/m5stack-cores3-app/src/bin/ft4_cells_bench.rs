@@ -36,6 +36,13 @@
 //! PSRAM); the cells of the board's FFT against those of the host port. Predictions before it: the transform 0.3-0.6 ms, the producer
 //! 50-100 ms, the search 30-70 ms, the cells within one half-dB unit where they differ, most not differing.
 //!
+//! **Fifth run** (`_v5_`): neither change moved the time (the transform 1.8 ms, the producer 350 ms, the search 133 ms): both causes were
+//! guessed, not measured. 42 % of the cells differ from the host port's, 7 104 by 3 half-dB or more, the worst 46. **Sixth run: the stages
+//! timed alone, predicted from the code first** (esp-dsp `dsps_fft2r_sc16_aes3.S`: 4 butterflies a 9-14 cycle iteration; the plan's
+//! `fft_9`: 9 sin / cos pairs a call, 128 calls a transform). Predictions, us a transform: kernel 128 x 9 50-60, bit reversal x 9 ~40,
+//! twiddles ~60, **`fft_9` x 128 1 600-3 100 (85-95 % of the transform)**, with precomputed twiddles under 100; the search's scoring
+//! alone 50-80 ms of its 133 (the heap under 5 %); the board's own candidates decode the host's 12 or within one.
+//!
 //! Build: `cargo build --release --bin ft4-cells-bench`.
 
 use mfsk_core::ft4::cells::{
@@ -98,8 +105,95 @@ fn now_us() -> i64 {
     unsafe { esp_idf_svc::sys::esp_timer_get_time() }
 }
 
-/// The board's 1152-point sc16 FFT against the host port run here (the same Rust), the producer over the whole slot, the search, and
-/// whether the board's candidates are the host's (`CANDS`).
+unsafe extern "C" {
+    fn dsps_fft2r_sc16_aes3_(data: *mut i16, n: i32, w: *mut i16) -> i32;
+    fn dsps_bit_rev_sc16_ansi(data: *mut i16, n: i32) -> i32;
+    static mut dsps_fft_w_table_sc16: *mut i16;
+}
+
+/// The 1152-point plan's stages, each timed alone (the plan's own code, taken apart): the 128-point esp-dsp kernel x 9, its bit
+/// reversal x 9, the twiddle products, the 9-point DFTs x 128 as written (`fft_9`, a sin / cos pair per twiddle per call) and with
+/// the twiddles precomputed.
+fn fft_stages() {
+    use mfsk_core::engine::dsp::fft_mixed_1152_sc16::{build_twiddles, fft_9};
+    use num_complex::Complex32;
+    const R: i64 = 20;
+    #[repr(C, align(16))]
+    struct Rows([Complex<i16>; 1152]);
+    let mut rows = Box::new(Rows([Complex::new(100i16, -50); 1152]));
+    let t0 = now_us();
+    for _ in 0..R {
+        for r in 0..9 {
+            // SAFETY: 128 complex i16 at a 16-byte boundary; the global table is made for 256 (the plan's `ensure_table`)
+            unsafe { dsps_fft2r_sc16_aes3_(rows.0[r * 128..].as_mut_ptr() as *mut i16, 128, dsps_fft_w_table_sc16) };
+        }
+    }
+    let kern = (now_us() - t0) as f64 / R as f64;
+    let t0 = now_us();
+    for _ in 0..R {
+        for r in 0..9 {
+            // SAFETY: as above
+            unsafe { dsps_bit_rev_sc16_ansi(rows.0[r * 128..].as_mut_ptr() as *mut i16, 128) };
+        }
+    }
+    let brev = (now_us() - t0) as f64 / R as f64;
+    let tw = build_twiddles();
+    let mut m = vec![Complex32::new(0.0, 0.0); 1152];
+    let t0 = now_us();
+    for _ in 0..R {
+        for (i, c) in rows.0.iter().enumerate() {
+            m[i] = Complex32::new(c.re as f32, c.im as f32) * tw[i];
+        }
+        core::hint::black_box(&m);
+    }
+    let twid = (now_us() - t0) as f64 / R as f64;
+    let mut col = [Complex32::new(0.5, -0.25); 9];
+    let t0 = now_us();
+    for _ in 0..R {
+        for _ in 0..128 {
+            fft_9(core::hint::black_box(&mut col));
+        }
+    }
+    let f9 = (now_us() - t0) as f64 / R as f64;
+    // the same 9-point DFT with its four twiddles made once
+    let w9: [Complex32; 5] = core::array::from_fn(|i| {
+        let a = -core::f32::consts::TAU * i as f32 / 9.0;
+        Complex32::new(a.cos(), a.sin())
+    });
+    let t0 = now_us();
+    for _ in 0..R {
+        for _ in 0..128 {
+            fft_9_table(core::hint::black_box(&mut col), &w9);
+        }
+    }
+    let f9t = (now_us() - t0) as f64 / R as f64;
+    log::info!(
+        "ft4-cells-bench: 1152 plan stages, us a transform: kernel 128 x 9 {kern:.0}, bit reversal x 9 {brev:.0}, twiddles {twid:.0}, fft_9 x 128 {f9:.0} (with precomputed twiddles {f9t:.0})"
+    );
+}
+
+/// `fft_9` with its twiddles `w9[b c]` (b, c < 3) given, not computed: what the plan's 9-point step costs without the sin / cos.
+fn fft_9_table(x: &mut [num_complex::Complex32; 9], w9: &[num_complex::Complex32; 5]) {
+    use mfsk_core::engine::dsp::fft_15::fft_3;
+    use num_complex::Complex32;
+    let mut inner = [[Complex32::new(0.0, 0.0); 3]; 3];
+    for (b, row) in inner.iter_mut().enumerate() {
+        let mut t = [x[b], x[3 + b], x[6 + b]];
+        fft_3(&mut t);
+        *row = t;
+    }
+    for c in 0..3 {
+        let mut t = [Complex32::new(0.0, 0.0); 3];
+        for (b, tb) in t.iter_mut().enumerate() {
+            *tb = inner[b][c] * w9[b * c];
+        }
+        fft_3(&mut t);
+        for (d, &v) in t.iter().enumerate() {
+            x[c + 3 * d] = v;
+        }
+    }
+}
+
 /// The host port of the 1152-point sc16 FFT as an `Fft16`, to make the host's cells on the board.
 struct HostPort(mfsk_core::engine::dsp::fft_mixed_1152_sc16::Plan1152Sc16);
 
@@ -112,6 +206,8 @@ impl mfsk_core::engine::fft::Fft16 for HostPort {
     }
 }
 
+/// The board's 1152-point sc16 FFT against the host port run here (the same Rust), the producer over the whole slot, the search, and
+/// whether the board's candidates are the host's (`CANDS`).
 fn front_end(audio: &[i16]) {
     use mfsk_core::engine::dsp::fft_mixed_1152_sc16::Plan1152Sc16;
     let mut planner = mfsk_core::engine::fft::default_planner_16();
@@ -144,6 +240,7 @@ fn front_end(audio: &[i16]) {
         board.process(&mut buf);
     }
     let fft_us = (now_us() - t0) as f64 / 20.0;
+    fft_stages();
     log::info!("ft4-cells-bench: 1152-pt sc16 FFT, board against the host port over 8 inputs: worst {worst} LSB; {fft_us:.0} us a transform");
     let peak = audio.iter().map(|&v| (v as i32).abs()).max().unwrap_or(1);
     let mut producer = Ft4CellsProducer::new(audio.len(), ft4_gain_shift_for_peak(peak));
@@ -170,6 +267,27 @@ fn front_end(audio: &[i16]) {
     let t0 = now_us();
     let cands = search(producer.store(), 30);
     let search_us = now_us() - t0;
+    let t0 = now_us();
+    let sum = core::hint::black_box(mfsk_core::ft4::cells::score_every_position(producer.store()));
+    let score_us = now_us() - t0;
+    log::info!("ft4-cells-bench: the search's scoring alone (every position, no heap) {:.1} ms (sum {sum})", score_us as f64 / 1e3);
+    // the board's own candidates through the worker: does the cells' FFT difference cost a decode?
+    {
+        let opts = Ft4CellsOptions::p0();
+        let mut w = Ft4CellsWorker::with_scratch(&opts, DftScratch::in_buffer(internal_scratch()));
+        let mut got: Vec<String> = cands
+            .iter()
+            .filter_map(|c| w.decode_candidate(audio, c, None))
+            .map(|r| mfsk_core::msg::wsjt77::unpack77(r.message77()).unwrap_or_default())
+            .collect();
+        got.sort();
+        got.dedup();
+        let mut want: Vec<&str> = CANDS.iter().map(|c| c.3).filter(|m| !m.is_empty()).collect();
+        want.sort();
+        let lost: Vec<&&str> = want.iter().filter(|m| !got.iter().any(|g| g == **m)).collect();
+        let new: Vec<&String> = got.iter().filter(|g| !want.contains(&g.as_str())).collect();
+        log::info!("ft4-cells-bench: the board's own 30 candidates decode {} messages; the host's {}; lost {lost:?}, new {new:?}", got.len(), want.len());
+    }
     let same = cands
         .iter()
         .zip(CANDS.iter())
