@@ -469,3 +469,45 @@ fn ft4_cells_bench_candidates() {
     }
     println!("];");
 }
+
+/// The search keeps only a top `12 n` of the positions (8.6 kB for 30, not 0.5 MB): its candidates are exactly those of the search over
+/// every position, on synthesised busy slots, noise-only slots and the WSJT-X sample, for several `n`. Fails if the kept set, its order
+/// (score, then scan order) or the fallback when the selection runs out differs from the full sort.
+#[test]
+fn ft4_cells_search_top_n_equals_the_full_search() {
+    use mfsk_core::ft4::cells::search_all_positions;
+    let mut slots: Vec<Vec<i16>> = (0..5u64)
+        .map(|seed| {
+            mixture(
+                &[
+                    ("CQ JL1NIE PM95", 1500.0, 0, 1000.0),
+                    ("CQ K1ABC FN42", 640.0, 1800, 700.0),
+                    ("CQ W1AW FN31", 2400.0, 600, 400.0),
+                ],
+                sigma_for(1000.0, -6.0),
+                300 + seed,
+            )
+        })
+        .collect();
+    for seed in 0..5u64 {
+        let mut f = vec![0.0f32; SLOT];
+        AwgnChannel::new(1000.0, 400 + seed).apply(&mut f);
+        slots.push(to_i16(&f));
+    }
+    let path = common::corpus::golden_path_or_upstream(
+        "ft4/000000_000002.wav",
+        Some("FT4/000000_000002.wav"),
+    )
+    .unwrap();
+    slots.push(common::load_wav_i16_opt(&path).unwrap());
+    for (i, audio) in slots.iter().enumerate() {
+        let cells = whole_slot_store(audio);
+        for n in [1usize, 5, 12, 30, 100] {
+            assert_eq!(
+                search(&cells, n),
+                search_all_positions(&cells, n),
+                "slot {i}, n {n}"
+            );
+        }
+    }
+}

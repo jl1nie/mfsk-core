@@ -80,23 +80,73 @@ fn score_at(cells: &Ft4Cells, b: usize, r0: i64) -> i32 {
     s
 }
 
+/// Positions kept for the selection, per candidate asked for (FT8's cells search keeps the same factor, `RAW_FACTOR`): a station's
+/// neighbourhood scores high around its peak and is suppressed, so more positions than candidates are needed.
+const KEEP_FACTOR: usize = 12;
+
 /// The best `n` positions of the filled rows, best first, each at least [`SUPPRESS_BINS`] bins or [`SUPPRESS_ROWS`] rows from a
 /// better one. Rows not yet filled are left out of a score (a store still growing gives the score so far).
+///
+/// Ordered by score, then by the scan's order (carrier, then row). Only the best `KEEP_FACTOR x n` positions are held (8.6 kB for 30,
+/// not the 0.5 MB of every position); the selection over them is the selection over all of them whenever it fills `n` before it
+/// runs out, and when it runs out it is made again over four times as many, up to all.
 pub fn search(cells: &Ft4Cells, n: usize) -> Vec<Ft4CellsCand> {
-    let mut all: Vec<Ft4CellsCand> = Vec::new();
+    let total = (CARRIER_BIN_MAX - CARRIER_BIN_MIN + 1) * (R0_MAX - R0_MIN + 1) as usize;
+    let mut keep = (KEEP_FACTOR * n).max(1);
+    loop {
+        let top = best_positions(cells, keep);
+        let out = select(&top, n);
+        if out.len() == n || top.len() == total || keep >= total {
+            return out;
+        }
+        keep = (keep * 4).min(total);
+    }
+}
+
+/// The `keep` best positions, best first (score descending, then scan order).
+fn best_positions(cells: &Ft4Cells, keep: usize) -> Vec<Ft4CellsCand> {
+    use alloc::collections::BinaryHeap;
+    use core::cmp::Reverse;
+    // the heap's top is the worst kept: the lowest score, and among equal scores the latest in the scan
+    let mut heap: BinaryHeap<(Reverse<i32>, u32)> = BinaryHeap::with_capacity(keep + 1);
+    let mut order = 0u32;
     for b in CARRIER_BIN_MIN..=CARRIER_BIN_MAX {
         for r0 in R0_MIN..=R0_MAX {
-            all.push(Ft4CellsCand {
-                carrier_bin: b,
-                row0: r0,
-                score: score_at(cells, b, r0),
-            });
+            let s = score_at(cells, b, r0);
+            if heap.len() < keep {
+                heap.push((Reverse(s), order));
+            } else if let Some(&(Reverse(worst), worst_order)) = heap.peek()
+                && (s > worst || (s == worst && order < worst_order))
+            {
+                heap.pop();
+                heap.push((Reverse(s), order));
+            }
+            order += 1;
         }
     }
-    // stable: equal scores keep the order of the loops above (carrier, then row)
-    all.sort_by(|a, b| b.score.cmp(&a.score));
+    let rows = (R0_MAX - R0_MIN + 1) as u32;
+    let mut v: Vec<Ft4CellsCand> = heap
+        .into_iter()
+        .map(|(Reverse(score), o)| Ft4CellsCand {
+            carrier_bin: CARRIER_BIN_MIN + (o / rows) as usize,
+            row0: R0_MIN + (o % rows) as i64,
+            score,
+        })
+        .collect();
+    // score descending, then scan order (carrier, then row): what the full sort's stability gave
+    v.sort_by(|a, b| {
+        b.score
+            .cmp(&a.score)
+            .then(a.carrier_bin.cmp(&b.carrier_bin))
+            .then(a.row0.cmp(&b.row0))
+    });
+    v
+}
+
+/// The greedy selection: in order, a position not within the suppression distance of one already taken, until `n`.
+fn select(sorted: &[Ft4CellsCand], n: usize) -> Vec<Ft4CellsCand> {
     let mut out: Vec<Ft4CellsCand> = Vec::with_capacity(n);
-    for c in all {
+    for &c in sorted {
         if out.len() == n {
             break;
         }
@@ -108,4 +158,21 @@ pub fn search(cells: &Ft4Cells, n: usize) -> Vec<Ft4CellsCand> {
         }
     }
     out
+}
+
+/// The search over every position, held and sorted (what [`search`] was before it kept a top `n`): the reference its tests compare it to.
+#[doc(hidden)]
+pub fn search_all_positions(cells: &Ft4Cells, n: usize) -> Vec<Ft4CellsCand> {
+    let mut all: Vec<Ft4CellsCand> = Vec::new();
+    for b in CARRIER_BIN_MIN..=CARRIER_BIN_MAX {
+        for r0 in R0_MIN..=R0_MAX {
+            all.push(Ft4CellsCand {
+                carrier_bin: b,
+                row0: r0,
+                score: score_at(cells, b, r0),
+            });
+        }
+    }
+    all.sort_by(|a, b| b.score.cmp(&a.score));
+    select(&all, n)
 }
