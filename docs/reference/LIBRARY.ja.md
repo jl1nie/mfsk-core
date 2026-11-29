@@ -1133,7 +1133,8 @@ for row in &result.rows {
 `score_threshold`、`max_candidates`。いずれも `Option` で、ブロックの帯域を載せた
 モードの `default_search_params()` の上に重なる）を持つ。JT9 はこの 4 つのどれも読まない。
 JT9 のスキャンは `jt9` のもの（`sync9` と `jt9_decode.f90` のビンのループ）で、ラグの範囲と
-`ccflim` のゲートは本家で固定されている（#726）。WSPR は depth のものを上書きする
+`ccflim` のゲートは本家で固定されている（#726）。JT9 は `low_sidelobes`（既定 `false`。`jt9` と同じ）を加える。
+`sync9` が採点するスペクトルに Nuttall 窓を掛ける、WSJT-X v3.3.0-beta11 の Low sidelobes 設定（`jt9 -l`）である。WSPR は depth のものを上書きする
 `max_cycles_per_bit` を足す（10000 は `wsprd` 自身の既定で、GUI の Normal と Deep は速度の
 ため 500 に下げる。実測: WSJT-X の golden では 500 だと −23 dB の G8VDQ を失い、10000 だと
 復号する）。JT65 は `chase: Option<ChaseParams>` を足す（既定では Chase デコーダの試行回数は

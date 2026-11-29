@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### JT9: half-symbols as `count/3456`, and the Low sidelobes window (WSJT-X v3.3.0-beta11 `0e8d977d8`, `1124765a3`; #767 A1; host)
+
+- **What**: a buffer shorter than 60 s is scored over `count/3456` half-symbols (beta6: `(count-2048)/3456`); new `Jt9Extras::low_sidelobes` / `DecodeRequest::low_sidelobes` (Nuttall window on the scored spectra, `jt9 -l`; off by default).
+- **Measured**: against beta11's own `jt9`: the full-length tables are unchanged, one length (30 s) differs and moves `G7CNF N4HFA EL89` to 1460 Hz / 0.0 s; `-l` tables (4) pinned. `docs/notes/WSJTX_BETA11_PORT.md`.
+
 ### WSPR: subtract the decoded bits, and one packer that refuses malformed messages (WSJT-X v3.3.0-beta11 `f28bd7b43`; #767 B3; host) — **API change**
 
 - **What**: `msg::wspr::pack_message` is now beta11's `wspr_pack_message` (a malformed text is refused: 292 of 2 226 corpus messages that rc1's `wqencode` packed, and its 213 aborts and 66 uninitialised reads, are refusals; 6 Type 3 packings change). The decoder subtracts the decoded bits in every mode and gates a Type 1 / 2 whose text the packer refuses (`continue`, no longer `break`). **Removed**: `WsprExtras::replica_from_text` and `with_replica_from_text`.

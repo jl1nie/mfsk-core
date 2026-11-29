@@ -40,8 +40,9 @@ const fn row(msg: &'static str, freq: f32, dt: f32, snr: f32) -> GoldenEntry {
     }
 }
 
-/// Every table below is `jt9 -9 -p 60 <args> 130418_1742.wav` from WSJT-X v3.3.0-beta6
-/// (`scripts/build_jt9_upstream.sh ../WSJT-X v3.3.0-beta6`, 2026-11-14), in full. v3.2.0-rc1 prints the
+/// Every table below is `jt9 -9 -p 60 <args> 130418_1742.wav` from WSJT-X v3.3.0-beta11
+/// (`scripts/build_jt9_upstream.sh ../WSJT-X v3.3.0-beta11`, 2026-11-29), in full; for the four full-length tables beta6's output is identical
+/// (the beta11 changes below do not move a 60 s buffer: `half_symbols` is 181 either way), and v3.3.0-beta6's table is the rc1 one but for what follows. v3.2.0-rc1 prints the
 /// same except `K1JT N5KDV EM41` at -1 dB and, over 200-4000 Hz at `-d 3`, `G7CNF N4HFA EL89` at 1460 Hz,
 /// DT 0.0 (this crate, a beta6 port, gives beta1's and beta6's -0.2).
 ///
@@ -91,6 +92,41 @@ static JT9_FULL_FAST: &[GoldenEntry] = &[
     row("CQ M0WAY IO82", 1290.0, 0.1, -22.0),
     row("G7CNF N4HFA EL89", 1461.0, 0.0, -13.0),
     row("JA1KAU PD0JAC -23", 1505.0, 1.2, -5.0),
+];
+
+/// `jt9 -9 -p 60 -L 200 -H 4000 -d 3 -l`: the Low sidelobes window (beta11, `1124765a3`) moves `K1JT KF4RWA 73` from -18 to -20 dB.
+static JT9_FULL_DEEP_LOW_SIDELOBES: &[GoldenEntry] = &[
+    row("CQ GM7GAX IO75", 1119.0, 0.0, -25.0),
+    row("TF3G N7MQ CN84", 1186.0, 0.0, -18.0),
+    row("K1JT KF4RWA 73", 1224.0, 0.1, -20.0),
+    row("CQ M0WAY IO82", 1290.0, 0.1, -22.0),
+    row("K1JT N5KDV EM41", 1346.0, 0.1, -2.0),
+    row("G7CNF N4HFA EL89", 1461.0, -0.2, -15.0),
+    row("JA1KAU PD0JAC -23", 1505.0, 1.2, -5.0),
+];
+
+/// `-L 200 -H 4000 -d 1 -l`: `G7CNF N4HFA EL89` is at -0.2 s and -15 dB, where without the window it is 0.0 s and -13 dB.
+static JT9_FULL_FAST_LOW_SIDELOBES: &[GoldenEntry] = &[
+    row("CQ GM7GAX IO75", 1119.0, 0.0, -25.0),
+    row("TF3G N7MQ CN84", 1186.0, 0.0, -18.0),
+    row("K1JT KF4RWA 73", 1224.0, 0.1, -20.0),
+    row("CQ M0WAY IO82", 1290.0, 0.1, -22.0),
+    row("G7CNF N4HFA EL89", 1461.0, -0.2, -15.0),
+    row("JA1KAU PD0JAC -23", 1505.0, 1.2, -5.0),
+];
+
+/// The first 30 s of the recording (360 000 samples; `jt9 -9 -p 60 -L 200 -H 4000 -d 3` on a WAV cut there, beta11): `half_symbols = count/3456 = 104`, where beta6's
+/// `(count-2048)/3456` was 103, and the last row scores differently: `G7CNF N4HFA EL89` at 1460 Hz, DT 0.0 (beta6: 1461 Hz, -0.1). Its other cuts (20, 25, 35, 40, 45-58 s) print
+/// the same in beta6 and beta11, so this is the one length that pins the formula.
+static JT9_30S: &[GoldenEntry] = &[
+    row("JA1KAU PD0JAC -23", 1505.0, 1.1, -6.0),
+    row("G7CNF N4HFA EL89", 1460.0, 0.0, -12.0),
+];
+
+/// The same 30 s with the Low sidelobes window (`-l`): `G7CNF N4HFA EL89` at -0.2 s and -14 dB.
+static JT9_30S_LOW_SIDELOBES: &[GoldenEntry] = &[
+    row("JA1KAU PD0JAC -23", 1505.0, 1.1, -6.0),
+    row("G7CNF N4HFA EL89", 1460.0, -0.2, -14.0),
 ];
 
 fn band(lo: f32, hi: f32) -> SearchParams {
@@ -188,8 +224,45 @@ fn jt9_wsjtx_sample_full_band_is_jt9s() {
     }
 }
 
+/// beta11's `half_symbols = count/3456` (`jt9_decode.f90:73`, `0e8d977d8`) and the Low sidelobes window (`1124765a3`, `jt9 -l`), against `jt9` of beta11, on the recording
+/// whole and cut at 30 s. **Fails if** the count is `(count-2048)/3456` (the 30 s row moves to 1461.02 Hz, 1.02 Hz from `jt9`'s 1460, past the 1 Hz tolerance) or the window is not
+/// applied (`-l`'s -20 dB and -0.2 s rows).
+#[test]
+fn jt9_wsjtx_sample_beta11_half_symbols_and_low_sidelobes() {
+    let audio = read_wsjtx_wav_f32(Path::new(SAMPLE_PATH));
+    let run = |audio: &[f32], depth, low| {
+        DecodeRequest::new(audio, 12_000)
+            .nominal_start(NOMINAL)
+            .params(band(200.0, 4000.0))
+            .depth(depth)
+            .low_sidelobes(low)
+            .decode()
+    };
+    check(
+        "JT9 130418_1742.wav -L 200 -H 4000 -d 3 -l",
+        &run(&audio, Jt9Depth::Deep, true),
+        JT9_FULL_DEEP_LOW_SIDELOBES,
+    );
+    check(
+        "JT9 130418_1742.wav -L 200 -H 4000 -d 1 -l",
+        &run(&audio, Jt9Depth::Fast, true),
+        JT9_FULL_FAST_LOW_SIDELOBES,
+    );
+    let cut = &audio[..30 * 12_000];
+    check(
+        "JT9 130418_1742.wav[0..30 s] -L 200 -H 4000 -d 3",
+        &run(cut, Jt9Depth::Deep, false),
+        JT9_30S,
+    );
+    check(
+        "JT9 130418_1742.wav[0..30 s] -L 200 -H 4000 -d 3 -l",
+        &run(cut, Jt9Depth::Deep, true),
+        JT9_30S_LOW_SIDELOBES,
+    );
+}
+
 /// `decode_pcm` scores a short buffer over the half-symbols it has (`half_symbols =
-/// min(181, (count-2048)/3456)`, `jt9_decode.f90:69`). Scored over a fixed 181 instead, a buffer under
+/// min(181, count/3456)`, `jt9_decode.f90:73`; `(count-2048)/3456` before beta11). Scored over a fixed 181 instead, a buffer under
 /// about 31 s leaves more than 40 % of every bin's rows zero, its 40th percentile 0, and every bin
 /// skipped (found in review of #726). 25 s of the recording hold no complete frame (JT9's is 49 s), so
 /// this asserts only that bins still pass `sync9`'s gates.

@@ -28,7 +28,7 @@ const NFFT3: usize = 16_384;
 pub(crate) const DF3: f32 = 12_000.0 / NFFT3 as f32;
 /// `constants.f90` `NSMAX`: bins kept (`prepare_spectra` keeps `output(0:6826)`).
 const NSMAX: usize = 6827;
-/// `decode_pcm`'s cap on the half-symbols: `half_symbols = min(181, (count-2048)/3456)`.
+/// `decode_pcm`'s cap on the half-symbols: `half_symbols = min(181, count/3456)` (WSJT-X v3.3.0-beta11, `0e8d977d8`; beta6 had `(count-2048)/3456`).
 const NZHSYM_MAX: usize = 181;
 /// One half-symbol of JT9-1 (`nsps = 6912`), the step of `prepare_spectra`'s rows.
 const KSTEP: usize = 3456;
@@ -91,9 +91,13 @@ pub(crate) fn bin_range(fa_hz: f32, fb_hz: f32) -> (usize, usize) {
 /// Returns `None` where `jt9` decodes nothing: fewer than 2 half-symbols of audio or all of it zero
 /// (`decode_pcm`, `jt9_decode.f90:70-73`), or an empty range (`:192` `if(ib.le.ia) go to 999`).
 /// `nzhsym` is `decode_pcm`'s `half_symbols`, so a buffer shorter than 60 s is scored over what it has.
-pub(crate) fn sync9(audio: &[f32], ia: usize, ib: usize) -> Option<Sync9> {
+///
+/// `low_sidelobes` is `prepare_spectra`'s optional argument (beta11, `1124765a3`, the GUI's Low sidelobes setting and `jt9 -l`): each 16384-sample row is multiplied by
+/// `nuttal_window(16384)` (`nuttal_window.f90`, the periodic Nuttall) before the FFT; absent, the rows are unwindowed.
+pub(crate) fn sync9(audio: &[f32], ia: usize, ib: usize, low_sidelobes: bool) -> Option<Sync9> {
     let count = audio.len().min(60 * 12_000);
-    let nzhsym = (count.saturating_sub(2048) / KSTEP).min(NZHSYM_MAX);
+    // `half_symbols=min(181,max(0,count/3456))` (`jt9_decode.f90:73`): the live GUI decode gets whole 3456-sample blocks, so this is its `ihsym`
+    let nzhsym = (count / KSTEP).min(NZHSYM_MAX);
     if nzhsym < 2 || audio[..count].iter().all(|&x| x == 0.0) || ib <= ia {
         return None;
     }
@@ -104,6 +108,13 @@ pub(crate) fn sync9(audio: &[f32], ia: usize, ib: usize) -> Option<Sync9> {
     let r2c = default_planner().plan_real_forward(NFFT3);
     let mut xc = vec![0.0f32; NFFT3];
     let mut cx = vec![Complex::new(0.0f32, 0.0); NFFT3 / 2 + 1];
+    let window = low_sidelobes.then(|| {
+        crate::engine::dsp::window::cosine_sum(
+            NFFT3,
+            &crate::engine::dsp::window::NUTTALL4,
+            crate::engine::dsp::window::Form::Periodic,
+        )
+    });
     for ihsym in 1..=nzhsym {
         // `last = row*3456`, `first = last-16384+1`; `input(i) = samples(first+i-1)`, 1-based.
         let ja = ihsym * KSTEP;
@@ -114,6 +125,11 @@ pub(crate) fn sync9(audio: &[f32], ia: usize, ib: usize) -> Option<Sync9> {
             } else {
                 0.0
             };
+        }
+        if let Some(w) = &window {
+            for (x, w) in xc.iter_mut().zip(w) {
+                *x *= w;
+            }
         }
         r2c.process(&mut xc, &mut cx);
         // `spectra(row, i)` = |output(i-1)|^2.

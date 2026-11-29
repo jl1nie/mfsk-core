@@ -160,13 +160,14 @@ fn decode_scan_inner(
     params: &search::SearchParams,
     depth: Jt9Depth,
     narrow: Option<(f32, f32)>,
+    low_sidelobes: bool,
     on_result: Option<&(dyn Fn(&Jt9Result) + Sync)>,
     gate: &crate::engine::pipeline::BudgetGate<'_>,
 ) -> Vec<Jt9Result> {
     use sync9::{DF3, bin_range};
 
     let (ia_band, ib_band) = bin_range(params.freq_min_hz, params.freq_max_hz);
-    let Some(s9) = sync9::sync9(audio, ia_band, ib_band) else {
+    let Some(s9) = sync9::sync9(audio, ia_band, ib_band, low_sidelobes) else {
         return Vec::new();
     };
     // `downsam9` reads the whole slot's spectrum; build it once for every bin tried.

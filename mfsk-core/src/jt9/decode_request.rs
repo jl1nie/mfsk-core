@@ -48,6 +48,7 @@ pub struct DecodeRequest<'a> {
     params: SearchParams,
     depth: Jt9Depth,
     narrow: Option<(f32, f32)>,
+    low_sidelobes: bool,
     on_result: Option<&'a (dyn Fn(&Jt9Result) + Sync)>,
     budget: Option<crate::engine::frame::BudgetCheck<'a>>,
 }
@@ -63,6 +64,7 @@ impl<'a> DecodeRequest<'a> {
             params: default_search_params(),
             depth: Jt9Depth::default(),
             narrow: None,
+            low_sidelobes: false,
             on_result: None,
             budget: None,
         }
@@ -119,6 +121,12 @@ impl<'a> DecodeRequest<'a> {
         self
     }
 
+    /// The Nuttall window on the spectra rows `sync9` scores (WSJT-X v3.3.0-beta11's Low sidelobes, `jt9 -l`, `ndepth` bit 256). Off by default, as in `jt9`.
+    pub fn low_sidelobes(mut self, on: bool) -> Self {
+        self.low_sidelobes = on;
+        self
+    }
+
     pub fn on_result(mut self, cb: &'a (dyn Fn(&Jt9Result) + Sync)) -> Self {
         self.on_result = Some(cb);
         self
@@ -149,6 +157,7 @@ impl<'a> DecodeRequest<'a> {
             &self.params,
             self.depth,
             self.narrow,
+            self.low_sidelobes,
             self.on_result,
             &gate,
         );

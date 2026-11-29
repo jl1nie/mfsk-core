@@ -122,3 +122,18 @@ fixture made by beta11's oracle (`scripts/wsprd/build_oracle.sh` now exports `De
 - *Decode level*: the parity case **`t3` is beta11's** (the weak `W1AW FN31`, -27 dB, found in pass 1): it failed before the change and passes after; the other 32 cases are unchanged. The old test that pinned the
 divergence ("the `Depth` path decodes `W1AW`, `wsprd`'s replica does not") now asserts that both paths do (`both_paths_subtract_the_decoded_codeword`). The encodability gate's definition is a unit test
 (`the_gate_takes_the_texts_wspr_pack_message_takes`); that the refusal `continue`s and no longer `break`s is by reading: no fixture reaches it (a false decode with such a text).
+
+## A1: JT9's half-symbol count and the Low sidelobes window (`0e8d977d8`, `1124765a3`; ported)
+
+**Upstream** (`lib/jt9_decode.f90`): `half_symbols = min(181, max(0, count/3456))` (beta6: `(count-2048)/3456`), and `prepare_spectra` takes an optional `low_sidelobes` that multiplies each
+16384-sample row by `nuttal_window` (the GUI's Low sidelobes, `jt9 -l`, `ndepth` bit 256). **The plan's third item was wrong**: `npts8 = count/8` is what beta6 passed to `decode` as well (beta11 only adds the
+comment), so nothing changes there. The combined JT9+JT65 mode's removal (`nmode == 65+9`, `nfsplit`) does not touch JT9 alone.
+
+**Ported.** `jt9/sync9.rs`: the count, and the window (`engine::dsp::window` Nuttall, periodic form: `nuttal_window.f90` divides by `n`); `DecodeRequest::low_sidelobes` and `Jt9Extras::low_sidelobes` (default off).
+
+**Against beta11's own `jt9`** (`scripts/build_jt9_upstream.sh ../WSJT-X v3.3.0-beta11`, 2026-11-29). The four full-length tables of `tests/jt9_wsjtx_samples.rs` print identically in beta6 and beta11 (a 60 s buffer
+gives 181 either way). Cut at 20, 25, 35, 40, 45, 52, 55 and 58 s: the same too. **At 30 s they differ** (`G7CNF N4HFA EL89` 1461 Hz, DT -0.1 in beta6, 1460 Hz, 0.0 in beta11: 360 000/3456 = 104 against
+(360 000-2048)/3456 = 103), and `-l` moves `K1JT KF4RWA 73` to -20 dB and `G7CNF` to -0.2 s, -15 dB on the full recording. The new test `jt9_wsjtx_sample_beta11_half_symbols_and_low_sidelobes` pins those four tables
+(full band `-d 3 -l`, `-d 1 -l`, the 30 s cut with and without `-l`); with the old formula its 30 s row fails (`G7CNF` missing: 1461.02 Hz is 1.02 Hz from 1460), and without the API it does not compile.
+Tier A + B green; the FFI / Kotlin / Swift bindings do not expose JT9's extras, so nothing there.
+

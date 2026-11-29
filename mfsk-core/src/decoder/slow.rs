@@ -407,6 +407,8 @@ mod jt9_impl {
     #[non_exhaustive]
     pub struct Jt9Extras {
         pub search: SearchTuning,
+        /// The Nuttall window on the spectra `sync9` scores: WSJT-X v3.3.0-beta11's Low sidelobes (`jt9 -l`, `ndepth` bit 256, `1124765a3`). Off, as in `jt9`.
+        pub low_sidelobes: bool,
     }
 
     /// `jt9_decode.f90:83-100`: the Fano `limit` 5000 / 10000 / 30000 for
@@ -447,6 +449,7 @@ mod jt9_impl {
                 }
             });
             let mut req = DecodeRequest::new(audio, 12_000)
+                .low_sidelobes(extras.low_sidelobes)
                 .nominal_start(nominal_start(crate::Mode::Jt9))
                 .params(search)
                 .depth(limit(params.depth));
