@@ -43,6 +43,13 @@
 //! twiddles ~60, **`fft_9` x 128 1 600-3 100 (85-95 % of the transform)**, with precomputed twiddles under 100; the search's scoring
 //! alone 50-80 ms of its 133 (the heap under 5 %); the board's own candidates decode the host's 12 or within one.
 //!
+//! **Sixth run** (`_v6_`): kernel 61 us (predicted 50-60), bit reversal 83, twiddles 265 (this bench's arrays on the heap, PSRAM), `fft_9`
+//! 371 and 360 with its twiddles precomputed (predicted 1 600-3 100: the sin / cos of the constant angles are folded at compile time);
+//! the stages sum to ~780 of the transform's 1 814 us. The scoring 126 of the search's 132 ms. The board's own candidates decode the same
+//! 12 messages: the FFT's rounding moves no decode. **Seventh run: the plan's other parts and the scoring's memory, predicted first**:
+//! the reshape 30-60 us, the column gather / scatter 100-200, the output rounding by `f32::round` (a libm `roundf` each, 2 304) 500-1 000
+//! and by a cast 50-100; the scoring on a copy of the store in internal DRAM 3x faster than in PSRAM if it is memory-bound, the same if not.
+//!
 //! Build: `cargo build --release --bin ft4-cells-bench`.
 
 use mfsk_core::ft4::cells::{
@@ -167,9 +174,117 @@ fn fft_stages() {
         }
     }
     let f9t = (now_us() - t0) as f64 / R as f64;
+    process_rest();
     log::info!(
         "ft4-cells-bench: 1152 plan stages, us a transform: kernel 128 x 9 {kern:.0}, bit reversal x 9 {brev:.0}, twiddles {twid:.0}, fft_9 x 128 {f9:.0} (with precomputed twiddles {f9t:.0})"
     );
+}
+
+/// `n` of `T` in internal DRAM at a 16-byte boundary, zeroed, for the life of the program.
+fn internal<T: Copy>(n: usize) -> &'static mut [T] {
+    let bytes = n * core::mem::size_of::<T>();
+    // SAFETY: a zeroed allocation of `bytes`, checked, never freed; `T: Copy` with an all-zero value for the types used here
+    let p = unsafe {
+        esp_idf_svc::sys::heap_caps_aligned_calloc(16, 1, bytes, esp_idf_svc::sys::MALLOC_CAP_INTERNAL | esp_idf_svc::sys::MALLOC_CAP_8BIT)
+    } as *mut T;
+    assert!(!p.is_null(), "ft4-cells-bench: {bytes} B internal");
+    unsafe { core::slice::from_raw_parts_mut(p, n) }
+}
+
+/// The rest of `Plan1152Sc16::process`, in internal DRAM as the plan's buffers are: the input reshape, the outer stage's column gather
+/// and scatter (with `fft_9` replaced by nothing), the output rounding by `f32::round` and by a cast.
+fn process_rest() {
+    use num_complex::Complex32;
+    const R: i64 = 20;
+    let buf: &mut [Complex<i16>] = internal(1152);
+    let rows: &mut [Complex<i16>] = internal(1152);
+    let m: &mut [Complex32] = internal(1152);
+    for (i, b) in buf.iter_mut().enumerate() {
+        *b = Complex::new((i as i16).wrapping_mul(37), -(i as i16));
+    }
+    let t0 = now_us();
+    for _ in 0..R {
+        for n1 in 0..128 {
+            for n2 in 0..9 {
+                rows[n2 * 128 + n1] = buf[9 * n1 + n2];
+            }
+        }
+        core::hint::black_box(&rows);
+    }
+    let reshape = (now_us() - t0) as f64 / R as f64;
+    for (i, v) in m.iter_mut().enumerate() {
+        *v = Complex32::new(i as f32 * 0.7 - 300.0, 200.0 - i as f32 * 0.3);
+    }
+    let mut col = [Complex32::new(0.0, 0.0); 9];
+    let t0 = now_us();
+    for _ in 0..R {
+        for k1 in 0..128 {
+            for k2 in 0..9 {
+                col[k2] = m[k2 * 128 + k1];
+            }
+            core::hint::black_box(&mut col);
+            for k2 in 0..9 {
+                m[k2 * 128 + k1] = col[k2];
+            }
+        }
+    }
+    let gather = (now_us() - t0) as f64 / R as f64;
+    let t0 = now_us();
+    for _ in 0..R {
+        for k2 in 0..9 {
+            for k1 in 0..128 {
+                let c = m[k2 * 128 + k1];
+                let re = c.re.round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+                let im = c.im.round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+                buf[128 * k2 + k1] = Complex::new(re, im);
+            }
+        }
+        core::hint::black_box(&buf);
+    }
+    let round = (now_us() - t0) as f64 / R as f64;
+    // half away from zero, as `f32::round`, by a truncating cast: the same values inside i16's range
+    let cast = |x: f32| -> i16 { (if x >= 0.0 { x + 0.5 } else { x - 0.5 }).clamp(i16::MIN as f32, i16::MAX as f32) as i16 };
+    let mut same = true;
+    let t0 = now_us();
+    for _ in 0..R {
+        for k2 in 0..9 {
+            for k1 in 0..128 {
+                let c = m[k2 * 128 + k1];
+                let v = Complex::new(cast(c.re), cast(c.im));
+                same &= v == buf[128 * k2 + k1];
+                buf[128 * k2 + k1] = v;
+            }
+        }
+        core::hint::black_box(&buf);
+    }
+    let round_cast = (now_us() - t0) as f64 / R as f64;
+    log::info!(
+        "ft4-cells-bench: 1152 plan, the rest, us a transform: input reshape {reshape:.0}, column gather + scatter {gather:.0}, output f32::round {round:.0}, by a cast {round_cast:.0} (same values: {same})"
+    );
+}
+
+/// The search's scoring (`search::score_at`'s arithmetic over every position) on `rows` (row-major, `row_len` bytes a row, `n` rows).
+fn score_replica(rows: &[u8], row_len: usize, n: usize, first: usize) -> i64 {
+    const COSTAS: [(usize, [usize; 4]); 4] = [(0, [0, 1, 3, 2]), (33, [1, 0, 2, 3]), (66, [2, 3, 1, 0]), (99, [3, 2, 0, 1])];
+    let mut sum = 0i64;
+    for r0 in -4i64..=70 {
+        for b in 10usize..=288 {
+            let mut s = 0i32;
+            for (start, pat) in COSTAS {
+                for (i, &tone) in pat.iter().enumerate() {
+                    let r = r0 + (2 * (start + i)) as i64;
+                    if r < 0 || r as usize >= n {
+                        continue;
+                    }
+                    let row = &rows[r as usize * row_len..(r as usize + 1) * row_len];
+                    let at = |t: usize| i32::from(row[b - first + 2 * t]);
+                    s += 4 * at(tone) - (at(0) + at(1) + at(2) + at(3));
+                }
+            }
+            sum += i64::from(s);
+        }
+    }
+    sum
 }
 
 /// `fft_9` with its twiddles `w9[b c]` (b, c < 3) given, not computed: what the plan's 9-point step costs without the sin / cos.
@@ -271,6 +386,31 @@ fn front_end(audio: &[i16]) {
     let sum = core::hint::black_box(mfsk_core::ft4::cells::score_every_position(producer.store()));
     let score_us = now_us() - t0;
     log::info!("ft4-cells-bench: the search's scoring alone (every position, no heap) {:.1} ms (sum {sum})", score_us as f64 / 1e3);
+    // the same arithmetic on a copy of the store: in PSRAM (the heap's) and in internal DRAM
+    {
+        let st = producer.store();
+        let (n, len) = (st.filled_rows(), st.row_len());
+        let mut ps: Vec<u8> = Vec::with_capacity(n * len);
+        for r in 0..n {
+            ps.extend_from_slice(st.row(r).unwrap());
+        }
+        let ib: &mut [u8] = internal(n * len);
+        ib.copy_from_slice(&ps);
+        let t0 = now_us();
+        let a = core::hint::black_box(score_replica(&ps, len, n, st.first_bin()));
+        let t_ps = now_us() - t0;
+        let t0 = now_us();
+        let b = core::hint::black_box(score_replica(ib, len, n, st.first_bin()));
+        let t_in = now_us() - t0;
+        log::info!(
+            "ft4-cells-bench: the scoring's replica on the store's bytes: in PSRAM {:.1} ms, in internal DRAM {:.1} ms (sums {a} {b}, the library's {sum}; {} kB at {:p} and {:p})",
+            t_ps as f64 / 1e3,
+            t_in as f64 / 1e3,
+            n * len / 1024,
+            ps.as_ptr(),
+            ib.as_ptr()
+        );
+    }
     // the board's own candidates through the worker: does the cells' FFT difference cost a decode?
     {
         let opts = Ft4CellsOptions::p0();
