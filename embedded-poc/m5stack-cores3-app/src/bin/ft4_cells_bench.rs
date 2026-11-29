@@ -570,7 +570,253 @@ fn bench() {
     // a SIMD shape (the fit's dot products by esp-dsp's `dspi_dotprod_s16_aes3`) was measured here and dropped: 51.9 ms a station
     // against 59.2 with scalar dots, the scalar half dominating, and the PIE dot wrong (21 127 168 against 28 340 875) for a reason
     // not found (FT4_CELLS_DESIGN.md section 15)
+    // the DFT's memory halved (FT4_CELLS_DESIGN.md section 20, option B): a 576-sample dot product of an i16 symbol with a Q15 table,
+    // against the f32 PIE one the worker uses; both in internal DRAM, 2 000 dots each. Predicted from the code (opt-level 3, scalar):
+    // 5-6 cycles an element, ~14 us a dot, against ~10 us for the f32 PIE dot
+    {
+        let xi: &'static mut [i16] = internal::<i16>(576);
+        let wi: &'static mut [i16] = internal::<i16>(576);
+        let xf: &'static mut [f32] = internal::<f32>(576);
+        let wf: &'static mut [f32] = internal::<f32>(576);
+        for n in 0..576 {
+            xi[n] = audio[30_000 + n];
+            xf[n] = f32::from(audio[30_000 + n]);
+            let a = (n as f32 * 0.537).cos();
+            wi[n] = (a * 32_767.0) as i16;
+            wf[n] = a;
+        }
+        const R: usize = 2_000;
+        let t0 = now_us();
+        let mut sf = 0.0f32;
+        for _ in 0..R {
+            sf += mfsk_core::engine::dsp::dotprod::dot_f32(core::hint::black_box(&xf[..]), core::hint::black_box(&wf[..]));
+        }
+        let t_f = (now_us() - t0) as f64 / R as f64;
+        let t0 = now_us();
+        let mut s9 = 0i64;
+        for _ in 0..R {
+            let (x, w) = (core::hint::black_box(&xi[..]), core::hint::black_box(&wi[..]));
+            s9 += i64::from(x.iter().zip(w).map(|(&a, &b)| (i32::from(a) * i32::from(b)) >> 9).sum::<i32>());
+        }
+        let t_9 = (now_us() - t0) as f64 / R as f64;
+        let t0 = now_us();
+        let mut s64 = 0i64;
+        for _ in 0..R {
+            let (x, w) = (core::hint::black_box(&xi[..]), core::hint::black_box(&wi[..]));
+            s64 += x.iter().zip(w).map(|(&a, &b)| i64::from(i32::from(a) * i32::from(b))).sum::<i64>();
+        }
+        let t_64 = (now_us() - t0) as f64 / R as f64;
+        log::info!(
+            "ft4-cells-bench: dot of 576: f32 PIE {t_f:.2} us, i16 (>>9, i32 sum) {t_9:.2} us, i16 (i64 sum) {t_64:.2} us; sums {:.0} / {} / {} (the three agree to the shift and the table's rounding)",
+            sf / R as f32 * 32_767.0,
+            (s9 / R as i64) << 9,
+            s64 / R as i64
+        );
+    }
+    // esp-dsp's PIE s16 dot (`dspi_dotprod_s16_aes3`) by shape: the 2026-11-29 run used 144 x 4 and got 21 127 168 for 28 340 875;
+    // its PIE body steps a row 32 elements at a time, so a row length that is a multiple of 32 is tried against 144; the input (the
+    // audio side, `ld.128.usar`) aligned and 2 bytes off; the filter (`vld.128`) always 16-aligned. One call at shift 0 here is exact
+    // only if the sum fits 16 bits, so the inputs are scaled down to make it fit (x / 64, w / 64)
+    {
+        #[repr(C)]
+        struct Image2d { data: *mut core::ffi::c_void, step_x: i32, step_y: i32, stride_x: i32, stride_y: i32, size_x: i32, size_y: i32 }
+        unsafe extern "C" {
+            fn dspi_dotprod_s16_aes3(a: *mut Image2d, b: *mut Image2d, out: *mut i16, cx: i32, cy: i32, shift: i32) -> i32;
+        }
+        let xbuf: &'static mut [i16] = internal::<i16>(576 + 8);
+        let wbuf: &'static mut [i16] = internal::<i16>(576);
+        for n in 0..576 {
+            xbuf[n] = audio[30_000 + n] / 64;
+            xbuf[n + 1] = xbuf[n + 1];
+            wbuf[n] = (((n as f32 * 0.537).cos()) * 512.0) as i16;
+        }
+        for n in (0..576).rev() {
+            xbuf[n + 1] = xbuf[n];
+        }
+        // xbuf[1..577] is the 2-bytes-off copy; xbuf[0..576] shifted back for the aligned case below
+        let off: Vec<i16> = xbuf[1..577].to_vec();
+        for n in 0..576 {
+            xbuf[n] = off[n];
+        }
+        let want: i64 = xbuf[..576].iter().zip(wbuf.iter()).map(|(&a, &b)| i64::from(a) * i64::from(b)).sum();
+        for &(cx, cy) in &[(144i32, 4i32), (64, 9), (96, 6), (32, 18), (192, 3)] {
+            for misalign in [0usize, 1] {
+                if misalign == 1 {
+                    for n in (0..576).rev() {
+                        xbuf[n + 1] = xbuf[n];
+                    }
+                }
+                let xp = xbuf[misalign..].as_ptr();
+                let img = |p: *const i16| Image2d { data: p as *mut _, step_x: 1, step_y: 1, stride_x: cx, stride_y: cy, size_x: cx, size_y: cy };
+                let (mut a, mut b, mut out) = (img(xp), img(wbuf.as_ptr()), 0i16);
+                let t0 = now_us();
+                for _ in 0..1000 {
+                    unsafe { dspi_dotprod_s16_aes3(&mut a, &mut b, &mut out, cx, cy, 0) };
+                }
+                let us = (now_us() - t0) as f64 / 1000.0;
+                log::info!("ft4-cells-bench: dspi s16 {cx} x {cy}, input {}: {} against {} (the exact sum {want} to 16 bits) ({:.2} us)", if misalign == 0 { "aligned" } else { "2 B off" }, out, want as i16, us);
+                if misalign == 1 {
+                    for n in 0..576 {
+                        xbuf[n] = xbuf[n + 1];
+                    }
+                }
+            }
+        }
+    }
+    // `dspi_dotprod_s16_aes3` (64 x 9) by shift, against the exact sum's `(sum + 2^(shift-1)) >> shift` (ANSI's): the Q15 DFT built
+    // on it decoded nothing (2026-11-30), where shift 0 had been right
+    {
+        let x: &'static mut [i16] = internal::<i16>(576);
+        let w: &'static mut [i16] = internal::<i16>(576);
+        for n in 0..576 {
+            x[n] = audio[30_000 + n];
+            w[n] = (((n as f32 * 0.537).cos()) * 32_767.0) as i16;
+        }
+        let exact: i64 = x.iter().zip(w.iter()).map(|(&a, &b)| i64::from(a) * i64::from(b)).sum();
+        let mut line = alloc_string();
+        for shift in [1i32, 4, 8, 12, 15, 16, 17, 20, 24, 26, 28, 30] {
+            let mut out = 0i16;
+            #[repr(C)]
+            struct Image2d { data: *mut core::ffi::c_void, step_x: i32, step_y: i32, stride_x: i32, stride_y: i32, size_x: i32, size_y: i32 }
+            unsafe extern "C" {
+                fn dspi_dotprod_s16_aes3(a: *mut Image2d, b: *mut Image2d, out: *mut i16, cx: i32, cy: i32, shift: i32) -> i32;
+            }
+            let img = |p: *const i16| Image2d { data: p as *mut _, step_x: 1, step_y: 1, stride_x: 64, stride_y: 9, size_x: 64, size_y: 9 };
+            let (mut a, mut b) = (img(x.as_ptr()), img(w.as_ptr()));
+            unsafe { dspi_dotprod_s16_aes3(&mut a, &mut b, &mut out, 64, 9, shift) };
+            let want = ((exact + (1i64 << (shift - 1))) >> shift) as i16;
+            line.push_str(&format!(" s{shift}: {out}/{want}"));
+        }
+        log::info!("ft4-cells-bench: dspi by shift (got/want), exact {exact}:{line}");
+        let pie = mfsk_core::engine::dsp::dotprod::dot_i16(x, w);
+        log::info!("ft4-cells-bench: dot_i16 {pie} against {exact}");
+    }
+    // two cores calling the PIE s16 dot at once (the receiver crashed doing so, 2026-11-30): internal stacks first, then PSRAM
+    // 2026-11-30: 0 of 4 000 000 differed either way (log `ft4_cells_bench_two_core_dot_*`); off for the run time
+    if false {
+        two_core_dot(false);
+        two_core_dot(true);
+    }
+    // the receiver's way of making tasks (`xTaskCreatePinnedToCoreWithCaps`, PSRAM stacks), three conditions one at a time
+    for (mode, what) in [
+        (0u32, "(a) a WithCaps task per core, dots only"),
+        (1, "(b) the same, a 1152-point sc16 FFT (PIE) between dots in the same task"),
+        (2, "(c) two WithCaps tasks on core 0 at one priority (time-sliced), dots only"),
+    ] {
+        log::info!("ft4-cells-bench: start {what}");
+        with_caps_dot(mode);
+        log::info!("ft4-cells-bench: end {what}");
+    }
     log::info!("ft4-cells-bench: done");
+}
+
+static WC_DONE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+static WC_BAD: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+extern "C" fn wc_task(arg: *mut core::ffi::c_void) {
+    let arg = arg as usize;
+    let (mode, seed) = (arg >> 8, arg & 0xff);
+    let x: &'static mut [i16] = internal::<i16>(576);
+    let w: &'static mut [i16] = internal::<i16>(576);
+    for n in 0..576 {
+        x[n] = ((((n * 7919 + seed * 104_729) % 65_521) as i32) - 32_760) as i16;
+        w[n] = (((n as f32 * 0.537 + seed as f32).cos()) * 16_384.0) as i16;
+    }
+    let mut fft = (mode == 1).then(|| mfsk_core::engine::fft::default_planner_16().plan_forward(1152));
+    let mut fbuf: Vec<num_complex::Complex<i16>> = vec![num_complex::Complex::new(0, 0); 1152];
+    let first = mfsk_core::engine::dsp::dotprod::dot_i16(x, w);
+    let exact = mfsk_core::engine::dsp::dotprod::dot_i16_portable(x, w);
+    let mut bad = 0u32;
+    for i in 0..200_000u32 {
+        if mfsk_core::engine::dsp::dotprod::dot_i16(core::hint::black_box(&x[..]), core::hint::black_box(&w[..])) != first {
+            bad += 1;
+        }
+        if let Some(f) = fft.as_mut() {
+            if i % 16 == 0 {
+                for (k, c) in fbuf.iter_mut().enumerate() {
+                    *c = num_complex::Complex::new(x[k % 576] >> 3, 0);
+                }
+                f.process(&mut fbuf);
+            }
+        }
+    }
+    log::info!("ft4-cells-bench: task seed {seed}: {bad} of 200 000 differ; first {first}, exact {exact}");
+    WC_BAD.fetch_add(bad, core::sync::atomic::Ordering::Relaxed);
+    WC_DONE.fetch_add(1, core::sync::atomic::Ordering::Release);
+    // SAFETY: a task may delete itself; its caps memory is freed by the idle task
+    unsafe { esp_idf_svc::sys::vTaskDeleteWithCaps(core::ptr::null_mut()) };
+}
+
+/// Two tasks made as the receiver makes its slot task and worker (`xTaskCreatePinnedToCoreWithCaps`, 16 kB PSRAM stacks, priority 5):
+/// mode 0 one per core, 1 the same with sc16 FFTs between the dots, 2 both on core 0 (one priority, time-sliced).
+fn with_caps_dot(mode: u32) {
+    WC_DONE.store(0, core::sync::atomic::Ordering::Release);
+    for (i, core) in [(1usize, 0i32), (2, if mode == 2 { 0 } else { 1 })] {
+        let ok = unsafe {
+            esp_idf_svc::sys::xTaskCreatePinnedToCoreWithCaps(
+                Some(wc_task),
+                c"wcdot".as_ptr(),
+                16 * 1024,
+                ((mode as usize) << 8 | i) as *mut core::ffi::c_void,
+                5,
+                core::ptr::null_mut(),
+                core,
+                esp_idf_svc::sys::MALLOC_CAP_SPIRAM | esp_idf_svc::sys::MALLOC_CAP_8BIT,
+            )
+        };
+        assert_eq!(ok, 1, "ft4-cells-bench: WithCaps task");
+    }
+    while WC_DONE.load(core::sync::atomic::Ordering::Acquire) < 2 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    log::info!("ft4-cells-bench: mode {mode}: {} results differ in all", WC_BAD.swap(0, core::sync::atomic::Ordering::Relaxed));
+}
+
+/// A task per core, each `dot_i16` 2 000 000 times on its own internal buffers, counting results that differ from its first (checked
+/// against the portable sum).
+fn two_core_dot(psram: bool) {
+    use esp_idf_svc::hal::cpu::Core;
+    let job = |seed: usize| {
+        move || {
+            let x: &'static mut [i16] = internal::<i16>(576);
+            let w: &'static mut [i16] = internal::<i16>(576);
+            for n in 0..576 {
+                x[n] = ((((n * 7919 + seed * 104_729) % 65_521) as i32) - 32_760) as i16;
+                w[n] = (((n as f32 * 0.537 + seed as f32).cos()) * 16_384.0) as i16;
+            }
+            let exact = mfsk_core::engine::dsp::dotprod::dot_i16_portable(x, w);
+            let first = mfsk_core::engine::dsp::dotprod::dot_i16(x, w);
+            let mut bad = 0usize;
+            for _ in 0..2_000_000 {
+                if mfsk_core::engine::dsp::dotprod::dot_i16(core::hint::black_box(&x[..]), core::hint::black_box(&w[..])) != first {
+                    bad += 1;
+                }
+            }
+            log::info!(
+                "ft4-cells-bench: two cores, {} stacks: core {} task: {bad} of 2 000 000 differ from the first; first {first}, exact {exact}",
+                if psram { "PSRAM" } else { "internal" },
+                seed - 1
+            );
+        }
+    };
+    let spawn = |name: &'static core::ffi::CStr, core: Core, seed: usize| {
+        if psram {
+            mfsk_core_m5stack_cores3_app::board::spawn_named_psram(name, 16 * 1024, Some(5), Some(core), job(seed))
+        } else {
+            mfsk_core_m5stack_cores3_app::board::spawn_named_tuned(name, 16 * 1024, Some(5), Some(core), job(seed))
+        }
+    };
+    let t0 = now_us();
+    let a = spawn(c"dotc0", Core::Core0, 1).expect("spawn core 0");
+    let b = spawn(c"dotc1", Core::Core1, 2).expect("spawn core 1");
+    let (ra, rb) = (a.join(), b.join());
+    log::info!(
+        "ft4-cells-bench: two cores, {} stacks: both done in {} ms (joined: {}, {})",
+        if psram { "PSRAM" } else { "internal" },
+        (now_us() - t0) / 1000,
+        ra.is_ok(),
+        rb.is_ok()
+    );
 }
 
 fn main() {
@@ -585,4 +831,8 @@ fn main() {
     loop {
         std::thread::sleep(std::time::Duration::from_secs(60));
     }
+}
+
+fn alloc_string() -> String {
+    String::new()
 }

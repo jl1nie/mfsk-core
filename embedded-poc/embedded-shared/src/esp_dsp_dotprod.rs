@@ -179,3 +179,59 @@ pub extern "Rust" fn mfsk_core_dotprod_f32(a: &[f32], b: &[f32]) -> f32 {
     }
     out
 }
+
+/// esp-dsp's `image2d_t` (`dsp_types.h`).
+#[repr(C)]
+struct Image2d {
+    data: *mut core::ffi::c_void,
+    step_x: i32,
+    step_y: i32,
+    stride_x: i32,
+    stride_y: i32,
+    size_x: i32,
+    size_y: i32,
+}
+
+unsafe extern "C" {
+    /// `*out = (sum in x filter + 2^(shift-1)) >> shift`, truncated to `i16` (`dspi_dotprod_s16_ansi.c`). Its PIE body runs for step
+    /// 1, `count_y >= 4` and the filter's stride equal to `count_x`, and is **right only for a row a multiple of 32 long**: 144 x 4
+    /// returned -4 259 for -7 364 where 64 x 9, 96 x 6 and 32 x 18 returned it (bench, 2026-11-30); the input may be unaligned, the
+    /// filter is loaded 16 bytes at a time.
+    fn dspi_dotprod_s16_aes3(in_image: *mut Image2d, filter: *mut Image2d, out: *mut i16, count_x: i32, count_y: i32, shift: i32) -> i32;
+}
+
+/// Backend for `mfsk_core::engine::dsp::dotprod::dot_i16`: `b` the table (16-byte aligned for the PIE path), `a` any. A length that
+/// is a multiple of 64, from 256 to 1 024, goes to the PIE body as 64 x (n / 64), in two calls because it returns 16 bits: first at a
+/// shift of 24, then at the one that leaves 14 bits of the sum. **A shift of 26 or more returns a wrong value** (the bench by shift,
+/// 2026-11-30: 1 to 24 exact, 26 / 28 / 30 gave 16 384 / 4 096 / 1 024 for 0), so a sum must stay under 2^39 at 24: `b` at most
+/// 2^14 in magnitude (the FT4 cells' Q14 tables) and `n` at most 1 024 (n x 2^15 x 2^14 < 2^39); anything else is the portable loop,
+/// as is a caller's table larger than Q14, which this cannot see: the contract is the caller's. 1.14 us a call for 576 on the CoreS3
+/// (the portable loop: 31-45 us).
+#[unsafe(no_mangle)]
+pub extern "Rust" fn mfsk_core_dotprod_i16(a: &[i16], b: &[i16]) -> i64 {
+    let n = a.len().min(b.len());
+    if !(256..=1024).contains(&n) || n % 64 != 0 || (b.as_ptr() as usize) % 16 != 0 {
+        return mfsk_core::engine::dsp::dotprod::dot_i16_portable(&a[..n], &b[..n]);
+    }
+    let (cx, cy) = (64i32, (n / 64) as i32);
+    let img = |p: *const i16| Image2d {
+        data: p as *mut core::ffi::c_void,
+        step_x: 1,
+        step_y: 1,
+        stride_x: cx,
+        stride_y: cy,
+        size_x: cx,
+        size_y: cy,
+    };
+    let call = |shift: i32| -> i64 {
+        let (mut x, mut w, mut out) = (img(a.as_ptr()), img(b.as_ptr()), 0i16);
+        // SAFETY: both images cover `n` valid i16 (64 x n/64, stride 64); `out` is one valid i16
+        unsafe { dspi_dotprod_s16_aes3(&mut x, &mut w, &mut out, cx, cy, shift) };
+        i64::from(out)
+    };
+    const TOP: i32 = 24;
+    let coarse = call(TOP);
+    let bits = 64 - coarse.unsigned_abs().leading_zeros() as i32 + TOP;
+    let s2 = (bits - 14).clamp(1, TOP);
+    call(s2) << s2
+}

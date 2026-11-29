@@ -177,7 +177,7 @@ the real sink at real time, WiFi up) unless it says host; the design note sectio
 | stacks (PSRAM) | decode 48 kB, late 40 kB (36j) | slot 22 kB, worker 18 kB, from the OSD-depth-3 chain (FT4 section 18) |
 | after the end | **439-446 ms** (36e, 36j) | **604 ms** median, 980 at most (FT4 section 18) |
 | decodes | ~12 a slot on `qso3_busy`, the late path +2 at 3.9-4.0 s | 14 a slot on the WSJT-X sample (jt9's 14: 11 of them + the 3 above 2 700 Hz) |
-| internal DRAM, USB host on battery, no radio | 63.5 kB free, largest block 26.6 kB (36j) | **39.4-39.9 kB** free after the decode (43.8 at the slot's end), largest block **10.8 kB**, flat over 37 slots (FT4 section 19): a device's attach (~21 kB) would leave ~18 kB against the 15.8 kB floor |
+| internal DRAM, USB host on battery, no radio | 63.5 kB free, largest block 26.6 kB (36j) | **39.4-39.9 kB** free after the decode (43.8 at the slot's end), largest block **10.8 kB**, flat over 37 slots (FT4 section 19): a device's attach (~21 kB) would leave ~18 kB against the 15.8 kB floor; halving the DFT memory (-23 kB) decoded on the bench and crashed in the receiver, cause open (FT4 section 20) |
 | not shown | a radio (a device's attach ~21 kB), a band busier than one looped slot | a radio (the margin above: ~3 kB, and no block over 10.8 kB), a busy band (no FT4 recording of one exists) |
 
 **What the two share and where they differ.** Both make their spectra during capture, search byte cells, and run the faithful ladder on

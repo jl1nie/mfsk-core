@@ -1,0 +1,226 @@
+diff -ruN a/embedded-poc/embedded-shared/src/apps/ft4_rx.rs b/embedded-poc/embedded-shared/src/apps/ft4_rx.rs
+--- a/embedded-poc/embedded-shared/src/apps/ft4_rx.rs	2026-11-30 08:50:21.478325569 +0900
++++ b/embedded-poc/embedded-shared/src/apps/ft4_rx.rs	2026-11-30 08:50:21.522323945 +0900
+@@ -1707,7 +1707,7 @@
+     use mfsk_core::engine::frame::DecodeResult;
+     use mfsk_core::engine::ft4_coarse::Ft4SnrProfile;
+     use mfsk_core::ft4::cells::{
+-        DFT_SCRATCH_F32, DftScratch, FixedTables, subtract_fixed_blocks, Ft4CellsCand, Ft4CellsOptions, Ft4CellsProducer, Ft4CellsWorker, ft4_gain_shift_for_peak, search,
++        DFT_SCRATCH_I16, DftScratch, FixedTables, subtract_fixed_blocks, Ft4CellsCand, Ft4CellsOptions, Ft4CellsProducer, Ft4CellsWorker, ft4_gain_shift_for_peak, search,
+     };
+ 
+     /// The one producer, while no window holds it; `MADE` once it exists.
+@@ -1754,19 +1754,19 @@
+     static JOB: AtomicPtr<Shared> = AtomicPtr::new(core::ptr::null_mut());
+ 
+     /// The two cores' DFT memory, allocated once (internal DRAM, else PSRAM), never freed.
+-    static SCRATCH: [AtomicPtr<f32>; 2] = [AtomicPtr::new(core::ptr::null_mut()), AtomicPtr::new(core::ptr::null_mut())];
++    static SCRATCH: [AtomicPtr<i16>; 2] = [AtomicPtr::new(core::ptr::null_mut()), AtomicPtr::new(core::ptr::null_mut())];
+     static SCRATCH_INTERNAL: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+ 
+-    fn scratch(core: usize) -> &'static mut [f32] {
++    fn scratch(core: usize) -> &'static mut [i16] {
+         let mut p = SCRATCH[core].load(Ordering::Acquire);
+         if p.is_null() {
+-            let bytes = DFT_SCRATCH_F32 * 4;
++            let bytes = DFT_SCRATCH_I16 * 2;
+             const INTERNAL_8BIT: u32 = (1 << 11) | (1 << 2);
+             // SAFETY: plain allocations, checked; never freed
+-            p = unsafe { esp_idf_svc::sys::heap_caps_aligned_alloc(16, bytes, INTERNAL_8BIT) } as *mut f32;
++            p = unsafe { esp_idf_svc::sys::heap_caps_aligned_alloc(16, bytes, INTERNAL_8BIT) } as *mut i16;
+             let internal = !p.is_null();
+             if p.is_null() {
+-                p = unsafe { esp_idf_svc::sys::heap_caps_aligned_alloc(16, bytes, 1 << 2) } as *mut f32;
++                p = unsafe { esp_idf_svc::sys::heap_caps_aligned_alloc(16, bytes, 1 << 2) } as *mut i16;
+             }
+             assert!(!p.is_null(), "ft4_rx cells: {bytes} B for the DFT");
+             SCRATCH_INTERNAL[core].store(internal, Ordering::Release);
+@@ -1774,7 +1774,7 @@
+             log::info!("ft4_rx cells: core {core}'s DFT memory, {bytes} B in {}", if internal { "internal DRAM" } else { "PSRAM" });
+         }
+         // SAFETY: one user at a time: core `core`'s loop, which ends before the next slot's starts
+-        unsafe { core::slice::from_raw_parts_mut(p, DFT_SCRATCH_F32) }
++        unsafe { core::slice::from_raw_parts_mut(p, DFT_SCRATCH_I16) }
+     }
+ 
+     struct Shared {
+diff -ruN a/mfsk-core/src/ft4/cells/mod.rs b/mfsk-core/src/ft4/cells/mod.rs
+--- a/mfsk-core/src/ft4/cells/mod.rs	2026-11-30 08:50:21.474325717 +0900
++++ b/mfsk-core/src/ft4/cells/mod.rs	2026-11-30 08:50:21.522323945 +0900
+@@ -35,7 +35,7 @@
+     FixedTables, GfskPulse, subtract_cheap, subtract_cheap_blocks, subtract_fixed_blocks,
+     subtract_fixed_stage, subtract_stage,
+ };
+-pub use worker::{DFT_SCRATCH_F32, DftScratch, Ft4CellsWorker, direct_cs, refine};
++pub use worker::{DFT_SCRATCH_I16, DftScratch, Ft4CellsWorker, direct_cs, refine};
+ 
+ use crate::engine::frame::DecodeResult;
+ use crate::engine::ft4_coarse::{Ft4SavgBuilder, Ft4SnrProfile};
+diff -ruN a/mfsk-core/src/ft4/cells/worker.rs b/mfsk-core/src/ft4/cells/worker.rs
+--- a/mfsk-core/src/ft4/cells/worker.rs	2026-11-30 08:50:21.470325865 +0900
++++ b/mfsk-core/src/ft4/cells/worker.rs	2026-11-30 08:50:21.522323945 +0900
+@@ -36,24 +36,27 @@
+         .then(|| &audio[start as usize..start as usize + NSPS])
+ }
+ 
+-/// Four f32 at a 16-byte boundary: esp-dsp's PIE dot product (`dot_f32` with `dotprod-extern`) takes its vector path only for
+-/// operands aligned so (and a length that is a multiple of 4: a symbol, 576, is).
++/// Eight `i16` at a 16-byte boundary: the table side of [`dot_i16`](crate::engine::dsp::dotprod::dot_i16), which a SIMD backend
++/// (esp-dsp's PIE) loads 16 bytes at a time.
+ #[repr(C, align(16))]
+ #[derive(Clone, Copy, Default)]
+-struct Quad([f32; 4]);
++struct Oct([i16; 8]);
+ 
+-/// The f32 a [`DftScratch`] holds: the four tones' `cos` and `sin` tables and one symbol, `NSPS` each.
+-pub const DFT_SCRATCH_F32: usize = 9 * NSPS;
++/// The tables' scale: Q14, so that a symbol's dot product (576 x 32 767 x 16 384 < 2^38.2) is under 2^15 at a shift of 24: esp-dsp's
++/// PIE s16 dot returns a wrong value at a shift of 26 or more (2026-11-30), and a Q15 table needed 26.
++const Q14: f32 = 16_384.0;
++
++/// The `i16` a [`DftScratch`] holds: the four tones' `cos` and `sin` tables, Q14, `NSPS` each (9 216 B). The symbol is read from the
++/// audio itself.
++pub const DFT_SCRATCH_I16: usize = 8 * NSPS;
+ 
+ enum Storage {
+-    Owned(Vec<Quad>),
+-    Borrowed(&'static mut [f32]),
++    Owned(Vec<Oct>),
++    Borrowed(&'static mut [i16]),
+ }
+ 
+-/// The DFT's memory: the four tones' phasors at one carrier (`cos` and `sin` of `w_t n`, 576 each) and one symbol as f32,
+-/// [`DFT_SCRATCH_F32`] f32 (20.7 kB) at a 16-byte boundary. A worker keeps one, so a candidate allocates nothing. Where it lies
+-/// matters on a board: [`new`](Self::new) takes it from the heap (on an ESP32-S3, PSRAM: each table is over
+-/// `SPIRAM_MALLOC_ALWAYSINTERNAL`), [`in_buffer`](Self::in_buffer) uses the caller's (internal DRAM, say).
++/// The DFT's memory: the four tones' phasors at one carrier (`cos` and `sin` of `w_t n` in Q14, 576 each), [`DFT_SCRATCH_I16`]
++/// `i16` (9.2 kB) at a 16-byte boundary.
+ pub struct DftScratch {
+     mem: Storage,
+     carrier: f32,
+@@ -68,59 +71,38 @@
+ impl DftScratch {
+     pub fn new() -> Self {
+         Self {
+-            mem: Storage::Owned(vec![Quad::default(); DFT_SCRATCH_F32 / 4]),
++            mem: Storage::Owned(vec![Oct::default(); DFT_SCRATCH_I16 / 8]),
+             carrier: f32::NAN,
+         }
+     }
+ 
+-    /// The memory the caller gives: at least [`DFT_SCRATCH_F32`] f32, at a 16-byte boundary.
+-    ///
+-    /// # Panics
+-    /// If `buf` is shorter or not aligned so.
+-    pub fn in_buffer(buf: &'static mut [f32]) -> Self {
+-        assert!(
+-            buf.len() >= DFT_SCRATCH_F32,
+-            "DftScratch::in_buffer: {} f32, {} needed",
+-            buf.len(),
+-            DFT_SCRATCH_F32
+-        );
+-        assert_eq!(
+-            buf.as_ptr() as usize % 16,
+-            0,
+-            "DftScratch::in_buffer: not at a 16-byte boundary"
+-        );
+-        Self {
+-            mem: Storage::Borrowed(buf),
+-            carrier: f32::NAN,
+-        }
++    /// The memory the caller gives: at least [`DFT_SCRATCH_I16`] `i16`, at a 16-byte boundary.
++    pub fn in_buffer(buf: &'static mut [i16]) -> Self {
++        assert!(buf.len() >= DFT_SCRATCH_I16, "DftScratch::in_buffer: {} i16, {} needed", buf.len(), DFT_SCRATCH_I16);
++        assert_eq!(buf.as_ptr() as usize % 16, 0, "DftScratch::in_buffer: not at a 16-byte boundary");
++        Self { mem: Storage::Borrowed(buf), carrier: f32::NAN }
+     }
+ 
+-    fn all(&self) -> &[f32] {
++    fn all(&self) -> &[i16] {
+         match &self.mem {
+-            // SAFETY: `Quad` is `repr(C)` four f32 with no padding: the Vec's storage is contiguous f32
+-            Storage::Owned(v) => unsafe {
+-                core::slice::from_raw_parts(v.as_ptr() as *const f32, v.len() * 4)
+-            },
++            // SAFETY: `Oct` is `repr(C)` eight i16 with no padding
++            Storage::Owned(v) => unsafe { core::slice::from_raw_parts(v.as_ptr() as *const i16, v.len() * 8) },
+             Storage::Borrowed(b) => b,
+         }
+     }
+ 
+-    fn all_mut(&mut self) -> &mut [f32] {
++    fn all_mut(&mut self) -> &mut [i16] {
+         match &mut self.mem {
+             // SAFETY: as `all`, uniquely borrowed
+-            Storage::Owned(v) => unsafe {
+-                core::slice::from_raw_parts_mut(v.as_mut_ptr() as *mut f32, v.len() * 4)
+-            },
++            Storage::Owned(v) => unsafe { core::slice::from_raw_parts_mut(v.as_mut_ptr() as *mut i16, v.len() * 8) },
+             Storage::Borrowed(b) => b,
+         }
+     }
+ 
+-    /// Table `i`: `cos` of tone `i` for `i < 4`, `sin` of tone `i - 4` for `i < 8`, the symbol at 8.
+-    fn part(&self, i: usize) -> &[f32] {
++    fn part(&self, i: usize) -> &[i16] {
+         &self.all()[i * NSPS..(i + 1) * NSPS]
+     }
+ 
+-    /// The phasor tables of carrier `f` (kept while `f` is the one they hold).
+     fn tables(&mut self, f: f32) {
+         if self.carrier == f {
+             return;
+@@ -131,26 +113,17 @@
+             let step = Complex::new(w.cos(), w.sin());
+             let mut ph = Complex::new(1.0f32, 0.0);
+             for n in 0..NSPS {
+-                all[t * NSPS + n] = ph.re;
+-                all[(4 + t) * NSPS + n] = ph.im;
++                all[t * NSPS + n] = (ph.re * Q14).round() as i16;
++                all[(4 + t) * NSPS + n] = (ph.im * Q14).round() as i16;
+                 ph *= step;
+             }
+         }
+         self.carrier = f;
+     }
+ 
+-    /// The symbol `x` into the f32 buffer.
+-    fn load(&mut self, x: &[i16]) {
+-        for (d, &v) in self.all_mut()[8 * NSPS..9 * NSPS].iter_mut().zip(x) {
+-            *d = f32::from(v);
+-        }
+-    }
+-
+-    /// The loaded symbol's DFT at tone `t` of the tables' carrier: `sum x[n] exp(j w_t n)`.
+-    fn tone(&self, t: usize) -> Complex<f32> {
+-        use crate::engine::dsp::dotprod::dot_f32;
+-        let x = self.part(8);
+-        Complex::new(dot_f32(x, self.part(t)), dot_f32(x, self.part(4 + t)))
++    fn tone(&self, x: &[i16], t: usize) -> Complex<f32> {
++        use crate::engine::dsp::dotprod::dot_i16;
++        Complex::new(dot_i16(x, self.part(t)) as f32 / Q14, dot_i16(x, self.part(4 + t)) as f32 / Q14)
+     }
+ }
+ 
+@@ -199,8 +172,7 @@
+             let Some(x) = symbol(audio, st) else {
+                 continue;
+             };
+-            sc_.load(x);
+-            let z = carrier_phase(fc, st) * sc_.tone(tone);
++            let z = carrier_phase(fc, st) * sc_.tone(x, tone);
+             total += z.norm_sqr();
+             v[blk][i] = z;
+         }
+@@ -292,10 +264,9 @@
+         let Some(x) = symbol(audio, start) else {
+             continue;
+         };
+-        sc_.load(x);
+         let carrier = carrier_phase(f, start);
+         for t in 0..ntones {
+-            cs[k * ntones + t] = carrier * sc_.tone(t) / 1000.0;
++            cs[k * ntones + t] = carrier * sc_.tone(x, t) / 1000.0;
+         }
+     }
+     cs

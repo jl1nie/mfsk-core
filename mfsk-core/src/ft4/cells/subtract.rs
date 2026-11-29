@@ -121,7 +121,7 @@ struct Run {
 /// `seg` holds the audio of samples `lo..lo + seg.len()` (the others are outside the slot: the phasor only turns). `MODE`:
 /// [`GENERATE`] sums `w` only (a profile), [`ACCUMULATE`] the fit's four sums, [`SUBTRACT`] takes `a w.re + b w.im` off the audio.
 ///
-/// The loop is what a board at `opt-level = 1` spends a station's 42 ms in (ESP32-S3, 2026-11-29: 96 instructions and 163 cycles a
+/// The loop is what the CoreS3 build (`opt-level = 3`) spends a station's 42 ms in (ESP32-S3, 2026-11-29: 96 instructions and 163 cycles a
 /// sample in the first version, with the constants reloaded every sample (`l32r` + `wfr`, 14 instructions) and floats spilled to the
 /// stack (12)): the deviation is read from a table the caller filled, the ramp is a table and only in the lead and tail symbols, the
 /// sample range is checked outside, and the series is second order in the cosine (its error is the phasor's length, which the

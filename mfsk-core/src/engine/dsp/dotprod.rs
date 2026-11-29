@@ -158,6 +158,45 @@ pub fn dot_f32(a: &[f32], b: &[f32]) -> f32 {
     }
 }
 
+/// `Σ a[k]·b[k]` of two `i16` slices, exact (`i64`), with the same optional backend seam as [`dot_f32`]: with `dotprod-extern` the
+/// binary defines
+///
+/// ```ignore
+/// #[unsafe(no_mangle)]
+/// pub extern "Rust" fn mfsk_core_dotprod_i16(a: &[i16], b: &[i16]) -> i64 { .. }
+/// ```
+///
+/// `b` is the table side: a backend may require it 16-byte aligned (esp-dsp's PIE loads it 16 bytes at a time) and must then check
+/// and fall back; `a` may have any alignment. Nothing in the crate calls it yet: it was built for a half-size FT4 cells DFT memory
+/// (Q14 tables against the audio), which decoded the bench's 30 candidates as the host does but crashed in the CoreS3 receiver for a
+/// reason not found (`FT4_CELLS_DESIGN.md` section 20); the PIE s16 dot is 1.14 us a call for 576 against 4.15 us for `dot_f32`'s.
+#[inline]
+pub fn dot_i16(a: &[i16], b: &[i16]) -> i64 {
+    debug_assert_eq!(a.len(), b.len(), "dot_i16 operands must be equal length");
+
+    #[cfg(feature = "dotprod-extern")]
+    {
+        unsafe extern "Rust" {
+            fn mfsk_core_dotprod_i16(a: &[i16], b: &[i16]) -> i64;
+        }
+        // SAFETY: as `dot_f32`'s hook: exactly one definition in the binary, a pure function of two equal-length slices
+        unsafe { mfsk_core_dotprod_i16(a, b) }
+    }
+    #[cfg(not(feature = "dotprod-extern"))]
+    {
+        dot_i16_portable(a, b)
+    }
+}
+
+/// [`dot_i16`]'s portable body, exact.
+#[inline]
+pub fn dot_i16_portable(a: &[i16], b: &[i16]) -> i64 {
+    a.iter()
+        .zip(b)
+        .map(|(&x, &y)| i64::from(i32::from(x) * i32::from(y)))
+        .sum()
+}
+
 /// The portable reference implementation, and the fallback when no
 /// backend is configured. Kept public so a backend can defer to it for
 /// lengths too short to be worth an FFI hop, and so tests can compare

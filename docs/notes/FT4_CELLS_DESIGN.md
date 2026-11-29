@@ -379,3 +379,46 @@ lowest. Against a device's attach (~21 kB, `FT8_WINDOW_AND_COARSE_DESIGN.md` sec
 15.8 kB floor: **~3 kB of margin**, and nothing larger than 10.8 kB in one block; FT8's cells flow keeps ~53 kB there. Only a radio shows
 the attach itself. Six stale UDP listeners from the day before were found on the port (each takes datagrams away from the others); this
 run had one, section 14's host-mode figures may have been read with gaps.
+
+## 20. Halving the DFT memory: measured, not shipped; the f32 version stays (2026-11-30)
+
+Why: section 19 leaves ~3 kB over the floor after a radio's attach; the two cores' DFT memories (20 736 B each, internal DRAM: the four
+tones' f32 `cos`/`sin` tables at one carrier and an f32 copy of the symbol) are the largest thing the flow holds there.
+
+**A. Core 1's in PSRAM** (core 0's internal). Predicted from the bench's one-core +46 %: core 1 +46 %, the loop 439 -> ~520 ms.
+Measured in the receiver (USB, SIM feed, 16 slots, log `ft4_cells_dft1_psram_*`): core 1 **24.7 -> 58.8 ms a candidate (+138 %)**,
+core 0 31.6 -> 33.4 ms, the loop **668 ms**, the slot 830 ms (median), one slot cut 15 candidates at the deadline. Two cores missing in
+PSRAM at once are served one after the other (`ESP32S3_TWO_CORE_BEHAVIOUR.md`); the one-core bench figure did not carry over. Dropped.
+
+**B. Q14 tables and the symbol read from the audio** (9 216 B a core, -23 kB for two). The dot products measured on the CoreS3
+(`ft4-cells-bench`, 576 elements, internal DRAM; logs `ft4_cells_bench_dot16_*`, `_dspi_shape_*`, `_dspi_shift_*`, `_q14_*`):
+
+| dot of 576 | us |
+|---|---|
+| f32, esp-dsp `dsps_dotprod_f32_aes3` (the current; FPU only, no PIE instruction in its source) | 4.15 |
+| i16, scalar Rust (`>> 9`, `i32` sum / `i64` sum) | 31.4 / 44.6 |
+| i16, esp-dsp `dspi_dotprod_s16_aes3` (PIE `ee.vmulas.s16.accx`), one call | 1.14 |
+
+`dspi_dotprod_s16_aes3`'s two traps, both found by bench and both silent: (1) **a row length not a multiple of 32 gives a wrong sum**
+(144 x 4: -4 259 for -7 364; 64 x 9, 96 x 6, 32 x 18 right; `count_y < 4` runs its ANSI body at 27 us); (2) **a shift of 26 or more gives
+a wrong value** (1-24 exact; 26 / 28 / 30 gave 16 384 / 4 096 / 1 024 for 0), so the tables are Q14 (576 x 2^15 x 2^14 < 2^39, two calls
+at shifts <= 24 keep 14 bits). The hook is `mfsk_core::engine::dsp::dotprod::dot_i16` (portable on the host, `embedded-shared`'s
+`mfsk_core_dotprod_i16` on the board: 64 x n/64, n 256..1 024, the table 16-byte aligned, else the portable loop).
+
+With it, **the bench decodes the 30 candidates as the host does** (12, 30 of 30), a candidate 16.69 -> 17.53 ms (refine 5.06 -> 6.51,
+direct_cs 9.95 -> 9.54: the dots are not what `direct_cs` spends its time on). **In the receiver it crashed** in the first slots (log
+`ft4_cells_q14_app_*`, 8 panics in 6 slots): core 0 (the slot task) `IllegalInstruction` inside `dspi_dotprod_s16_aes3`'s loop
+(`refine_with` -> `dot_i16`), core 1 (the worker) `LoadProhibited` at 0x900 writing the tables in `DftScratch::tables` (its storage
+pointer zero: the worker's stack-held `DftScratch` looks overwritten). **Not reproduced by the bench** (0 wrong of every run, no panic):
+two cores at once, 2 000 000 calls each, pthread stacks internal and PSRAM; tasks made as the receiver's (`xTaskCreatePinnedToCoreWithCaps`,
+PSRAM), (a) one a core, (b) with the sc16 FFT (PIE, as the producer) between dots in the same task, (c) two on core 0 at one priority,
+time-sliced. **Cause not found.** The f32 version stays (it has run every measurement above); B is kept as
+`docs/notes/patches/ft4_cells_q14_dft.patch` (the library's `DftScratch` and the receiver's allocation; the bench's `internal_scratch`
+must be switched to `i16` by hand), and `dot_i16` with its board backend stay in the tree, unused.
+
+**To continue** (in this order; one run each, predictions first): (1) the receiver with the patch and a sampled check: every 64th
+`dot_i16` against `dot_i16_portable`, logging the first mismatch with both pointers, their alignment, the length, the core and the task;
+the worker's and the slot task's stack high-water every slot. A mismatch before the crash means the PIE result goes wrong inside the
+receiver; none means something else writes over the worker. (2) Depending on (1): the PIE coprocessor's save area in a WithCaps task
+(`_xt_coproc_exc`, `xtensa_vectors.S`, IDF v5.2.2: lazy switching of two coprocessors, `XCHAL_CP_NUM 2`), or the receiver's own memory.
+Until then the radio run (section 19's ~3 kB margin) is with the f32 version.

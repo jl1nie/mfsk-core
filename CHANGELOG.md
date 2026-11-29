@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### `engine::dsp::dotprod::dot_i16` (exact `i16` dot product with a board backend); FT4 cells DFT memory halving measured, not shipped
+
+- **What**: `dot_i16` / `dot_i16_portable`, the `i16` twin of `dot_f32`'s `dotprod-extern` seam; `embedded-shared` backs it with esp-dsp's PIE `dspi_dotprod_s16_aes3` (1.14 us for 576 against 4.15 for the f32 dot), whose row must be a multiple of 32 and whose shift must be at most 24 (both found wrong otherwise, silently). Nothing calls it yet.
+- **Why not used**: Q14 tables for the FT4 cells DFT (-23 kB of internal DRAM) decoded the bench's candidates as the host does but crashed in the CoreS3 receiver, not reproduced in five bench setups; core 1's DFT memory in PSRAM instead cost +138 % a candidate. The f32 version stays. Detail and the next steps: `docs/notes/FT4_CELLS_DESIGN.md` section 20, the patch in `docs/notes/patches/`.
+
 ### FT4 cells flow: AP, a leak fixed, stacks and deadlines from measurements; SIC measured and kept off (library + CoreS3)
 
 - **AP** (`Ft4CellsWorker::set_ap`): upstream's blind `CQ ??? ???` and `MyCall ??? ???` on the ladder's last rung, a decode that does not unpack dropped (`ft4_decode.f90:447-448`). Host: the threshold of one station 0.25-0.43 dB lower, no extra on 1 800 slots of others' QSOs or 1 000 of noise (the guard now runs with AP); +2-7 % of the candidate loop.
