@@ -42,29 +42,20 @@ fn symbol(audio: &[i16], start: i64) -> Option<&[i16]> {
 #[derive(Clone, Copy, Default)]
 struct Quad([f32; 4]);
 
-/// `NSPS` f32 at a 16-byte boundary.
-struct SymbolBuf(Vec<Quad>);
+/// The f32 a [`DftScratch`] holds: the four tones' `cos` and `sin` tables and one symbol, `NSPS` each.
+pub const DFT_SCRATCH_F32: usize = 9 * NSPS;
 
-impl SymbolBuf {
-    fn new() -> Self {
-        Self(vec![Quad::default(); NSPS / 4])
-    }
-    fn get(&self) -> &[f32] {
-        // SAFETY: `Quad` is `repr(C)` four f32 with no padding, so the Vec's storage is NSPS contiguous f32
-        unsafe { core::slice::from_raw_parts(self.0.as_ptr() as *const f32, NSPS) }
-    }
-    fn get_mut(&mut self) -> &mut [f32] {
-        // SAFETY: as `get`, uniquely borrowed
-        unsafe { core::slice::from_raw_parts_mut(self.0.as_mut_ptr() as *mut f32, NSPS) }
-    }
+enum Storage {
+    Owned(Vec<Quad>),
+    Borrowed(&'static mut [f32]),
 }
 
-/// The DFT's memory: the four tones' phasors at one carrier (`cos` and `sin` of `w_t n`, 576 each) and one symbol as f32. 20.7 kB; a
-/// worker keeps one, so a candidate allocates nothing.
+/// The DFT's memory: the four tones' phasors at one carrier (`cos` and `sin` of `w_t n`, 576 each) and one symbol as f32,
+/// [`DFT_SCRATCH_F32`] f32 (20.7 kB) at a 16-byte boundary. A worker keeps one, so a candidate allocates nothing. Where it lies
+/// matters on a board: [`new`](Self::new) takes it from the heap (on an ESP32-S3, PSRAM: each table is over
+/// `SPIRAM_MALLOC_ALWAYSINTERNAL`), [`in_buffer`](Self::in_buffer) uses the caller's (internal DRAM, say).
 pub struct DftScratch {
-    cos: [SymbolBuf; 4],
-    sin: [SymbolBuf; 4],
-    x: SymbolBuf,
+    mem: Storage,
     carrier: f32,
 }
 
@@ -77,11 +68,56 @@ impl Default for DftScratch {
 impl DftScratch {
     pub fn new() -> Self {
         Self {
-            cos: core::array::from_fn(|_| SymbolBuf::new()),
-            sin: core::array::from_fn(|_| SymbolBuf::new()),
-            x: SymbolBuf::new(),
+            mem: Storage::Owned(vec![Quad::default(); DFT_SCRATCH_F32 / 4]),
             carrier: f32::NAN,
         }
+    }
+
+    /// The memory the caller gives: at least [`DFT_SCRATCH_F32`] f32, at a 16-byte boundary.
+    ///
+    /// # Panics
+    /// If `buf` is shorter or not aligned so.
+    pub fn in_buffer(buf: &'static mut [f32]) -> Self {
+        assert!(
+            buf.len() >= DFT_SCRATCH_F32,
+            "DftScratch::in_buffer: {} f32, {} needed",
+            buf.len(),
+            DFT_SCRATCH_F32
+        );
+        assert_eq!(
+            buf.as_ptr() as usize % 16,
+            0,
+            "DftScratch::in_buffer: not at a 16-byte boundary"
+        );
+        Self {
+            mem: Storage::Borrowed(buf),
+            carrier: f32::NAN,
+        }
+    }
+
+    fn all(&self) -> &[f32] {
+        match &self.mem {
+            // SAFETY: `Quad` is `repr(C)` four f32 with no padding: the Vec's storage is contiguous f32
+            Storage::Owned(v) => unsafe {
+                core::slice::from_raw_parts(v.as_ptr() as *const f32, v.len() * 4)
+            },
+            Storage::Borrowed(b) => b,
+        }
+    }
+
+    fn all_mut(&mut self) -> &mut [f32] {
+        match &mut self.mem {
+            // SAFETY: as `all`, uniquely borrowed
+            Storage::Owned(v) => unsafe {
+                core::slice::from_raw_parts_mut(v.as_mut_ptr() as *mut f32, v.len() * 4)
+            },
+            Storage::Borrowed(b) => b,
+        }
+    }
+
+    /// Table `i`: `cos` of tone `i` for `i < 4`, `sin` of tone `i - 4` for `i < 8`, the symbol at 8.
+    fn part(&self, i: usize) -> &[f32] {
+        &self.all()[i * NSPS..(i + 1) * NSPS]
     }
 
     /// The phasor tables of carrier `f` (kept while `f` is the one they hold).
@@ -89,20 +125,14 @@ impl DftScratch {
         if self.carrier == f {
             return;
         }
+        let all = self.all_mut();
         for t in 0..4 {
             let w = tone_w(f, t);
             let step = Complex::new(w.cos(), w.sin());
             let mut ph = Complex::new(1.0f32, 0.0);
-            let (c, s) = (
-                self.cos[t].get_mut().as_mut_ptr(),
-                self.sin[t].get_mut().as_mut_ptr(),
-            );
             for n in 0..NSPS {
-                // SAFETY: n < NSPS, the buffers' length
-                unsafe {
-                    *c.add(n) = ph.re;
-                    *s.add(n) = ph.im;
-                }
+                all[t * NSPS + n] = ph.re;
+                all[(4 + t) * NSPS + n] = ph.im;
                 ph *= step;
             }
         }
@@ -111,7 +141,7 @@ impl DftScratch {
 
     /// The symbol `x` into the f32 buffer.
     fn load(&mut self, x: &[i16]) {
-        for (d, &v) in self.x.get_mut().iter_mut().zip(x) {
+        for (d, &v) in self.all_mut()[8 * NSPS..9 * NSPS].iter_mut().zip(x) {
             *d = f32::from(v);
         }
     }
@@ -119,10 +149,8 @@ impl DftScratch {
     /// The loaded symbol's DFT at tone `t` of the tables' carrier: `sum x[n] exp(j w_t n)`.
     fn tone(&self, t: usize) -> Complex<f32> {
         use crate::engine::dsp::dotprod::dot_f32;
-        Complex::new(
-            dot_f32(self.x.get(), self.cos[t].get()),
-            dot_f32(self.x.get(), self.sin[t].get()),
-        )
+        let x = self.part(8);
+        Complex::new(dot_f32(x, self.part(t)), dot_f32(x, self.part(4 + t)))
     }
 }
 
@@ -292,10 +320,12 @@ pub struct Ft4CellsWorker {
 
 impl Ft4CellsWorker {
     pub fn new(opts: &Ft4CellsOptions) -> Self {
-        Self {
-            opts: *opts,
-            dft: DftScratch::new(),
-        }
+        Self::with_scratch(opts, DftScratch::new())
+    }
+
+    /// A worker on the caller's DFT memory ([`DftScratch::in_buffer`]).
+    pub fn with_scratch(opts: &Ft4CellsOptions, dft: DftScratch) -> Self {
+        Self { opts: *opts, dft }
     }
 
     /// Refine `cand` on the slot's `audio` (sample 0 = the slot's start), take its symbol spectra, and run the decoder's ladder if

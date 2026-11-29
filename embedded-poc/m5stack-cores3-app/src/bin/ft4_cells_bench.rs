@@ -20,9 +20,14 @@
 //! and the tables, **4-6 ms**; `refine` 18 k taps + one table + ~600 sin / cos, **1-2 ms**; the ladder ~9 ms as before; **a candidate 14-17
 //! ms, 30 of them 0.4-0.5 s on one core**. Every dot product on the PIE path (the counters below).
 //!
+//! **Second run** (`logs/ft4_cells_bench_v2_2026-11-29.log`): `refine` 6.6 ms, `direct_cs` 16.3 ms, ladder 1.1 ms, a candidate 24.0 ms, 30 in
+//! 0.72 s; all 51 320 dot products on the PIE path; 40 % over the prediction. **Third run, one change: the DFT's memory in internal DRAM**
+//! (`DftScratch::in_buffer`; each 2 304 B table was over `SPIRAM_MALLOC_ALWAYSINTERNAL` = 2 048 and so in PSRAM). Predictions before it:
+//! `direct_cs` 6-8 ms, `refine` 2-4 ms, a candidate 9-13 ms. The audio stays in PSRAM, as a slot's does.
+//!
 //! Build: `cargo build --release --bin ft4-cells-bench`.
 
-use mfsk_core::ft4::cells::{DftScratch, Ft4CellsCand, Ft4CellsOptions, Ft4CellsWorker};
+use mfsk_core::ft4::cells::{DFT_SCRATCH_F32, DftScratch, Ft4CellsCand, Ft4CellsOptions, Ft4CellsWorker};
 use mfsk_core::msg::wsjt77::unpack77;
 
 const GOLDEN_AUDIO: &[u8] = include_bytes!("../../../assets/ft4_golden_audio.bin");
@@ -61,6 +66,19 @@ const CANDS: [(usize, i64, i32, &str); 30] = [
     (205, 37, 514, ""),
 ];
 
+/// [`DFT_SCRATCH_F32`] f32 of internal DRAM at a 16-byte boundary, for the life of the program.
+fn internal_scratch() -> &'static mut [f32] {
+    let bytes = DFT_SCRATCH_F32 * 4;
+    // SAFETY: a plain allocation; the pointer is checked, never freed (the bench runs once)
+    let p = unsafe {
+        esp_idf_svc::sys::heap_caps_aligned_alloc(16, bytes, esp_idf_svc::sys::MALLOC_CAP_INTERNAL | esp_idf_svc::sys::MALLOC_CAP_8BIT)
+    } as *mut f32;
+    assert!(!p.is_null(), "ft4-cells-bench: {bytes} B of internal DRAM");
+    log::info!("ft4-cells-bench: DFT scratch {bytes} B internal at {p:p}");
+    // SAFETY: `bytes` bytes, aligned to 16, exclusively ours from here on
+    unsafe { core::slice::from_raw_parts_mut(p, DFT_SCRATCH_F32) }
+}
+
 fn now_us() -> i64 {
     // SAFETY: no arguments.
     unsafe { esp_idf_svc::sys::esp_timer_get_time() }
@@ -73,8 +91,9 @@ fn bench() {
         .map(|b| i16::from_le_bytes([b[0], b[1]]))
         .collect();
     let opts = Ft4CellsOptions::p0();
-    let mut worker = Ft4CellsWorker::new(&opts);
-    let mut dft = DftScratch::new();
+    // the DFT's memory in internal DRAM (third run: the first two had it on the heap, PSRAM, each table over the 2 kB threshold)
+    let mut worker = Ft4CellsWorker::with_scratch(&opts, DftScratch::in_buffer(internal_scratch()));
+    let mut dft = DftScratch::in_buffer(internal_scratch());
     let (mut t_ref, mut t_dft, mut t_all, mut worst) = (0i64, 0i64, 0i64, 0i64);
     let (mut same, mut decoded) = (0usize, 0usize);
     for (i, &(b, r0, sc, want)) in CANDS.iter().enumerate() {
