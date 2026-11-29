@@ -59,6 +59,8 @@ struct Slot {
     emit_decoded: usize,
     /// `esp_timer` microseconds at the slot's end (the `SlotEnd` message) and the sample count the sink reported.
     end_at: i64,
+    /// When the slot's first audio arrived (wall time, µs): `end_at - first_at` is how long the source took to deliver the slot.
+    first_at: i64,
     wav_idx: usize,
     total_samples: usize,
     /// Microseconds spent in jobs, by kind (search, decode, OSD, finish).
@@ -84,6 +86,7 @@ impl Slot {
             emit_at: 0,
             emit_decoded: 0,
             end_at: 0,
+            first_at: 0,
             wav_idx: 0,
             total_samples: 0,
             us_search: 0,
@@ -105,6 +108,7 @@ impl Slot {
         self.parts.clear();
         self.cands.clear();
         self.emit_at = 0;
+        self.first_at = 0;
         self.emit_decoded = 0;
         self.us_search = 0;
         self.us_decode = 0;
@@ -193,6 +197,9 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                     scratch.resize(rs.max_output_for(v.len()), 0);
                     let (_, n) = rs.process(&v, &mut scratch);
                     let slot = &mut slots[cur];
+                    if slot.have == 0 && slot.first_at == 0 {
+                        slot.first_at = now_us();
+                    }
                     for &x in &scratch[..n] {
                         if slot.have < SLOT_8K {
                             if slot.have < GAIN_SAMPLES {
@@ -362,6 +369,12 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                     }
                     let done = now_us();
                     log::info!("CELLS slot {slot_n}: {ap_note}");
+                    log::info!(
+                        "CELLS slot {slot_n}: the source took {} ms (first audio to the slot end) for {} samples; emit {} ms after the first audio",
+                        (slots[w].end_at - slots[w].first_at) / 1000,
+                        slots[w].total_samples,
+                        (slots[w].emit_at - slots[w].first_at) / 1000,
+                    );
                     let s = &slots[w];
                     // `after the end` is what the reply deadline cares about: how long after the slot's last audio its decodes were all out
                     log::info!(
