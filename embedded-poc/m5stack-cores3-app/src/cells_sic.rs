@@ -21,7 +21,7 @@ use mfsk_core::engine::source::SliceSource;
 use mfsk_core::engine::sync::SyncCandidate;
 use mfsk_core::ft8::decode_block::{
     sic_passes_osd, sic_signal_capacity, ApContext, CellTables, CellsOptions, CellsWorker, Found,
-    Ft8BpScratch, Ft8Rate, GatedSearch, HalfDbCells, SicStorage,
+    Ft8BpScratch, Ft8Rate, GatedSearch, HalfDbCells, OsdAttempt, SicStorage,
 };
 use mfsk_core::msg::CallsignHashTable;
 
@@ -58,6 +58,34 @@ pub type LateDone = (Vec<i16>, HalfDbCells);
 pub enum CoreOneJob {
     Late(LateJob),
     Ap(ApJob),
+    /// Half of the window path's work after the slot's end (the candidates the emit did not have the rows for), decoded here while core 0 decodes the other half.
+    Tail(TailJob),
+    /// The other half of the OSD attempts, run here while core 0 runs its own.
+    Osd(OsdJob),
+}
+
+/// Candidates for [`CoreOneJob::Tail`]. `store` is the address of the window path's cells: **read only on both cores until the window path has the reply** (it waits for it before it
+/// touches the store again: `cells_pipeline`'s `Job::Osd`, `drain_tail`).
+pub struct TailJob {
+    pub store: usize,
+    pub cands: Vec<(SyncCandidate, u8)>,
+}
+
+/// Attempts for [`CoreOneJob::Osd`], over the same store.
+pub struct OsdJob {
+    pub store: usize,
+    pub attempts: Vec<OsdAttempt>,
+}
+
+/// What core 1 sends back for a [`TailJob`] or an [`OsdJob`].
+pub enum TailReply {
+    /// The decodes of the candidates, and the attempts that failed the BP staircase and wait for the OSD.
+    Decoded {
+        found: Vec<Found>,
+        attempts: Vec<OsdAttempt>,
+    },
+    /// One result per attempt, in the order given.
+    Osd(Vec<Option<Found>>),
 }
 
 /// The partner's AP decode, started when the rows of the partner's place have arrived (before the slot ends): `cells` is a copy of the store so far, `audio` only travels with it (the pair is
@@ -86,6 +114,7 @@ pub struct Ends {
     pub late_tx: Sender<CoreOneJob>,
     pub back_rx: Receiver<LateDone>,
     pub ap_rx: Receiver<ApDone>,
+    pub tail_rx: Receiver<TailReply>,
 }
 
 static ENDS: Mutex<Option<Ends>> = Mutex::new(None);
@@ -101,14 +130,16 @@ pub fn spawn_early() {
     let (late_tx, late_rx) = std::sync::mpsc::channel::<CoreOneJob>();
     let (back_tx, back_rx) = std::sync::mpsc::channel::<LateDone>();
     let (ap_tx, ap_rx) = std::sync::mpsc::channel::<ApDone>();
+    let (tail_tx, tail_rx) = std::sync::mpsc::channel::<TailReply>();
     let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
-    spawn(late_rx, back_tx, ap_tx, go_rx);
+    spawn(late_rx, back_tx, ap_tx, tail_tx, go_rx);
     crate::log_free_internal("late-stack-taken");
     *GO.lock().unwrap() = Some(go_tx);
     *ENDS.lock().unwrap() = Some(Ends {
         late_tx,
         back_rx,
         ap_rx,
+        tail_rx,
     });
 }
 
@@ -133,20 +164,32 @@ pub fn take_ends() -> Ends {
 }
 
 /// Start the late task: jobs in on `rx`, the memory back on `back`.
-fn spawn(rx: Receiver<CoreOneJob>, back: Sender<LateDone>, ap: Sender<ApDone>, go: Receiver<()>) {
+fn spawn(
+    rx: Receiver<CoreOneJob>,
+    back: Sender<LateDone>,
+    ap: Sender<ApDone>,
+    tail: Sender<TailReply>,
+    go: Receiver<()>,
+) {
     let spawned = crate::board::spawn_named_tuned(
         c"sic",
         32 * 1024,
         Some(4),
         Some(esp_idf_svc::hal::cpu::Core::Core1),
-        move || body(rx, back, ap, go),
+        move || body(rx, back, ap, tail, go),
     );
     if let Err(e) = spawned {
         log::error!("late path: the task did not start ({e})");
     }
 }
 
-fn body(rx: Receiver<CoreOneJob>, back: Sender<LateDone>, ap: Sender<ApDone>, go: Receiver<()>) {
+fn body(
+    rx: Receiver<CoreOneJob>,
+    back: Sender<LateDone>,
+    ap: Sender<ApDone>,
+    tail: Sender<TailReply>,
+    go: Receiver<()>,
+) {
     // the stack is ours; nothing else until the decode task has its own (see `spawn_early`)
     let _ = go.recv();
     let options = CellsOptions::p0_late();
@@ -171,6 +214,41 @@ fn body(rx: Receiver<CoreOneJob>, back: Sender<LateDone>, ap: Sender<ApDone>, go
     while let Ok(msg) = rx.recv() {
         let mut job = match msg {
             CoreOneJob::Late(j) => j,
+            CoreOneJob::Tail(j) => {
+                let t0 = now_us();
+                // SAFETY: the window path keeps the store, unchanged, until it has the reply (see `TailJob`).
+                let store = unsafe { &*(j.store as *const HalfDbCells) };
+                let _ = worker.take_osd_attempts();
+                let mut found: Vec<Found> = Vec::new();
+                for (c, hs) in &j.cands {
+                    if let Some(f) = worker.decode_candidate_hs(store, c, *hs, depth, 0.25) {
+                        found.push(f);
+                    }
+                }
+                let attempts = worker.take_osd_attempts();
+                log::info!(
+                    "TAIL: {} candidates decoded on core 1 in {} ms: {} decoded, {} attempts for the OSD",
+                    j.cands.len(),
+                    (now_us() - t0) / 1000,
+                    found.len(),
+                    attempts.len()
+                );
+                let _ = tail.send(TailReply::Decoded { found, attempts });
+                continue;
+            }
+            CoreOneJob::Osd(j) => {
+                let t0 = now_us();
+                // SAFETY: as above.
+                let store = unsafe { &*(j.store as *const HalfDbCells) };
+                let out: Vec<Option<Found>> = j
+                    .attempts
+                    .iter()
+                    .map(|a| worker.run_osd_attempt(store, a, depth))
+                    .collect();
+                log::info!("TAIL: {} OSD attempts on core 1 in {} ms", j.attempts.len(), (now_us() - t0) / 1000);
+                let _ = tail.send(TailReply::Osd(out));
+                continue;
+            }
             CoreOneJob::Ap(j) => {
                 let t0 = now_us();
                 worker.set_ap_context(Some(j.ctx));

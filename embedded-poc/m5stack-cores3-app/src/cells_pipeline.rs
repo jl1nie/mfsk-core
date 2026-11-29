@@ -161,6 +161,20 @@ enum Job {
     Finalize,
 }
 
+/// The fewest candidates the emit left for after the slot's end that are worth splitting with core 1.
+const TAIL_SPLIT_MIN: usize = 4;
+
+/// Wait for every reply core 1 still owes for the tail: it reads the window path's store, which must not be reset or reused until it is done.
+fn drain_tail(rx: &std::sync::mpsc::Receiver<crate::cells_sic::TailReply>, inflight: &mut u32) {
+    while *inflight > 0 {
+        if rx.recv().is_err() {
+            *inflight = 0;
+            return;
+        }
+        *inflight -= 1;
+    }
+}
+
 /// The entry point, the shape of `decode_pipeline::run_with_source`: `source_spawn` gets the chunk queue (wav_sim, or the UAC reader's `set_chunk_q`). Never returns.
 pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_spawn: F) -> ! {
     crate::log_free_internal("pre-cells-pipeline");
@@ -199,7 +213,10 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
         late_tx,
         back_rx,
         ap_rx,
+        tail_rx,
     } = crate::cells_sic::take_ends();
+    // Replies core 1 still owes for the tail (its decodes, its OSD attempts): the store is not touched until they are in.
+    let mut tail_inflight: u32 = 0;
     let mut spares: Vec<crate::cells_sic::LateDone> = Vec::new();
     let mut slot_n = 0u32;
     let mut qso = crate::qso_activator::QsoStep::new();
@@ -244,6 +261,7 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                     if owner == Some(1 - cur) {
                         // the previous slot's jobs are still running a whole slot later: it is lost
                         log::warn!("CELLS slot {slot_n}: the previous slot's decode is not done a slot later ({} jobs): dropped", jobs.len());
+                        drain_tail(&tail_rx, &mut tail_inflight);
                         jobs.clear();
                         slots[1 - cur].reset();
                         owner = None;
@@ -253,6 +271,18 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                     slot.wav_idx = wav_idx;
                     slot.total_samples = total_samples;
                     if owner == Some(cur) {
+                        // The emit's candidates still waiting to be decoded (about 17 of 29 at the end, 0.9 s after the emit) leave the queue and join the ones the emit had no rows for: `Finish`
+                        // (the last rows, under 1 ms) goes first, and then `LateExpand` deals all of them out between the two cores over the complete store.
+                        let mut pending: Vec<(SyncCandidate, u8)> = Vec::new();
+                        jobs.retain(|j| match j {
+                            Job::Decode(c, hs) => {
+                                pending.push((c.clone(), *hs));
+                                false
+                            }
+                            _ => true,
+                        });
+                        pending.append(&mut slot.late);
+                        slot.late = pending;
                         jobs.push_back(Job::Finish);
                         if !slot.emitted {
                             for r in split(&producer, &search) {
@@ -270,6 +300,7 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                     }
                 }
                 ChunkMsg::SlotResetMark => {
+                    drain_tail(&tail_rx, &mut tail_inflight);
                     if owner == Some(cur) {
                         jobs.clear();
                         owner = None;
@@ -328,14 +359,116 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                     p.finish(&slot.audio[..slot.have]);
                 }
                 Job::LateExpand => {
-                    let late = core::mem::take(&mut slots[w].late);
-                    for (c, hs) in late.into_iter().rev() {
+                    let mut mine = core::mem::take(&mut slots[w].late);
+                    // Half of what the emit did not have the rows for goes to core 1 (idle until the slot's SIC starts): the two halves are independent, read the same store, and the
+                    // decodes are merged (`Job::Osd`). Not while core 1 is busy with the last slot's late path.
+                    if mine.len() >= TAIL_SPLIT_MIN
+                        && tail_inflight == 0
+                        && !crate::cells_sic::LATE_BUSY.load(core::sync::atomic::Ordering::Acquire)
+                    {
+                        let mut theirs = Vec::with_capacity(mine.len() / 2);
+                        let mut keep = Vec::with_capacity(mine.len() - mine.len() / 2);
+                        for (i, x) in mine.drain(..).enumerate() {
+                            if i % 2 == 1 {
+                                theirs.push(x);
+                            } else {
+                                keep.push(x);
+                            }
+                        }
+                        mine = keep;
+                        let job = crate::cells_sic::TailJob {
+                            store: p.store() as *const HalfDbCells as usize,
+                            cands: theirs,
+                        };
+                        match late_tx.send(crate::cells_sic::CoreOneJob::Tail(job)) {
+                            Ok(()) => tail_inflight += 1,
+                            Err(std::sync::mpsc::SendError(crate::cells_sic::CoreOneJob::Tail(j))) => mine.extend(j.cands),
+                            Err(_) => {}
+                        }
+                    }
+                    log::info!(
+                        "CELLS slot {slot_n}: the tail's decodes: {} here, {} on core 1 (core 1 busy with the last late path: {})",
+                        mine.len(),
+                        tail_inflight,
+                        crate::cells_sic::LATE_BUSY.load(core::sync::atomic::Ordering::Acquire)
+                    );
+                    for (c, hs) in mine.into_iter().rev() {
                         jobs.push_front(Job::Decode(c, hs));
                     }
                 }
                 Job::Osd => {
-                    if osd_k > 0 {
-                        worker.osd_pass(p.store(), osd_k, depth, &mut slots[w].found);
+                    // core 0's decodes are in; core 1's come now, with the attempts that failed its BP staircase
+                    let mut attempts = worker.take_osd_attempts();
+                    while tail_inflight > 0 {
+                        match tail_rx.try_recv() {
+                            Ok(crate::cells_sic::TailReply::Decoded { found, attempts: a }) => {
+                                slots[w].found.extend(found);
+                                attempts.extend(a);
+                                tail_inflight -= 1;
+                            }
+                            Ok(_) => tail_inflight -= 1,
+                            Err(std::sync::mpsc::TryRecvError::Empty) => unsafe { esp_idf_svc::sys::vTaskDelay(1) },
+                            Err(std::sync::mpsc::TryRecvError::Disconnected) => tail_inflight = 0,
+                        }
+                    }
+                    if osd_k > 0 && !attempts.is_empty() {
+                        // the best `osd_k` of both workers' attempts (as `osd_pass` ranks them), dealt out: the even ranks here, the odd ones to core 1; the results are merged in rank order
+                        mfsk_core::ft8::decode_block::rank_osd_attempts(&mut attempts, osd_k);
+                        let n = attempts.len();
+                        let core_one_free = !crate::cells_sic::LATE_BUSY.load(core::sync::atomic::Ordering::Acquire);
+                        let (mut mine, mut theirs) = (Vec::new(), Vec::new());
+                        for (i, a) in attempts.into_iter().enumerate() {
+                            if core_one_free && n >= 2 && i % 2 == 1 {
+                                theirs.push(a);
+                            } else {
+                                mine.push((i, a));
+                            }
+                        }
+                        let mut remote: Option<Vec<Option<mfsk_core::ft8::decode_block::Found>>> = None;
+                        if !theirs.is_empty() {
+                            let job = crate::cells_sic::OsdJob {
+                                store: p.store() as *const HalfDbCells as usize,
+                                attempts: theirs,
+                            };
+                            match late_tx.send(crate::cells_sic::CoreOneJob::Osd(job)) {
+                                Ok(()) => tail_inflight += 1,
+                                Err(std::sync::mpsc::SendError(crate::cells_sic::CoreOneJob::Osd(j))) => {
+                                    for (k, a) in j.attempts.into_iter().enumerate() {
+                                        mine.push((2 * k + 1, a));
+                                    }
+                                }
+                                Err(_) => {}
+                            }
+                        }
+                        mine.sort_by_key(|m| m.0);
+                        let mut results: Vec<(usize, Option<mfsk_core::ft8::decode_block::Found>)> = Vec::new();
+                        for (i, a) in &mine {
+                            results.push((*i, worker.run_osd_attempt(p.store(), a, depth)));
+                        }
+                        while tail_inflight > 0 {
+                            match tail_rx.try_recv() {
+                                Ok(crate::cells_sic::TailReply::Osd(v)) => {
+                                    remote = Some(v);
+                                    tail_inflight -= 1;
+                                }
+                                Ok(_) => tail_inflight -= 1,
+                                Err(std::sync::mpsc::TryRecvError::Empty) => unsafe { esp_idf_svc::sys::vTaskDelay(1) },
+                                Err(std::sync::mpsc::TryRecvError::Disconnected) => tail_inflight = 0,
+                            }
+                        }
+                        if let Some(v) = remote {
+                            for (k, d) in v.into_iter().enumerate() {
+                                results.push((2 * k + 1, d));
+                            }
+                        }
+                        results.sort_by_key(|r| r.0);
+                        for (_, d) in results {
+                            if let Some(d) = d {
+                                if !slots[w].found.iter().any(|o| o.res.message77() == d.res.message77()) {
+                                    slots[w].found.push(d);
+                                }
+                            }
+                        }
                     }
                     slots[w].us_osd += now_us() - t0;
                 }
