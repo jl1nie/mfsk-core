@@ -2133,24 +2133,71 @@ fn wsjtx_quirky(message: &Wsjt77Fields) -> bool {
 /// frame, a frame that is 13.3 kB on the CoreS3 (`.stack_sizes`, 2026-11-29) and sits under `try_fallback`'s on every candidate's deepest call.
 #[cfg(any(feature = "fft-rustfft", feature = "osd"))]
 enum Prefetched<'a> {
+    #[cfg(not(feature = "fixed-point-llr"))]
     Borrowed(&'a super::super::llr::LlrSet<f32>),
+    /// Never made: it holds `'a` in the build (`fixed-point-llr`) that borrows nothing.
+    #[cfg(feature = "fixed-point-llr")]
+    #[allow(dead_code)]
+    Unused(core::marker::PhantomData<&'a ()>, core::convert::Infallible),
+    // made (and boxed) for the host build's AP loop to reuse; the `fixed-point-llr` build (Core2) makes its f32 set the same way
+    #[cfg(any(feature = "fft-rustfft", feature = "fixed-point-llr"))]
     Owned(alloc::boxed::Box<super::super::llr::LlrSet<f32>>),
+    /// A build without `fft-rustfft` (the radios', and the host profile that measures them): the set is made, and used, inside [`osd_with_full_set`]'s own frame, **not boxed**: the heap
+    /// is the radio's budget (`hosttest/icap-app`'s method C ceiling), and the stack is only deep there for the length of that call.
+    #[cfg(not(feature = "fft-rustfft"))]
+    Full,
 }
 
 #[cfg(any(feature = "fft-rustfft", feature = "osd"))]
 impl Prefetched<'_> {
     fn get(&self) -> &super::super::llr::LlrSet<f32> {
         match self {
+            #[cfg(not(feature = "fixed-point-llr"))]
             Self::Borrowed(r) => r,
+            #[cfg(feature = "fixed-point-llr")]
+            Self::Unused(_, never) => match *never {},
+            #[cfg(any(feature = "fft-rustfft", feature = "fixed-point-llr"))]
             Self::Owned(b) => b,
+            #[cfg(not(feature = "fft-rustfft"))]
+            Self::Full => unreachable!("`Full` is made inside `osd_with_full_set`"),
         }
     }
 }
 
 /// The full four-variant f32 set for the OSD when its seeds are not just `a` and `d`: Steps 1-2's arrays when they are f32 (a build without `fixed-point`), a fresh `compute_llr_metric` otherwise.
 #[cfg(any(feature = "fft-rustfft", feature = "osd"))]
-#[inline(never)]
+#[inline(always)]
 #[allow(unused_variables)]
+fn full_set(
+    cs_scratch: &[[Cmplx<f32>; 8]; 79],
+    pass: super::PassCtx,
+    a: &super::super::llr::LlrSet<LlrT>,
+    llrb: Option<[LlrT; LDPC_N]>,
+    llrc: Option<[LlrT; LDPC_N]>,
+) -> super::super::llr::LlrSet<f32> {
+    #[cfg(not(feature = "fixed-point"))]
+    {
+        match (llrb, llrc) {
+            (Some(llrb), Some(llrc)) => super::super::llr::LlrSet {
+                llra: a.llra,
+                llrb,
+                llrc,
+                llrd: a.llrd,
+            },
+            // Defensive fallback — shouldn't happen when `depth.osd`, but a fresh compute is still correct if it ever does.
+            _ => super::super::llr::compute_llr_metric(cs_scratch, pass.squared()),
+        }
+    }
+    #[cfg(feature = "fixed-point")]
+    {
+        // The `llrb` / `llrc` of Steps 1-2 are not the f32 `LlrSet` the OSD needs here: recompute.
+        super::super::llr::compute_llr_metric(cs_scratch, pass.squared())
+    }
+}
+
+/// [`full_set`], boxed and made out of line, for the host build (`fft-rustfft`), whose AP loop reuses it after the OSD.
+#[cfg(feature = "fft-rustfft")]
+#[inline(never)]
 fn prefetch_full(
     cs_scratch: &[[Cmplx<f32>; 8]; 79],
     pass: super::PassCtx,
@@ -2158,30 +2205,37 @@ fn prefetch_full(
     llrb: Option<[LlrT; LDPC_N]>,
     llrc: Option<[LlrT; LDPC_N]>,
 ) -> alloc::boxed::Box<super::super::llr::LlrSet<f32>> {
-    #[cfg(not(feature = "fixed-point"))]
-    {
-        match (llrb, llrc) {
-            (Some(llrb), Some(llrc)) => alloc::boxed::Box::new(super::super::llr::LlrSet {
-                llra: a.llra,
-                llrb,
-                llrc,
-                llrd: a.llrd,
-            }),
-            // Defensive fallback — shouldn't happen when `depth.osd`, but a fresh compute is still correct if it ever does.
-            _ => alloc::boxed::Box::new(super::super::llr::compute_llr_metric(
-                cs_scratch,
-                pass.squared(),
-            )),
-        }
-    }
-    #[cfg(feature = "fixed-point")]
-    {
-        // The `llrb` / `llrc` of Steps 1-2 are not the f32 `LlrSet` the OSD needs here: recompute.
-        alloc::boxed::Box::new(super::super::llr::compute_llr_metric(
-            cs_scratch,
-            pass.squared(),
-        ))
-    }
+    alloc::boxed::Box::new(full_set(cs_scratch, pass, a, llrb, llrc))
+}
+
+/// The OSD fallback over the full set, made and used in this function's own frame (a build without `fft-rustfft`). The set (2.8 kB) is on this frame only for the length of the
+/// call, not in `process_one_candidate_inner`'s for the whole candidate, and not on the heap.
+#[cfg(all(feature = "osd", not(feature = "fft-rustfft")))]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn osd_with_full_set(
+    cs_scratch: &[[Cmplx<f32>; 8]; 79],
+    pass: super::PassCtx,
+    a: &super::super::llr::LlrSet<LlrT>,
+    llrb: Option<[LlrT; LDPC_N]>,
+    llrc: Option<[LlrT; LDPC_N]>,
+    depth: DecodeDepth,
+    q: u32,
+    strictness: DecodeStrictness,
+    llre: Option<&[f32; LDPC_N]>,
+    work: &mut crate::fec::ldpc::osd_emb::OsdWork,
+) -> Option<(crate::fec::ldpc::bp::BpResult, u8)> {
+    let full = full_set(cs_scratch, pass, a, llrb, llrc);
+    super::osd_strategy::try_fallback(
+        cs_scratch,
+        Some(&full),
+        depth,
+        q,
+        strictness,
+        pass,
+        llre,
+        work,
+    )
 }
 
 /// The one-symbol f32 set, for a build whose BP scalar is not f32 (`fixed-point-llr`).
@@ -2442,13 +2496,20 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
             Some(Prefetched::Owned(prefetch_ad_f32(cs_scratch, pass)))
         }
     } else if accepted.is_none() && depth.osd && q > 6 {
-        Some(Prefetched::Owned(prefetch_full(
-            cs_scratch,
-            pass,
-            &llr_a_fast,
-            llrb_arr,
-            llrc_arr,
-        )))
+        #[cfg(feature = "fft-rustfft")]
+        {
+            Some(Prefetched::Owned(prefetch_full(
+                cs_scratch,
+                pass,
+                &llr_a_fast,
+                llrb_arr,
+                llrc_arr,
+            )))
+        }
+        #[cfg(not(feature = "fft-rustfft"))]
+        {
+            Some(Prefetched::Full)
+        }
     } else {
         None
     };
@@ -2487,16 +2548,31 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
         if depth.osd && q > 6 {
             bp_scratch.note_osd_run();
         }
-        accepted = super::osd_strategy::try_fallback(
-            cs_scratch,
-            prefetched_llr.as_ref().map(Prefetched::get),
-            depth,
-            q,
-            strictness,
-            pass,
-            llre_f32.as_ref(),
-            bp_scratch.osd_work(),
-        );
+        accepted = match prefetched_llr.as_ref() {
+            #[cfg(not(feature = "fft-rustfft"))]
+            Some(Prefetched::Full) => osd_with_full_set(
+                cs_scratch,
+                pass,
+                &llr_a_fast,
+                llrb_arr,
+                llrc_arr,
+                depth,
+                q,
+                strictness,
+                llre_f32.as_ref(),
+                bp_scratch.osd_work(),
+            ),
+            other => super::osd_strategy::try_fallback(
+                cs_scratch,
+                other.map(Prefetched::get),
+                depth,
+                q,
+                strictness,
+                pass,
+                llre_f32.as_ref(),
+                bp_scratch.osd_work(),
+            ),
+        };
     }
 
     // Step 4: AP iaptype loop (host f32 only; gated on fft-rustfft).
