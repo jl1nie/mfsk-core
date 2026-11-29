@@ -45,6 +45,8 @@ pub struct DecodedRow {
     /// genuinely-new callsigns flash the highlight while a recurring
     /// QSO (same callsigns each slot in a `wav_sim` loop) draws plain.
     pub first_seq: u32,
+    /// The decode came **after** its slot was published (the cells flow's late path, a few seconds after the window path's rows): the list marks it with a trailing `+`.
+    pub late: bool,
 }
 
 /// One decode as any receiver reports it, in the decoder's own units —
@@ -327,7 +329,7 @@ impl UiState {
         let slot_seq = self.published;
         self.latest_slot_seq = slot_seq;
         for d in decodes {
-            self.push_slot_decode(slot_seq, d);
+            self.push_slot_decode(slot_seq, d, false);
         }
         self.bump();
     }
@@ -337,13 +339,13 @@ impl UiState {
     pub fn publish_late<'a>(&mut self, decodes: impl IntoIterator<Item = SlotDecode<'a>>) {
         let slot_seq = self.latest_slot_seq;
         for d in decodes {
-            self.push_slot_decode(slot_seq, d);
+            self.push_slot_decode(slot_seq, d, true);
         }
         self.bump();
     }
 
-    /// One decode as a row of slot `slot_seq`.
-    fn push_slot_decode(&mut self, slot_seq: u32, d: SlotDecode<'_>) {
+    /// One decode as a row of slot `slot_seq`; `late`: it came after the slot was published.
+    fn push_slot_decode(&mut self, slot_seq: u32, d: SlotDecode<'_>, late: bool) {
         let mut msg: String<22> = String::new();
         // By characters, not bytes: a cut inside a multi-byte
         // character would not be a `str`.
@@ -364,6 +366,7 @@ impl UiState {
             msg,
             slot_seq,
             first_seq: slot_seq,
+            late,
         });
     }
 

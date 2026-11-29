@@ -83,10 +83,24 @@ pub fn row_text(row: &DecodedRow) -> String<ROW_CHARS> {
     // Now that the room is real, a failure here would be a bug rather
     // than a long message; `debug_assert` says so without costing the
     // release build.
+    let msg_start = s.len();
     let pushed = s.push_str(&msg[..msg_take]);
     debug_assert!(pushed.is_ok(), "row buffer too small for its own width");
+    // A decode that came after its slot was published (the late path's) ends in `+`, in the column after the longest message (22 characters), so the marks line up whatever the message.
+    if row.late {
+        let end = msg_start + LATE_MARK_AFTER;
+        if end + 2 <= s.capacity() {
+            while s.len() < end {
+                let _ = s.push(' ');
+            }
+            let _ = s.push_str(" +");
+        }
+    }
     s
 }
+
+/// Characters of message the `+` of a late row leaves room for (a message is at most 22).
+const LATE_MARK_AFTER: usize = 22;
 
 /// Clear + repaint the decoded list. Idempotent — caller gates by
 /// `UiState::dirty_seq`. Rows whose **first** observation lands in

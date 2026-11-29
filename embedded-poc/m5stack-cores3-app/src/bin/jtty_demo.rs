@@ -352,5 +352,6 @@ fn on_update(n_complete: &mut u32, u: mfsk_core::jtty::assemble::MessageUpdate) 
         msg,
         slot_seq: seq,
         first_seq: seq,
+        late: false,
     });
 }

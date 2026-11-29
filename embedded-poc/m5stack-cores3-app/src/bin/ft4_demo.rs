@@ -226,6 +226,7 @@ fn feed_loop() {
                             msg,
                             slot_seq: slot_no,
                             first_seq: slot_no,
+                            late: false,
                         });
                         log::info!(
                             "    {:>6.1} Hz  {:>+5.2} s  {:>3.0} dB  {}",

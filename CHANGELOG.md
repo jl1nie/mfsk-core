@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### The decoded list marks a late decode with a trailing `+` (embedded UI, all receivers; `DecodedRow::late`)
+
+- **What**: a decode that comes after its slot was published (the cells flow's late path, a few seconds after the window path's rows) ends in `+`, in the column after the longest message so the marks line up. Before, it was appended to the list with the slot's highlight and nothing to tell it from the rows already there. The window path's rows have no mark. Host test `a_late_row_ends_in_a_plus_in_a_fixed_column`.
+
 ### CoreS3: the cells flow's work after the slot end runs on both cores (embedded; `ft8-cells-flow`)
 
 - **What**: the candidates still undecoded at the slot's end and the OSD attempts are split between core 0 and core 1 (the late task, otherwise idle then). **Window path after the end: 722 -> 501 ms** (sim feed in step with the clock, WiFi up); same decodes (the set of messages identical over the run), no panic. `docs/notes/FT8_WINDOW_AND_COARSE_DESIGN.md` section 36b.

@@ -129,6 +129,7 @@ mod decoded_row_tests {
             msg: m,
             slot_seq: 0,
             first_seq: 0,
+            late: false,
         }
     }
 
@@ -490,5 +491,36 @@ mod publish_late_tests {
         assert!(rows.iter().all(|(_, s)| *s == seq), "{rows:?}");
         ui.publish_slot([d("CQ JA1DDD PM95")]);
         assert_eq!(ui.latest_slot_seq, seq + 1);
+    }
+
+    /// The list marks a late row with a trailing `+`, in the column after the longest message, and only a late row: the window path's rows and a short or a full-length message alike. **Fails if** the
+    /// mark is missing, appears on a window row, or moves with the message length (the marks would not line up).
+    #[test]
+    fn a_late_row_ends_in_a_plus_in_a_fixed_column() {
+        use super::ui::decoded_list::row_text;
+        let mut ui = UiState::new();
+        ui.publish_slot([d("CQ JA1AAA PM95")]);
+        ui.publish_late([d("JA1BBB JA1CCC -10"), d("K1ABC/P W9XYZ/QRP RR73")]);
+        let rows: Vec<_> = ui.decoded_iter().cloned().collect();
+        assert_eq!(rows.len(), 3);
+        let text: Vec<(bool, String)> = rows
+            .iter()
+            .map(|r| (r.late, row_text(r).as_str().to_string()))
+            .collect();
+        assert!(text.iter().any(|(late, _)| !late), "{text:?}");
+        let mut plus_at = Vec::new();
+        for (late, t) in &text {
+            if *late {
+                assert!(t.ends_with(" +"), "{t:?}");
+                plus_at.push(t.len());
+            } else {
+                assert!(
+                    !t.trim_end().ends_with('+'),
+                    "a window row has no mark: {t:?}"
+                );
+            }
+        }
+        assert_eq!(plus_at.len(), 2);
+        assert_eq!(plus_at[0], plus_at[1], "the marks line up: {text:?}");
     }
 }

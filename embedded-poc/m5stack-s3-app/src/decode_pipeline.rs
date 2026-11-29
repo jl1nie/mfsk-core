@@ -511,6 +511,7 @@ where
                         msg,
                         slot_seq,
                         first_seq: slot_seq,
+                        late: false,
                     };
                     ui.push_decode(row);
                     log::info!(
