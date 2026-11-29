@@ -133,3 +133,22 @@ the faithful gate `> 8` decode 4, so the guard can fail)**.
 
 Not done: the board (F2: the esp-dsp 1152 twin, the per-candidate cost; **the search holds every position, 279 x 75 x 24 B = 500 kB with the sort's scratch: on the board it has to keep only a top-n**, reviewer 2026-11-29), the strong-neighbour loss (F4), an early decode during
 capture (`ready` exists; nothing drives it on the host).
+
+## 10. F2 gate G3: one candidate's cost on the CoreS3 (2026-11-29; `ft4-cells-bench`, log `m5stack-cores3-app/logs/ft4_cells_bench_2026-11-29.log`)
+
+The host's top 30 candidates of `ft4_golden_audio.bin`, baked; a PSRAM stack (verified at `0x3c0c_c4ef`), the audio in RAM, one core.
+**All 30 decode what the host decodes (12 messages).** The predictions, written in the bench before the run, against the measurement:
+
+| stage | predicted | measured (mean of 30) |
+|---|---|---|
+| `direct_cs` (103 x 4 x 576 = 237 k DFT steps) | 6-12 ms | **36.6 ms** |
+| `refine` (9 x 16 x 4 x 576 = 332 k) | 8-17 ms | **49.3 ms** |
+| the ladder | ~10 ms | 8.8 ms (3.3 typical; one noise candidate's OSD 245 ms) |
+| a candidate | 25-40 ms | **94.7 ms** (worst 330) |
+| 30 candidates, one core | 0.75-1.2 s | **2.84 s** against the 1 225 ms budget |
+
+**The stop rule fired** (more than 25 % off). A DFT step is 154 ns, about 37 cycles: the phasor recurrence makes every step wait for the one
+before (the serial-recursion shape `reference_fft_loop_interleave_trick` describes for this FPU), a reading from the arithmetic, not a
+profile. The tone phasors depend on the carrier only, the same for all 103 symbols: a table per candidate and a dot product per symbol
+and tone (esp-dsp's f32 dot product) would remove the chain; estimated, not measured, about 4 ms for `direct_cs` and 5 ms for `refine`,
+for a table of 18 kB. Also seen: a noise candidate past the gate ran the OSD for 245 ms, so the board flow needs an OSD cap as FT8's has.
