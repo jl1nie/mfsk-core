@@ -531,6 +531,17 @@ jobs:
         if: steps.gate.outputs.should_run == 'true'
         uses: Swatinem/rust-cache@v2
 
+      # The `default` suite runs under nextest: one pool for every test of every binary instead of `cargo test`'s
+      # one binary at a time (187 of them, most with a few tests, on a 4-core runner). Measured 2026-11-29 on the
+      # same compiled binaries limited to 4 cores: `cargo test` 285 s, nextest 164 s, 1444 tests, same result.
+      # nextest does not run doctests; the `cargo test --doc` line below does. The `-- --ignored` suites stay on
+      # `cargo test` (they are a handful of long sweeps, nothing to pool).
+      - name: Install cargo-nextest
+        if: steps.gate.outputs.should_run == 'true' && matrix.suite.kind == 'default'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+
       # `release.yml`'s publish gate reads *this step's* conclusion on
       # the `tier A+B` job, by this name, to tell "the goldens ran"
       # from "the job was gated out" — the job concludes `success`
@@ -566,7 +577,8 @@ jobs:
           set -euo pipefail
           case "$SUITE_KIND" in
             default)
-              cargo test -p mfsk-core --features full,internal-testing --release
+              cargo nextest run -p mfsk-core --features full,internal-testing --release --no-fail-fast
+              cargo test -p mfsk-core --features full,internal-testing --release --doc
               ;;
             ignored-integration|catchall)
               test_args=""
