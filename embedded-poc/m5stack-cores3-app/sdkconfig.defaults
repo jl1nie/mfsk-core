@@ -22,7 +22,14 @@
 #
 # `stack_hw` in the alive tick is the number to check before changing
 # this either way.
-CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384
+#
+# 12 KB since 2026-11-29 (was 16 KB): `main` used 4.8-5.0 KB in the USB host mode
+# (battery, `host_mode=true`, the SIM feed, lowest free 11.0 KB at 16 KB and 5.4 KB
+# at 10 KB) and 6.6 KB as a peripheral (3.4 KB free at 10 KB); the other boot modes'
+# `main` is not measured, so 12 KB keeps 5.4-7.4 KB, not the 10 KB's 3.4-5.4. Cutting
+# 16 -> 10 KB returned 3.1 KB of internal DRAM at the late slot's end (7.7 -> 10.9 KB),
+# not 6 KB. Section 36i.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=12288
 
 # ── Clocks ───────────────────────────────────────────────────────────
 # ESP-IDF's default for esp32s3 is 160 MHz, and no crate in this tree
