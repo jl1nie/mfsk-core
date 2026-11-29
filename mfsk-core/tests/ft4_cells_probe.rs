@@ -149,6 +149,11 @@ fn direct_cs(audio: &[i16], s0: i64, f: f32) -> Vec<Complex<f32>> {
         );
         for t in 0..4 {
             let w = -2.0 * std::f64::consts::PI * (f64::from(f) + t as f64 * df) / 12_000.0;
+            if dft_f32() {
+                let z = carrier * dft_rec_f32(&audio[start as usize..], w, Some(win));
+                cs[k * 4 + t] = Complex::new(z.re as f32, z.im as f32) / 1000.0;
+                continue;
+            }
             let (mut re, mut im) = (0.0f64, 0.0f64);
             for n in 0..NSPS {
                 let x = f64::from(audio[start as usize + n]) * win[n];
@@ -609,6 +614,36 @@ fn cells_search(db: &[Vec<f32>], n: usize, hop: usize) -> Vec<(usize, i64, f32)>
     out
 }
 
+/// `FT4_CELLS_QUANT=1`: the row cells as the board's store holds them, half-dB bytes (0.5 dB units, 20 dB taken off for the board's gain, clamped to 0..255), read back as dB; otherwise f32 dB.
+fn dbv(p: f32) -> f32 {
+    static Q: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let db = 10.0 * (p + 1e-3).log10();
+    if *Q.get_or_init(|| std::env::var("FT4_CELLS_QUANT").is_ok_and(|v| v == "1")) {
+        (2.0 * (db - 20.0)).round().clamp(0.0, 255.0) / 2.0
+    } else {
+        db
+    }
+}
+
+/// `FT4_DFT_F32=1`: the direct DFTs in f32 with a phasor recurrence (what the board runs), not f64 sin / cos.
+fn dft_f32() -> bool {
+    static Q: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *Q.get_or_init(|| std::env::var("FT4_DFT_F32").is_ok_and(|v| v == "1"))
+}
+
+/// One symbol's DFT at angular step `w` (radians a sample) over `x[..NSPS]` times `win`, f32, the phasor advanced a sample at a time.
+fn dft_rec_f32(x: &[i16], w: f64, win: Option<&[f64]>) -> Complex<f64> {
+    let step = Complex::new((w as f32).cos(), (w as f32).sin());
+    let mut ph = Complex::new(1.0f32, 0.0);
+    let mut acc = Complex::new(0.0f32, 0.0);
+    for n in 0..NSPS {
+        let v = f32::from(x[n]) * win.map_or(1.0, |w| w[n] as f32);
+        acc += ph * v;
+        ph *= step;
+    }
+    Complex::new(f64::from(acc.re), f64::from(acc.im))
+}
+
 /// Direct DFT of one symbol at one tone, with the baseband path's phase reference.
 fn dft_one(audio: &[i16], start: i64, f: f64, t: usize) -> Complex<f64> {
     if start < 0 || start as usize + NSPS > audio.len() {
@@ -616,6 +651,9 @@ fn dft_one(audio: &[i16], start: i64, f: f64, t: usize) -> Complex<f64> {
     }
     let df = 12_000.0f64 / NSPS as f64;
     let w = -2.0 * std::f64::consts::PI * (f + t as f64 * df) / 12_000.0;
+    if dft_f32() {
+        return dft_rec_f32(&audio[start as usize..], w, None);
+    }
     let (mut re, mut im) = (0.0f64, 0.0f64);
     for n in 0..NSPS {
         let ph = w * n as f64;
@@ -839,7 +877,7 @@ fn ft4_cells_end_to_end_against_the_baseband_path() {
                 let want = truth.get(w)?.clone();
                 let db: Vec<Vec<f32>> = rows(&audio, hop, 300)
                     .into_iter()
-                    .map(|r| r.into_iter().map(|p| 10.0 * (p + 1e-3).log10()).collect())
+                    .map(|r| r.into_iter().map(dbv).collect())
                     .collect();
                 let mut cell = Vec::new();
                 for &k in &ns {
@@ -904,7 +942,7 @@ fn ft4_cells_noise_only_phantoms() {
                     .collect();
                 let db: Vec<Vec<f32>> = rows(&audio, hop, 300)
                     .into_iter()
-                    .map(|r| r.into_iter().map(|p| 10.0 * (p + 1e-3).log10()).collect())
+                    .map(|r| r.into_iter().map(dbv).collect())
                     .collect();
                 let (bm, be) = baseband_messages(&audio, n);
                 let (cm, ce) = cells_messages(&audio, &db, n, step, hop, nf);
@@ -972,7 +1010,7 @@ fn ft4_cells_strong_adjacent_station() {
                     .collect();
                 let db: Vec<Vec<f32>> = rows(&audio, hop, 300)
                     .into_iter()
-                    .map(|r| r.into_iter().map(|p| 10.0 * (p + 1e-3).log10()).collect())
+                    .map(|r| r.into_iter().map(dbv).collect())
                     .collect();
                 let (bm, _) = baseband_messages(&audio, 30);
                 let (cm, _) = cells_messages(&audio, &db, 30, step, hop, nf);
@@ -1013,7 +1051,7 @@ fn ft4_cells_score_gate() {
     let mk_db = |audio: &[i16]| -> Vec<Vec<f32>> {
         rows(audio, hop, 300)
             .into_iter()
-            .map(|r| r.into_iter().map(|p| 10.0 * (p + 1e-3).log10()).collect())
+            .map(|r| r.into_iter().map(dbv).collect())
             .collect()
     };
     // noise: the 30 best scores of each of 100 slots
@@ -1139,7 +1177,7 @@ fn ft4_cells_nsync_gate() {
     let mk_db = |audio: &[i16]| -> Vec<Vec<f32>> {
         rows(audio, hop, 300)
             .into_iter()
-            .map(|r| r.into_iter().map(|p| 10.0 * (p + 1e-3).log10()).collect())
+            .map(|r| r.into_iter().map(dbv).collect())
             .collect()
     };
     let hist = |v: &[u32]| -> String {
@@ -1268,7 +1306,7 @@ fn ft4_cells_adjacent_station_by_stage() {
                     .collect();
                 let db: Vec<Vec<f32>> = rows(&audio, hop, 300)
                     .into_iter()
-                    .map(|r| r.into_iter().map(|p| 10.0 * (p + 1e-3).log10()).collect())
+                    .map(|r| r.into_iter().map(dbv).collect())
                     .collect();
                 let cands = cells_search(&db, 30, hop);
                 let mut near = false;

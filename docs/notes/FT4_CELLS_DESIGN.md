@@ -88,3 +88,16 @@ Predictions written before the runs: the cells path sends more candidates into t
 * **Where the 100 Hz neighbour loses the target** (`ft4_cells_adjacent_station_by_stage`, 40 trials): the search holds a candidate within one bin of the target in 38, the refined `nsync > 11` in 33, **the ladder decodes it in 20**. The search and the refinement are not what fails; the direct `cs` is noisier than the baseband path's. At 200 Hz 39 and 37. The likely reading (not measured directly) is the rectangular window's sinc sidelobes: 4.8 tone bins away -24 dB, against a neighbour 20 dB louder.
 * **A tapered window does not pay** (`FT4_DFT_TAPER`, a Tukey window over each symbol's DFT): at 100 Hz the ladder decodes 20 (rectangular) / **0** (0.25) / 1 (0.5) / **31** (1.0, Hann) of 40, at 200 Hz 37 / 40 / 40 / 40; but **Hann costs the ordinary case 19-21 %** (n10 139 -> 114, n20 212 -> 183, n30 226 -> 187), the tones no longer orthogonal. Not adopted; the intermediate tapers' 0 at 100 Hz is not understood.
 * **What is left of the neighbour is a subtraction case**, not a window: the strong neighbour decodes 40 / 40 in both paths, `ft4/subtract.rs` exists, and the cells flow's late path is where FT8 does it. Not measured for FT4 yet. **Until then the cells path has a known loss against the baseband path for a weak station 100-200 Hz from one 20 dB louder.**
+
+## 8. F0: the board's number formats, on the host (2026-11-29; `FT4_CELLS_QUANT=1`, `FT4_DFT_F32=1` in `ft4_cells_probe.rs`; plan: the library, board bench and app, phases F0-F4)
+
+Predictions written before the run: half-dB byte rows change the decodes by +-1; an f32 DFT with a phasor recurrence (the board has no f64 FPU) gives the same sets. Gate `nsync > 11`, hop 288, 3 x 3 refinement, 20 files per n; top 12 / top 30:
+
+| rows / DFT | n10 | n20 | n30 | not in truth |
+|---|---|---|---|---|
+| f32 dB / f64 sin-cos | 138 / 139 | 186 / 212 | 180 / 226 | 0 |
+| half-dB bytes (0.5 dB units, 20 dB of gain off, 0..255) / f64 | 138 / 139 | 186 / 212 | **178 / 225** | 0 |
+| f32 dB / f32 recurrence | 138 / 139 | 186 / 212 | 180 / 226 | 0 |
+| both | 138 / 139 | 186 / 212 | 178 / 225 | 0 |
+
+The f32 recurrence is identical, as predicted. The bytes lose 2 / 1 on n30 (the prediction said +-1: off by one at top 12), under 1 %: the library stores bytes. An integer search on the bytes gives the same candidates by construction (the cells are multiples of 0.5 dB, a four-tone mean a multiple of 0.125, and the f32 sums are exact far below 2^24); the library's test checks it. Not tested here: the carrier phase reference in f32 (the probe still forms it in f64 against the global sample index; the library has to reduce the phase before it goes to f32).
