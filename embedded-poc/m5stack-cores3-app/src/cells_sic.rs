@@ -107,6 +107,13 @@ pub struct ApDone {
     pub us: i64,
 }
 
+/// The lowest free stack this task has had so far (bytes), logged at a stage: high-water marks only grow, so the step between two lines is the stage's own use.
+fn stack_mark(stage: &str) {
+    // SAFETY: no arguments; the calling task.
+    let free = unsafe { esp_idf_svc::sys::uxTaskGetStackHighWaterMark(core::ptr::null_mut()) };
+    log::info!("[late-stack] {stage}: lowest free {free} B");
+}
+
 fn now_us() -> i64 {
     unsafe { esp_idf_svc::sys::esp_timer_get_time() }
 }
@@ -194,6 +201,7 @@ fn body(
 ) {
     // the stack is ours; nothing else until the decode task has its own (see `spawn_early`)
     let _ = go.recv();
+    crate::log_free_internal("late: before its allocations");
     let options = CellsOptions::p0_late();
     let passes = options.sic.map_or(1, |s| s.passes);
     let osd_k = match options.osd {
@@ -204,12 +212,17 @@ fn body(
     let search = GatedSearch::new(200.0, 3000.0, 1.3, options.max_cand);
     let depth = options.depth();
     let tables = CellTables::new();
+    crate::log_free_internal("late: CellTables");
     // SAFETY: the window path uses the main half of the arena; this task is the only user of the worker half.
     let cs = unsafe { internal_pool::cs_scratch_worker() };
     let mut bp = Box::new(Ft8BpScratch::new());
+    crate::log_free_internal("late: Ft8BpScratch");
     let mut worker = CellsWorker::new(cs, &mut bp, &tables).with_options(&options);
     worker.reserve_osd_work();
+    crate::log_free_internal("late: worker + OSD work");
     let mut storage = SicStorage::new(rate, sic_signal_capacity(options.max_cand, passes));
+    crate::log_free_internal("late: SicStorage");
+    stack_mark("start");
     log::info!("late path ready: {passes} passes, OSD capped at {osd_k} a round, core 1");
     crate::log_free_internal("late-path-ready");
 
@@ -247,6 +260,7 @@ fn body(
                     found.len(),
                     attempts.len()
                 );
+                stack_mark("after a tail decode");
                 let _ = tail.send(TailReply::Decoded { found, attempts });
                 continue;
             }
@@ -270,6 +284,7 @@ fn body(
                     })
                     .collect();
                 log::info!("TAIL: {} OSD attempts on core 1 in {} ms", j.attempts.len(), (now_us() - t0) / 1000);
+                stack_mark("after tail OSD attempts");
                 let _ = tail.send(TailReply::Osd(out));
                 continue;
             }
@@ -291,6 +306,7 @@ fn body(
                     st.calls,
                     st.passes
                 );
+                stack_mark("after the AP job");
                 let _ = ap.send(ApDone { slot_n: j.slot_n, found, us });
                 let _ = back.send((j.audio, j.cells));
                 LATE_BUSY.store(false, Ordering::Release);
@@ -313,6 +329,7 @@ fn body(
             osd_k,
         );
         let t_sic = now_us();
+        stack_mark("after the SIC passes");
         let mut rows: Vec<(String, f32, f32, f32, u32)> = Vec::new();
         for r in &res {
             let bits = r.message77();

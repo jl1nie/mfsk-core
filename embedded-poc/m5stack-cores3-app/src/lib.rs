@@ -11,6 +11,8 @@
 //! `main.rs` is now only `fn main()`: boot mode, log fanout, WiFi, and
 //! the dispatch into `apps`.
 
+#[cfg(feature = "alloc-probe")]
+pub mod alloc_probe;
 pub mod apps;
 pub mod audio_out;
 pub mod board;
@@ -48,7 +50,13 @@ pub fn log_free_internal(label: &str) {
     let free = unsafe { heap_caps_get_free_size(caps) };
     let largest = unsafe { heap_caps_get_largest_free_block(caps) };
     log::info!("[mem] {label} free_internal={free} largest={largest}");
+    #[cfg(feature = "alloc-probe")]
+    alloc_probe::dump(label);
 }
+
+#[cfg(feature = "alloc-probe")]
+#[global_allocator]
+static ALLOC: alloc_probe::Probe = alloc_probe::Probe;
 
 pub static FANOUT: LogFanout = LogFanout::new();
 

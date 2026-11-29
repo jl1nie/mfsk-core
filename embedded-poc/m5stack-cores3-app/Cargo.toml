@@ -239,6 +239,8 @@ esp-idf-svc = { git = "https://github.com/esp-rs/esp-idf-svc.git" }
 # A plain `cargo build --release` used to give an FT8-only image whose picker
 # still listed FT4 and JTTY, and choosing either logged an error and ran FT8.
 default = ["ft4", "jtty-rx"]
+# A global-allocator wrapper that counts the net internal DRAM the Rust code holds per task and size class (`src/alloc_probe.rs`); off in every shipped build.
+alloc-probe = []
 # Baked audio fixtures, off by default.
 #
 # A receiver that takes audio from a radio never reads either of these,
