@@ -185,3 +185,20 @@ n30). The gate stays at `> 11`: with the estimate, `> 8` decodes 5 phantoms in 1
 synthesised slots go from 135 to **144 of 150** (the six still missed are among the fifteen the grid missed: none lost), the WSJT-X sample
 stays 9 of 14 with the same twelve decodes (their frequencies within 2.4 Hz of `jt9`'s, against up to 1.5 Hz off before), the SNR test
 and the noise guard pass (the guard's control at `> 8` now decodes 1 phantom in its 1 000 slots, not 4: the guard can still fail).
+
+## 12. The candidate's cost after sections 10-11 (2026-11-29; `ft4-cells-bench`, logs `ft4_cells_bench_v2_*`, `_v3_*`)
+
+Two changes, each run once with its prediction in the bench's doc before the run (the host's top 30 of `ft4_golden_audio.bin`, a PSRAM stack,
+one core; every run decoded what the host decodes, 12 messages; every dot product on esp-dsp's PIE path, 51 320):
+
+| run | change | `refine` | `direct_cs` | ladder | a candidate | 30 candidates |
+|---|---|---|---|---|---|---|
+| 1 (section 10) | phasor recurrence, 3 x 3 grid | 49.3 | 36.6 | 8.8 | 94.7 ms | 2.84 s |
+| 2 | phase-estimate refinement (16 DFTs, a separated grid); the DFT as two PIE dot products a tone against phasor tables made once a carrier | 6.6 | 16.3 | 1.1 | 24.0 ms (predicted 14-17) | 0.72 s |
+| 3 | the DFT's 20.7 kB in internal DRAM (`DftScratch::in_buffer`: each 2 304 B table had been over `SPIRAM_MALLOC_ALWAYSINTERNAL`, so in PSRAM) | 5.1 | 10.0 | 1.4 | **16.4 ms** (worst 26.2; predicted 9-13) | **0.49 s** |
+
+The ladder fell from 8.8 to 1.1 ms because a noise candidate that had run a 245 ms OSD no longer passes the gate (the phase estimate places
+candidates well enough that noise does not reach `nsync > 11`: on the host, a quarter of the entries). Run 3 is 26 % over its prediction;
+the rest of `direct_cs` (10 against the 3.7 ms of its 474 k taps at 7.9 ns) is likely the audio read from PSRAM and its conversion to f32
+and the FFI calls, **not measured**. **Stopped here**: 30 candidates take 40 % of the 1 225 ms budget on one core. What the board still
+lacks is the producer and the search (the esp-dsp 1152-point FFT, and a search that keeps a top n instead of every position).
