@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### FT4 cells flow: AP, a leak fixed, stacks and deadlines from measurements; SIC measured and kept off (library + CoreS3)
+
+- **AP** (`Ft4CellsWorker::set_ap`): upstream's blind `CQ ??? ???` and `MyCall ??? ???` on the ladder's last rung, a decode that does not unpack dropped (`ft4_decode.f90:447-448`). Host: the threshold of one station 0.25-0.43 dB lower, no extra on 1 800 slots of others' QSOs or 1 000 of noise (the guard now runs with AP); +2-7 % of the candidate loop.
+- **Leak (embedded)**: the two cores' cursor sat on a PSRAM stack, where the S3's atomic read-modify-write is not atomic; 73 of 74 slots decoded a candidate twice and leaked a result. Boxed: internal DRAM flat over 10 minutes, the loop 378 ms.
+- **Stacks / deadline (embedded)**: an OSD at depth 3 needs 13.5 kB below `run` and overflowed the core-1 worker's 8 kB: 18 / 22 kB (PSRAM) from that chain. A candidate starts only if one as long as the longest so far ends by the deadline (it overran by 20-35 ms). The screen runs above the decode, as FT8's.
+- **SIC**: one amplitude a 4-symbol block (the frame-long one removed nothing), a fixed-point subtraction (`subtract_fixed_blocks`, 50 ms a station on the CoreS3 after five measured versions). Host +44 of 521 on busy slots; on the board's replay it fits 1-2 stations and adds nothing, so it is off (`MFSK_FT4_SIC=1`). Detail: `docs/notes/FT4_CELLS_DESIGN.md` sections 15-18.
+
 ### FT4 cells flow in the library (`ft4::cells`, a P0 option; `fixed-point`)
 
 - **What**: FT4's candidates from a 2-D search of half-dB row spectra (made during capture, `Ft4CellsProducer`), refined and their symbol spectra taken by a direct DFT of the audio, then the decoder's own ladder: no DDC and no `Δt` search per candidate, the ~130 of a candidate's 150 ms on a CoreS3. A WSJT-X divergence, off unless chosen.

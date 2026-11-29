@@ -461,6 +461,7 @@ fn bench() {
     let mut dft = DftScratch::in_buffer(internal_scratch());
     let (mut t_ref, mut t_dft, mut t_all, mut worst) = (0i64, 0i64, 0i64, 0i64);
     let (mut same, mut decoded) = (0usize, 0usize);
+    let mut results = Vec::new();
     for (i, &(b, r0, sc, want)) in CANDS.iter().enumerate() {
         let c = Ft4CellsCand::new(b, r0, sc);
         let t0 = now_us();
@@ -471,7 +472,10 @@ fn bench() {
         core::hint::black_box(&cs);
         let r = worker.decode_candidate(&audio, &c, None);
         let t3 = now_us();
-        let got = r.map(|r| unpack77(r.message77()).unwrap_or_default()).unwrap_or_default();
+        let got = r.as_ref().map(|r| unpack77(r.message77()).unwrap_or_default()).unwrap_or_default();
+        if let Some(r) = r {
+            results.push(r);
+        }
         let (refine_us, dft_us, all_us) = (t1 - t0, t2 - t1, t3 - t2);
         let ladder_us = all_us - refine_us - dft_us;
         t_ref += refine_us;
@@ -502,6 +506,70 @@ fn bench() {
     );
     let (fast, slow_align, slow_len) = embedded_shared::esp_dsp_dotprod::dotprod_path_report();
     log::info!("ft4-cells-bench: dot products on the PIE path {fast}, scalar for alignment {slow_align}, for length {slow_len}");
+    // the second pass's subtraction (`mfsk_core::ft4::cells::subtract_cheap_blocks`, 4-symbol blocks) of each decode, on a copy of
+    // the slot in PSRAM as the receiver's is; predicted from the code (~30 flops, 4 loads a sample, 2 x 60 480 samples): 40-50 ms
+    let mut pulse = mfsk_core::ft4::cells::GfskPulse::new();
+    let mut a = audio.clone();
+    let mut t_sub = Vec::new();
+    for r in &results {
+        let t0 = now_us();
+        mfsk_core::ft4::cells::subtract_cheap_blocks(&mut a, r, &mut pulse, 4);
+        t_sub.push(now_us() - t0);
+    }
+    log::info!(
+        "ft4-cells-bench: subtraction of {} decodes, ms each: {:?}; mean {:.1} ms, all {:.0} ms",
+        t_sub.len(),
+        t_sub.iter().map(|&t| (t / 100) as f64 / 10.0).collect::<Vec<_>>(),
+        t_sub.iter().sum::<i64>() as f64 / t_sub.len().max(1) as f64 / 1e3,
+        t_sub.iter().sum::<i64>() as f64 / 1e3
+    );
+    // the same by stage (`subtract_stage`): one pass, reference only / + the fit's sums / + the subtraction; cycles a frame sample at
+    // 240 MHz. Predicted from the code: 60-80 / +15-20 / +20-30
+    let nfs = 105.0 * 576.0;
+    // second version (2026-11-29): the deviation from a table, the ramp in two symbols only, the range outside the loop, the cosine's
+    // series second order; predicted 60-70 / 90-110 / 95-115 against the first's 99 / 163 / 170 (staging the audio in internal DRAM
+    // changed nothing: 174 / 192)
+    for (stage, name) in [(0u8, "reference only"), (1, "+ fit sums"), (2, "+ subtraction")] {
+        let mut a = audio.clone();
+        let t0 = now_us();
+        let mut sink = 0.0f32;
+        for r in &results {
+            sink += mfsk_core::ft4::cells::subtract_stage(&mut a, r, &mut pulse, stage);
+        }
+        let us = (now_us() - t0) as f64 / results.len().max(1) as f64;
+        core::hint::black_box(sink);
+        log::info!("ft4-cells-bench: subtraction pass, {name}: {:.1} ms a station, {:.0} cycles a sample", us / 1e3, us * 240.0 / nfs);
+    }
+    // fixed point (`subtract_fixed_blocks`: a u32 phase, a Q15 sine table, integer sums): first version 61 / 147 / 105 cycles (i64 sums, bounds checks; predicted 10-15 / 25-35 / 25-35); i32 sums and fixed-length tables: predicted 15-20 / 30-40 / 30-40
+    let mut fixed = mfsk_core::ft4::cells::FixedTables::new();
+    let mut a = audio.clone();
+    let t0 = now_us();
+    for r in &results {
+        mfsk_core::ft4::cells::subtract_fixed_blocks(&mut a, r, &mut fixed, 4);
+    }
+    log::info!("ft4-cells-bench: fixed subtraction: {:.1} ms a station", (now_us() - t0) as f64 / results.len().max(1) as f64 / 1e3);
+    // the PIE design's scalar half alone (2026-11-29): the fit's wr, wi and the subtraction's R sin(phi + theta) written to buffers in
+    // internal DRAM, a symbol at a time; the go / no-go for PIE: well over 40 cycles a sample and the slot budget is out of reach
+    for (stage, name) in [
+        (0u8, "reference only"),
+        (1, "+ fit sums"),
+        (2, "+ subtraction"),
+        (3, "write wr, wi"),
+        (4, "write R sin(phi + theta)"),
+    ] {
+        let mut a = audio.clone();
+        let t0 = now_us();
+        let mut sink = 0i64;
+        for r in &results {
+            sink += mfsk_core::ft4::cells::subtract_fixed_stage(&mut a, r, &mut fixed, stage);
+        }
+        let us = (now_us() - t0) as f64 / results.len().max(1) as f64;
+        core::hint::black_box(sink);
+        log::info!("ft4-cells-bench: fixed pass, {name}: {:.1} ms a station, {:.0} cycles a sample", us / 1e3, us * 240.0 / nfs);
+    }
+    // a SIMD shape (the fit's dot products by esp-dsp's `dspi_dotprod_s16_aes3`) was measured here and dropped: 51.9 ms a station
+    // against 59.2 with scalar dots, the scalar half dominating, and the PIE dot wrong (21 127 168 against 28 340 875) for a reason
+    // not found (FT4_CELLS_DESIGN.md section 15)
     log::info!("ft4-cells-bench: done");
 }
 

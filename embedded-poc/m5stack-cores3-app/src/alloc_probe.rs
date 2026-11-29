@@ -9,7 +9,7 @@
 //! `free_internal` is theirs. "Internal" is the address range of the S3's internal DRAM.
 
 use core::alloc::{GlobalAlloc, Layout};
-use core::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicI32, AtomicUsize, Ordering};
 use std::alloc::System;
 
 /// Internal DRAM on the ESP32-S3 (`SOC_DRAM_LOW`..`SOC_DRAM_HIGH`, with the cache-mapped part below it).
@@ -49,7 +49,7 @@ fn slot() -> usize {
 }
 
 /// Live internal allocations of 256 B or more: (address, size, task slot). Lets a task's holdings be listed by exact size and matched to a type's `size_of`.
-const LIVE: usize = 384;
+const LIVE: usize = 1024;
 static LIVE_PTR: [AtomicUsize; LIVE] = [const { AtomicUsize::new(0) }; LIVE];
 static LIVE_SZ: [AtomicUsize; LIVE] = [const { AtomicUsize::new(0) }; LIVE];
 static PHASE: AtomicUsize = AtomicUsize::new(0);
@@ -85,7 +85,44 @@ fn is_watched_task() -> bool {
         return false;
     }
     let name = unsafe { core::ffi::CStr::from_ptr(p) };
-    name.to_bytes() == b"ft4_cells1"
+    matches!(name.to_bytes(), b"ft4_cells1" | b"ft4_slot")
+}
+
+/// Where the watched tasks' 91-byte blocks were made (the size of a decode's information bits, the blocks a leaking run kept,
+/// 2026-11-29): the block's address, the milestone, and the first PCs of the allocation's backtrace.
+const BT_N: usize = 128;
+const BT_DEPTH: usize = 12;
+static BT_ADDR: [AtomicUsize; BT_N] = [const { AtomicUsize::new(0) }; BT_N];
+static BT_PHASE: [AtomicUsize; BT_N] = [const { AtomicUsize::new(0) }; BT_N];
+static BT_PC: [[AtomicU32; BT_DEPTH]; BT_N] = [const { [const { AtomicU32::new(0) }; BT_DEPTH] }; BT_N];
+
+fn bt_record(a: usize) {
+    let Some(i) = (0..BT_N).find(|&i| BT_ADDR[i].compare_exchange(0, a, Ordering::AcqRel, Ordering::Relaxed).is_ok()) else {
+        return;
+    };
+    BT_PHASE[i].store(PHASE.load(Ordering::Relaxed), Ordering::Relaxed);
+    let mut f = esp_idf_svc::sys::esp_backtrace_frame_t::default();
+    // SAFETY: the IDF's own backtrace walk over this task's stack, started here (it spills the register windows first)
+    unsafe { esp_idf_svc::sys::esp_backtrace_get_start(&mut f.pc, &mut f.sp, &mut f.next_pc) };
+    for d in 0..BT_DEPTH {
+        // a windowed return address carries the window size in its top two bits
+        BT_PC[i][d].store((f.pc & 0x3fff_ffff) | 0x4000_0000, Ordering::Relaxed);
+        if f.next_pc == 0 || !unsafe { esp_idf_svc::sys::esp_backtrace_get_next_frame(&mut f) } {
+            break;
+        }
+    }
+}
+
+fn bt_remove(a: usize) {
+    for i in 0..BT_N {
+        if BT_ADDR[i].load(Ordering::Relaxed) == a {
+            for d in 0..BT_DEPTH {
+                BT_PC[i][d].store(0, Ordering::Relaxed);
+            }
+            let _ = BT_ADDR[i].compare_exchange(a, 0, Ordering::AcqRel, Ordering::Relaxed);
+            return;
+        }
+    }
 }
 
 fn add(p: *mut u8, size: usize, sign: i32) {
@@ -96,8 +133,14 @@ fn add(p: *mut u8, size: usize, sign: i32) {
         if sign > 0 {
             if size >= 256 || (size >= 32 && is_watched_task()) {
                 live_add(a, size, t);
+                if size == 91 && is_watched_task() {
+                    bt_record(a);
+                }
             }
         } else if size >= 32 {
+            if size == 91 {
+                bt_remove(a);
+            }
             // whichever task frees it: a watched block is often freed by another (the worker's results, by the slot task)
             live_remove(a);
         }
@@ -198,5 +241,79 @@ pub fn dump(label: &str) {
             }
             log::info!("[alloc-probe] {label}: live>=256 {name:<10} ({n} blocks, {total} B): {line}");
         }
+    }
+    // the watched tasks' live blocks (32 B and up) by the milestone they were made after, and the sizes of those of the oldest two:
+    // a leak keeps old milestones' blocks for good, a bounded list lets them go
+    for t in 0..TASKS {
+        let h = HANDLES[t].load(Ordering::Relaxed);
+        if h == 0 {
+            continue;
+        }
+        let name = unsafe {
+            let p = esp_idf_svc::sys::pcTaskGetName(h as _);
+            if p.is_null() { "?" } else { core::ffi::CStr::from_ptr(p).to_str().unwrap_or("?") }
+        };
+        if name != "ft4_slot" && name != "ft4_cells1" {
+            continue;
+        }
+        let mut by_ph = [(0usize, 0usize); 64];
+        let mut overflow = 0usize;
+        for i in 0..LIVE {
+            if LIVE_PTR[i].load(Ordering::Relaxed) != 0 && LIVE_TASK[i].load(Ordering::Relaxed) == t {
+                let ph = LIVE_PHASE[i].load(Ordering::Relaxed);
+                if ph < 64 {
+                    by_ph[ph].0 += 1;
+                    by_ph[ph].1 += LIVE_SZ[i].load(Ordering::Relaxed);
+                } else {
+                    overflow += 1;
+                }
+            }
+        }
+        let mut line = std::string::String::new();
+        for (ph, (n, b)) in by_ph.iter().enumerate() {
+            if *n > 0 {
+                use core::fmt::Write;
+                let _ = write!(line, "m{ph}:{n}/{b}B ");
+            }
+        }
+        let used = (0..LIVE).filter(|&i| LIVE_PTR[i].load(Ordering::Relaxed) != 0).count();
+        log::info!("[alloc-probe] {label}: by milestone {name}: {line}(table {used}/{LIVE}, beyond 64: {overflow})");
+        // the sizes of the blocks made in milestones 1 and 2 (the first two slot-end periods): still here much later, they are kept
+        let mut sz: [usize; 32] = [0; 32];
+        let mut k = 0;
+        for i in 0..LIVE {
+            if k < 32
+                && LIVE_PTR[i].load(Ordering::Relaxed) != 0
+                && LIVE_TASK[i].load(Ordering::Relaxed) == t
+                && matches!(LIVE_PHASE[i].load(Ordering::Relaxed), 1 | 2)
+            {
+                sz[k] = LIVE_SZ[i].load(Ordering::Relaxed);
+                k += 1;
+            }
+        }
+        if k > 0 {
+            sz[..k].sort_unstable();
+            log::info!("[alloc-probe] {label}: {name} blocks from m1-m2 still live: {:?}", &sz[..k]);
+        }
+    }
+    // the 91-byte blocks made two milestones or more ago and still live, with where they were made (`addr2line -e <elf>` the PCs)
+    let now = PHASE.load(Ordering::Relaxed);
+    let mut shown = 0;
+    for i in 0..BT_N {
+        let a = BT_ADDR[i].load(Ordering::Relaxed);
+        let ph = BT_PHASE[i].load(Ordering::Relaxed);
+        if a == 0 || ph + 2 > now || shown >= 6 {
+            continue;
+        }
+        shown += 1;
+        let mut line = std::string::String::new();
+        for d in 0..BT_DEPTH {
+            let pc = BT_PC[i][d].load(Ordering::Relaxed);
+            if pc != 0 {
+                use core::fmt::Write;
+                let _ = write!(line, "0x{pc:08x} ");
+            }
+        }
+        log::info!("[alloc-probe] {label}: 91 B at {a:#x} from m{ph} still live, made at: {line}");
     }
 }

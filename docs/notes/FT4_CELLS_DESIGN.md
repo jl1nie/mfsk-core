@@ -283,3 +283,88 @@ section 36i) about 7 kB, under the 15.8 kB floor (an estimate). Moving the DFT m
 **Next run, predictions before it**: the slot task's 10 kB and the core-1 worker's 8 kB stacks in PSRAM (`xTaskCreatePinnedToCoreWithCaps`;
 neither writes flash, neither is deleted): internal free +18 kB (minimum ~45 kB), a slot ~535 ms (+5 %, the stacks' measured cost on FT8
 and JTTY), 14 decodes, both stacks at PSRAM addresses.
+
+## 15. The leak: two cores took the same candidate (2026-11-29)
+
+With the stacks in PSRAM the cells build lost 0.24-0.56 kB of internal DRAM a slot (45.2 -> 36.6 kB over 74 slots); the current path and
+the library on the host (one and two threads, a counting allocator, `tests/ft4_cells_alloc.rs`) held flat. alloc-probe's live-block table
+put the blocks still live at 91 B in both tasks; a backtrace table for 91-byte allocations (`esp_backtrace_get_next_frame`, addr2line)
+named BP's information bits (`bp_decode` -> `decode_cs_ladder` -> `Ft4CellsWorker::decode_candidate`). The cause: `Shared` (the cursor
+`next`) was on the slot task's stack, now in PSRAM, and an atomic read-modify-write there (Rust's native S32C1I) is not atomic on the S3
+(ESP-IDF's own `esp_cpu_compare_and_set` takes a lock for external RAM): 73 of 74 slots handed out more candidates than exist (17 + 17 of
+30), the same candidate decoded twice and one result overwritten without a drop. `Shared` is boxed now (internal DRAM at that size, a
+warning if not); the next 10-minute run: candidates taken = candidates on all 74 slots, internal free flat at 62.6 kB, the loop 378 ms.
+FT8's cells flow keeps its cursor in an `Arc`, its default path's tasks have internal stacks: neither is exposed.
+
+## 16. AP in the cells flow (2026-11-29)
+
+`Ft4CellsWorker::set_ap` gives the ladder's last rung `ft4_decode.f90`'s receiver hypotheses (`msg::decode_request::wsjt_ap_list`): the
+blind `CQ ??? ???` (`iaptype` 1) and, with a call, `MyCall ??? ???` (2). A decode whose 77 bits do not unpack is dropped, as upstream does
+(`ft4_decode.f90:447-448`): with the blind CQ, 1 000 noise-only slots gave one such (CRC good, 24 hard errors). **Host** (`ft4_cells_sic.rs`):
+
+| one station, 200 trials a point | 50 % point | 25 % point |
+|---|---|---|
+| CQ, no AP -> CQ hypothesis | -16.38 -> -16.62 dB | -17.10 -> -17.46 dB |
+| to MyCall, no AP -> CQ + MyCall | -16.29 -> -16.61 dB | -17.00 -> -17.43 dB |
+
+Others' QSOs: the same decodes with and without, no extra on 1 800 slots; noise only: 0 in 1 000 (the guard in `ft4_cells.rs` now runs
+with AP, and can fail: without the unpack check, gate 8 decodes one). The busy corpora barely move (n30 281 -> 282): there the failures are
+at the sync gate, before the ladder. Cost: +2 % (CQ), +7 % (both) of the candidate loop. **Board**: with the screen's priority raised as
+FT8's (`display::PANEL_PRIORITY`; at 1 it froze through each decode) the loop is 441 ms (378 before), 14 decodes.
+
+## 17. SIC in the cells flow: measured, kept off (2026-11-29/30)
+
+**The subtraction subtracted nothing.** `ft4::subtract::subtract_signal` fits one complex amplitude to the whole 5 s frame; 0.5 Hz of
+carrier error turns the phase 2.5 times over it, and 10 of the WSJT-X sample's 12 decodes lost -0.0 dB at their own tones. One amplitude a
+block of 1-8 symbols gives -8 to -44 dB (4 symbols kept), and the host's second pass (the failed candidates again, mode A) then gains:
+
+| host, no phantom anywhere | golden (of 17) | n10 | n20 | n30 (of 521) |
+|---|---|---|---|---|
+| one pass | 12 | 154 | 246 | 281 |
+| A, every decode subtracted | 13 | 162 | 278 | 344 |
+| A, within 80 Hz of a failed candidate, nearest 6 | 13 | 162 | 268 | 325 |
+| C, rows and search remade on the residual | 15 | 167 | 295 | 386 |
+
+**Its cost on the CoreS3** (`ft4-cells-bench`, per station, two passes over the 60 480-sample frame; each predicted from the code first,
+and each prediction 2-3x low):
+
+| version | ms a station | cycles a sample, one pass | what the disassembly showed |
+|---|---|---|---|
+| `subtract_tones` (libm `cos`/`sin` a sample) | 233 (in the receiver) | ~450 | |
+| phasor recurrence, per-sample closure | 84 | 167 | integer divisions, `i64`, a closure a sample |
+| per-symbol loops | 69 | 141 | 41 instructions, a chain of dependent float multiplies |
+| fixed point, `i64` sums | 63 | 147 | `i64` carries as branches, 20 stack spills, bounds checks |
+| fixed point, `i32` sums, fixed-length tables (`subtract_fixed_blocks`) | **50** | 99 | |
+| SIMD shape (esp-dsp `dspi_dotprod_s16_aes3` for the fit's dots) | 52 (59 scalar) | | the scalar half (table lookup, phase) dominates; the PIE dot returned 21 127 168 against 28 340 875, cause not found; dropped |
+
+Staging a symbol's audio in internal DRAM changed nothing (PSRAM was not the cost). The Xtensa LLVM stopped twice on this code
+(`Cannot select: Constant<-4608>`): a 16-byte-aligned 1 152-byte temporary, and three slices of one table whose third the compiler addressed
+as the first's plus 4 608; both reshaped (`FixedTables::pulse_turns` is three allocations).
+
+**In the receiver** (SIM feed, the golden at real time): subtracting near stations nearest first while a stop rule allows, then the failed
+candidates again. With a fixed 150 ms reserve the slot ran 1 041-1 060 ms (over the 1 025 ms budget) and the core-1 worker overflowed its
+8 kB stack twice (section 18); with section 18's rule, 1-2 of the 10 near stations go through, the second pass decodes **nothing new**
+(33 slots), and the slot's decodes reach the screen ~0.4 s later. **So SIC is off** (`MFSK_FT4_SIC=1` at build time turns it on), kept
+for a recording of a busy band, where the host's gains are; that recording does not exist yet.
+
+## 18. Stacks and the stop rules (2026-11-30)
+
+**Stacks.** The core-1 worker's 8 kB overflowed (the canary) in an OSD at depth 3: the backtrace's frames from `run` down are 13.5 kB,
+`osd_npre` 10.3 kB of them. 34 slots on 32 kB stacks never reached that depth (4.4 kB used at most by the worker, 8.7 kB by the slot task),
+so the sizes come from the chain, not a high-water mark: the worker 13.5 + 4 = **18 kB**, the slot task (which runs core 0's half of the
+candidates) 4.3 above `run` + 13.5 + 4 = **22 kB**; both in PSRAM, no internal DRAM. The depth is reachable without SIC (it is the blind
+ladder's OSD on a well-synchronised candidate), so the old 8 / 10 kB were a crash waiting for the right slot.
+
+**Stop rules** (measured times, no fixed reserve):
+
+- a candidate starts only if `now + the longest candidate so far` (prior 30 ms, the bench's worst 26.8) is before the deadline: the old
+  `now < deadline` let the last one run 20-35 ms past it;
+- a station is subtracted only if `now + the longest subtraction so far (prior 80 ms) + the second pass's estimate` is before the deadline,
+  the estimate `ceil(failed / 2) x 22 ms + the longest candidate` (22 ms: 157-175 ms measured for 16 over two cores; the first pass's mean,
+  which holds its OSD candidates, put it at 311-343 ms).
+
+Measured (SIC on, 33 slots): no panic, the longest slot 954 ms of 1 025; stacks 8.3 of 22 and 4.3 of 18 kB used.
+
+The shipped configuration (SIC off, these stacks and rules, AP, the screen above the decode; 18 slots, log
+`m5stack-cores3-app/logs/ft4_cells_ship_2026-11-30.log`): no panic, 14 decodes in 17 slots and 13 in one, the slot 604 ms after the close
+(median; 980 at most), the loop 439 ms, stacks 14.3 / 14.0 kB free, internal DRAM free flat at 62.6 kB.

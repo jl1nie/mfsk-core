@@ -141,6 +141,13 @@ const FT4_DT_REPORT_MIN_SAMPLES: u32 = 288;
 /// The old figure, 8 KB from `ft4-demo`'s feed thread using 2 584 B
 /// (2026-09-01), was measured on that thread, which never ran this
 /// loop's setup or the provisional pass.
+///
+/// With the cells flow (`ft4-cells-flow`) 22 KB, in PSRAM: this task also decodes candidates (core 0's half), and an OSD at depth 3
+/// takes 13.5 kB below `run` (measured on the core-1 worker, which overflowed its 8 kB, 2026-11-30); 34 slots on 32 KB used 8.7 kB
+/// at most with that depth never reached, i.e. 4.3 kB above `run`'s ordinary 4.4 kB: 4.3 + 13.5 + 4 of margin.
+#[cfg(feature = "ft4-cells-flow")]
+const DECODE_STACK: u32 = 22 * 1024;
+#[cfg(not(feature = "ft4-cells-flow"))]
 const DECODE_STACK: u32 = 10 * 1024;
 
 /// Raw 12 kHz samples between the audio callback and the slot task.
@@ -233,6 +240,13 @@ impl Receiver for Ft4Rx {
         // decode the panel cost it ~200 ms of loop end and one of eleven
         // decodes in some slots (2026-09-21). The screen pauses for the
         // decode instead.
+        // With the cells flow (`ft4-cells-flow`) the loop ends ~380 ms after the close against a 1 025 ms budget, so the panel goes
+        // above the decode as FT8's does (`display::PANEL_PRIORITY`): at 1 it froze for the whole decode, the screen moving in jerks
+        // (2026-11-29).
+        #[cfg(feature = "ft4-cells-flow")]
+        unsafe {
+            esp_idf_svc::sys::vTaskPrioritySet(core::ptr::null_mut(), crate::display::PANEL_PRIORITY)
+        };
         crate::display::run_log_panel(
             display.i2c0,
             display.spi2,
@@ -540,10 +554,11 @@ fn slot_loop() -> ! {
         let o = {
             let _ = &mut early;
             let mut slot = slot;
+            // the station's call for AP's `MyCall ??? ???` (`MFSK_CORES3_TEST_CALL` for a bench run, as the FT8 activator takes it)
+            rx::set_ap_call(option_env!("MFSK_CORES3_TEST_CALL").unwrap_or(crate::decode_pipeline::MY_CALL));
             rx::decode_slot_cells(&mut slot, BUDGET_MS)
         };
-        // every fifth slot, after its decode and its slot dropped: internal DRAM (and, with `alloc-probe`, who holds it)
-        #[cfg(feature = "ft4-cells-flow")]
+        // every fifth slot, after its decode: internal DRAM (and, with `alloc-probe`, who holds it); both paths, to compare them
         if seq % 5 == 0 {
             crate::log_free_internal("ft4-slot-end");
         }

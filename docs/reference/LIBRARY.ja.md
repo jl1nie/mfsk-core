@@ -2883,7 +2883,15 @@ half-dB の行スペクトルの 2 次元探索 (4 つの Costas ブロック、
   トーン 1 本だけ DFT)。`#[non_exhaustive]`。
 * 測定 (ホスト): WSJT-X の FT4 サンプルで `jt9` の 14 件中 9 件、幻なし、SNR は `jt9` と 0.6 dB 以内 (減算なし。本家経路は 3 ラウンド
   の減算で 14)。合成した混雑スロット 10 個で 150 局中 144 局。ノイズのみ 1 000 スロットで復号なし。**既知の損失**: 20 dB 強い局から
-  100-200 Hz 離れた弱い局 (設計ノート §7)。ボードでは未実行。
+  100-200 Hz 離れた弱い局 (設計ノート §7)。
+* AP: `Ft4CellsWorker::set_ap(Option<&ApHint>)` (`clear_ap` で無効、既定は無効): 本家の受信側の仮説をラダーの最後の段で試す。
+  仮説はブラインドの `CQ ??? ???` と、ヒントのコールがあれば `MyCall ??? ???`。unpack できない復号は捨てる
+  (`ft4_decode.f90:447-448`)。ホスト: 1 局の閾値が 0.25-0.43 dB 下がり、他局どうしの交信とノイズでは余計な復号なし。
+* 2 パス目のための減算 (`decode_slot` は使わない): `subtract_fixed_blocks(audio, &result, &mut FixedTables, block_syms)`
+  (固定小数点、`block_syms` シンボルごとに複素振幅 1 つ。測定は 4) と、浮動小数点版の `subtract_cheap_blocks` (`GfskPulse` と
+  使う)。フレーム全体で振幅 1 つ (`block_syms = usize::MAX`、`ft4::subtract::subtract_signal` と同じ) では、搬送波が 0.5 Hz ずれる
+  とほとんど何も引けない。CoreS3 の受信機 (`ft4-cells-flow`) は再生したサンプルで 14 件を復号し、減算は切ってある: 1 局 50 ms
+  では応答の予算に収まらなかった (設計ノート §14-18)。
 
 ---
 

@@ -1696,7 +1696,7 @@ fn rms_normalise(cd0: &mut [Complex<f32>]) {
 }
 
 #[cfg(feature = "ft4-cells")]
-pub use cells_flow::decode_slot_cells;
+pub use cells_flow::{decode_slot_cells, set_ap_call};
 
 /// The FT4 cells flow on the board (`ft4-cells`; `docs/notes/FT4_CELLS_DESIGN.md` section 14): the producer's rows made during capture,
 /// the search, and the candidates dealt over two cores, each on its own DFT memory in internal DRAM.
@@ -1707,7 +1707,7 @@ mod cells_flow {
     use mfsk_core::engine::frame::DecodeResult;
     use mfsk_core::engine::ft4_coarse::Ft4SnrProfile;
     use mfsk_core::ft4::cells::{
-        DFT_SCRATCH_F32, DftScratch, Ft4CellsCand, Ft4CellsOptions, Ft4CellsProducer, Ft4CellsWorker, ft4_gain_shift_for_peak, search,
+        DFT_SCRATCH_F32, DftScratch, FixedTables, subtract_fixed_blocks, Ft4CellsCand, Ft4CellsOptions, Ft4CellsProducer, Ft4CellsWorker, ft4_gain_shift_for_peak, search,
     };
 
     /// The one producer, while no window holds it; `MADE` once it exists.
@@ -1741,7 +1741,11 @@ mod cells_flow {
     }
 
     /// Stack of the core-1 worker (the ladder on top of the DFT; 3.8 kB used of 12 on the first run; its high-water mark is logged).
-    const CELLS_WORKER_STACK: u32 = 8 * 1024;
+    ///
+    /// 18 kB, from the deepest chain measured (2026-11-30): an OSD at depth 3 overflowed the 8 kB stack, the backtrace's frames from
+    /// `run` down being 13.5 kB (`osd_npre` 10.3 kB of it); 34 slots on 32 kB never reached that depth (4.4 kB at most), so the
+    /// size is that chain plus 4 kB, not a high-water mark. PSRAM: no internal DRAM.
+    const CELLS_WORKER_STACK: u32 = 18 * 1024;
 
     /// The core-1 worker, made once and kept: made per slot and deleting itself, it failed to start every other slot (its last
     /// stack not yet given back, the largest internal block 10 752 B against 12 288, first F3 run).
@@ -1790,6 +1794,10 @@ mod cells_flow {
         stack_at: AtomicUsize,
         busy_us: [AtomicI32; 2],
         took: [AtomicUsize; 2],
+        /// The longest candidate so far (us): a candidate starts only if it would end, at that length, by `deadline`.
+        cand_max_us: i64,
+        /// Each core's longest candidate in this pass (us).
+        max_us: [AtomicI32; 2],
     }
     // SAFETY: everything pointed to lives in `decode_slot_cells`'s frame, which waits for `done`; each result slot is written by the
     // one core that took its index
@@ -1801,9 +1809,17 @@ mod cells_flow {
         let cands = unsafe { core::slice::from_raw_parts(s.cands, s.n) };
         let snr = unsafe { (*s.snr).as_ref() };
         let mut w = Ft4CellsWorker::with_scratch(&Ft4CellsOptions::p0(), DftScratch::in_buffer(scratch(core)));
-        let (mut busy, mut took) = (0i64, 0usize);
+        // AP (`FT4_CELLS_DESIGN.md` section 16): the blind CQ, and `MyCall ??? ???` once the app has named the call; host, one weak
+        // station: 0.25-0.43 dB at 50 % / 25 %, no extra on 1 800 slots of others' QSOs nor on 1 000 of noise
+        match ap_call() {
+            Some(c) => w.set_ap(Some(&mfsk_core::msg::ApHint::new().with_call1(c))),
+            None => w.set_ap(None),
+        }
+        let (mut busy, mut took, mut longest) = (0i64, 0usize, 0i64);
         loop {
-            if now_us() >= s.deadline {
+            // start a candidate only if one as long as the longest seen would still end by the deadline (the check used to be
+            // `now < deadline`, and the last candidate ran 20-35 ms past it, 2026-11-30)
+            if now_us() + s.cand_max_us.max(longest) >= s.deadline {
                 break;
             }
             let i = s.next.fetch_add(1, Ordering::AcqRel);
@@ -1814,6 +1830,7 @@ mod cells_flow {
             let d = w.decode_candidate(audio, &cands[i], snr);
             let t1 = now_us();
             busy += t1 - t0;
+            longest = longest.max(t1 - t0);
             took += 1;
             if d.is_some() {
                 unsafe { &*s.done_at_us.add(i) }.store((t1 - s.closed_us) as i32, Ordering::Relaxed);
@@ -1823,6 +1840,7 @@ mod cells_flow {
         }
         s.busy_us[core].store(busy as i32, Ordering::Relaxed);
         s.took[core].store(took, Ordering::Relaxed);
+        s.max_us[core].store(longest as i32, Ordering::Relaxed);
     }
 
     extern "C" fn worker(_arg: *mut core::ffi::c_void) {
@@ -1873,35 +1891,44 @@ mod cells_flow {
         handle as *mut core::ffi::c_void
     }
 
-    /// Decode a captured slot with the cells flow, stopping at `budget_ms` after its close: the producer's last rows, the search's
-    /// top 30, upstream's SNR profile from `savg`, the candidates over two cores (one if the worker cannot start), one decode per
-    /// message in candidate order. The outcome is [`decode_slot_with`]'s, so the app and the screen take either.
-    pub fn decode_slot_cells(slot: &mut CapturedSlot, budget_ms: i64) -> SlotOutcome {
-        let deadline = slot.closed_us + budget_ms * 1_000;
-        let t_fin = now_us();
-        // the window's producer, or (a window that never got one: shorter than a transform, or its start came while the last decode
-        // held it) the spare restarted, or a new one only if none was ever made
-        let mut producer = slot.cells.take().unwrap_or_else(|| {
-            let peak = slot.audio.iter().map(|&v| (v as i32).abs()).max().unwrap_or(1);
-            take_producer(ft4_gain_shift_for_peak(peak))
-                .unwrap_or_else(|| Box::new(Ft4CellsProducer::new(CAPTURE_CLOSE_SAMPLES, ft4_gain_shift_for_peak(peak))))
-        });
-        producer.finish(&slot.audio);
-        let t_search = now_us();
-        let cands = search(producer.store(), Ft4CellsOptions::p0().max_cand);
-        let t_loop = now_us();
-        let snr = Ft4SnrProfile::new(&slot.savg, 100.0, 3000.0);
+    /// One pass's results: a slot per candidate, when each decode finished (us after the close, -1 for none), the candidates taken.
+    struct Pass {
+        res: Vec<UnsafeCell<Option<DecodeResult>>>,
+        done_at: Vec<AtomicI32>,
+        started: usize,
+        busy_us: [i64; 2],
+        took: [usize; 2],
+        stack_hw: u32,
+        stack_at: usize,
+        /// The longest candidate of either core (us).
+        max_us: i64,
+    }
+
+    /// The candidates `cands` over `audio` dealt over the two cores (one if the worker cannot start), until `deadline`.
+    fn deal(
+        audio: &[i16],
+        cands: &[Ft4CellsCand],
+        snr: &Option<Ft4SnrProfile>,
+        deadline: i64,
+        closed_us: i64,
+        cand_max_us: i64,
+    ) -> Pass {
         let res: Vec<UnsafeCell<Option<DecodeResult>>> = (0..cands.len()).map(|_| UnsafeCell::new(None)).collect();
         let done_at: Vec<AtomicI32> = (0..cands.len()).map(|_| AtomicI32::new(-1)).collect();
-        let shared = Shared {
-            audio: slot.audio.as_ptr(),
-            audio_len: slot.audio.len(),
+        // on the heap, not this frame: the slot task's stack is in PSRAM, and an atomic read-modify-write (`next.fetch_add`, the
+        // native S32C1I) is not atomic in external RAM on the S3 (ESP-IDF's `esp_cpu_compare_and_set` takes a lock for that case);
+        // with `Shared` on that stack both cores took the same index on 73 of 74 slots (17 + 17 of 30), decoded it twice, and one
+        // result overwrote the other without a drop: the 91-byte information blocks lost every slot (2026-11-29). A block this
+        // size comes from internal DRAM (`SPIRAM_MALLOC_ALWAYSINTERNAL`)
+        let shared = Box::new(Shared {
+            audio: audio.as_ptr(),
+            audio_len: audio.len(),
             cands: cands.as_ptr(),
             n: cands.len(),
-            snr: &snr,
+            snr,
             next: AtomicUsize::new(0),
             deadline,
-            closed_us: slot.closed_us,
+            closed_us,
             res: res.as_ptr(),
             done_at_us: done_at.as_ptr(),
             done: AtomicBool::new(false),
@@ -1909,11 +1936,17 @@ mod cells_flow {
             stack_at: AtomicUsize::new(0),
             busy_us: [AtomicI32::new(0), AtomicI32::new(0)],
             took: [AtomicUsize::new(0), AtomicUsize::new(0)],
-        };
+            cand_max_us,
+            max_us: [AtomicI32::new(0), AtomicI32::new(0)],
+        });
+        let at = &*shared as *const Shared as usize;
+        if (esp_idf_svc::sys::SOC_EXTRAM_DATA_LOW as usize..esp_idf_svc::sys::SOC_EXTRAM_DATA_HIGH as usize).contains(&at) {
+            log::warn!("ft4_rx cells: the cursor is in PSRAM at {at:#x}; the cores may take one candidate twice");
+        }
         let h = worker_handle();
         let created = !h.is_null();
         if created {
-            JOB.store(&shared as *const Shared as *mut Shared, Ordering::Release);
+            JOB.store(&*shared as *const Shared as *mut Shared, Ordering::Release);
             // SAFETY: the worker's handle; `shared` outlives its use (this frame waits for `done` below)
             unsafe {
                 esp_idf_svc::sys::xTaskGenericNotify(
@@ -1933,19 +1966,160 @@ mod cells_flow {
             unsafe { esp_idf_svc::sys::vTaskDelay(1) };
         }
         JOB.store(core::ptr::null_mut(), Ordering::Release);
-        let loop_us = now_us() - t_loop;
         let started = shared.next.load(Ordering::Acquire).min(cands.len());
+        Pass {
+            res,
+            done_at,
+            started,
+            busy_us: [shared.busy_us[0].load(Ordering::Relaxed) as i64, shared.busy_us[1].load(Ordering::Relaxed) as i64],
+            took: [shared.took[0].load(Ordering::Relaxed), shared.took[1].load(Ordering::Relaxed)],
+            stack_hw: shared.stack_hw.load(Ordering::Relaxed),
+            stack_at: shared.stack_at.load(Ordering::Relaxed),
+            max_us: i64::from(shared.max_us[0].load(Ordering::Relaxed).max(shared.max_us[1].load(Ordering::Relaxed))),
+        }
+    }
+
+    static AP_CALL: AtomicPtr<u8> = AtomicPtr::new(core::ptr::null_mut());
+    static AP_CALL_LEN: AtomicUsize = AtomicUsize::new(0);
+
+    /// The station's call for the `MyCall ??? ???` hypothesis (the blind CQ runs without it). Set once, before the first slot.
+    pub fn set_ap_call(call: &'static str) {
+        AP_CALL_LEN.store(call.len(), Ordering::Relaxed);
+        AP_CALL.store(call.as_ptr() as *mut u8, Ordering::Release);
+    }
+
+    fn ap_call() -> Option<&'static str> {
+        let p = AP_CALL.load(Ordering::Acquire);
+        if p.is_null() {
+            return None;
+        }
+        // SAFETY: `set_ap_call` stored a `&'static str`'s pointer and length
+        let b = unsafe { core::slice::from_raw_parts(p, AP_CALL_LEN.load(Ordering::Relaxed)) };
+        core::str::from_utf8(b).ok().filter(|c| !c.is_empty())
+    }
+
+    /// Amplitude block of the second pass's subtraction, symbols (host: 1, 2, 4, 8 within one decode of each other; 4).
+    const SIC_BLOCK_SYMS: usize = 4;
+
+    static TABLES: AtomicPtr<FixedTables> = AtomicPtr::new(core::ptr::null_mut());
+
+    /// The longest a candidate is taken to be before one has been timed (us): the bench's worst, 26.8 ms (2026-11-29), rounded up.
+    const CAND_MAX_PRIOR_US: i64 = 30_000;
+    /// The longest a subtraction is taken to be before one has been timed (us): 60-65 ms a station measured in the receiver
+    /// (189-359 ms for 3-6, 2026-11-30), rounded up.
+    const SUB_MAX_PRIOR_US: i64 = 80_000;
+
+    /// A second-pass candidate's time over the two cores (us): 157-175 ms for 16, 2026-11-30, rounded up.
+    const PASS2_CAND_US: i64 = 22_000;
+
+    /// Decodes within this of a failed candidate are subtracted before it is tried again.
+    const SIC_NEAR_HZ: f32 = 80.0;
+
+    /// The fixed-point subtraction's tables, made on first use and kept (~19 kB). Only the slot task calls this, never twice at once.
+    fn tables() -> &'static mut FixedTables {
+        let p = TABLES.load(Ordering::Acquire);
+        if !p.is_null() {
+            // SAFETY: stored once from `Box::into_raw`, never freed; the slot task is its only user
+            return unsafe { &mut *p };
+        }
+        let p = Box::into_raw(Box::new(FixedTables::new()));
+        TABLES.store(p, Ordering::Release);
+        unsafe { &mut *p }
+    }
+
+    /// Decode a captured slot with the cells flow, stopping at `budget_ms` after its close: the producer's last rows, the search's
+    /// top 30, upstream's SNR profile from `savg`, the candidates over two cores (one if the worker cannot start), one decode per
+    /// message in candidate order. The outcome is [`decode_slot_with`]'s, so the app and the screen take either.
+    pub fn decode_slot_cells(slot: &mut CapturedSlot, budget_ms: i64) -> SlotOutcome {
+        let deadline = slot.closed_us + budget_ms * 1_000;
+        let t_fin = now_us();
+        // the window's producer, or (a window that never got one: shorter than a transform, or its start came while the last decode
+        // held it) the spare restarted, or a new one only if none was ever made
+        let mut producer = slot.cells.take().unwrap_or_else(|| {
+            let peak = slot.audio.iter().map(|&v| (v as i32).abs()).max().unwrap_or(1);
+            take_producer(ft4_gain_shift_for_peak(peak))
+                .unwrap_or_else(|| Box::new(Ft4CellsProducer::new(CAPTURE_CLOSE_SAMPLES, ft4_gain_shift_for_peak(peak))))
+        });
+        producer.finish(&slot.audio);
+        let t_search = now_us();
+        let cands = search(producer.store(), Ft4CellsOptions::p0().max_cand);
+        let t_loop = now_us();
+        let snr = Ft4SnrProfile::new(&slot.savg, 100.0, 3000.0);
+        let p1 = deal(&slot.audio, &cands, &snr, deadline, slot.closed_us, CAND_MAX_PRIOR_US);
+        // SAFETY: a read of this task's own stack high-water mark
+        let slot_hw1 = unsafe { esp_idf_svc::sys::uxTaskGetStackHighWaterMark(core::ptr::null_mut()) };
+        // pass 2 (`FT4_CELLS_DESIGN.md` section 15, A): the candidates the first pass tried and failed, again on the slot's audio
+        // with the first pass's decodes near them taken off. A divergence from WSJT-X's three `subtractft4` passes with a re-search,
+        // for the board's budget: only decodes within 80 Hz of a failed candidate (an FT4 signal is 83 Hz wide), nearest first,
+        // in fixed point (`subtract_fixed_blocks`, a complex amplitude every 4 symbols, ~50 ms a station on the CoreS3), and none
+        // once the stop rule below says the second pass would not fit. Host, at most 6 stations: the 17-signal golden 12 -> 13,
+        // 30 stations a slot 281 -> 325 of 521, no phantom
+        let t_sub = now_us();
+        // off unless built with `MFSK_FT4_SIC=1`: on the WSJT-X sample replayed at real time the stop rule lets 1-2 of the 10 near
+        // stations through and the second pass decodes nothing new (33 slots, 2026-11-30), while the slot's decodes reach the
+        // screen ~0.4 s later; kept for a recording of a busy band, where the host gains (above) are
+        let sic_on = option_env!("MFSK_FT4_SIC") == Some("1");
+        let failed: Vec<Ft4CellsCand> = (0..if sic_on { p1.started } else { 0 })
+            .filter(|&i| unsafe { &*p1.res[i].get() }.is_none())
+            .map(|i| cands[i])
+            .collect();
+        let mut near: Vec<(f32, usize)> = Vec::new();
+        let mut seen: Vec<[u8; 77]> = Vec::new();
+        for (j, cell) in p1.res.iter().enumerate() {
+            // SAFETY: `deal` joined both cores before returning
+            if let Some(r) = unsafe { &*cell.get() }.as_ref() {
+                if seen.contains(r.message77()) {
+                    continue;
+                }
+                seen.push(*r.message77());
+                let d = failed.iter().map(|c| (c.freq_hz() - r.freq_hz).abs()).fold(f32::INFINITY, f32::min);
+                if d <= SIC_NEAR_HZ {
+                    near.push((d, j));
+                }
+            }
+        }
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // the stop rule (`FT4_CELLS_DESIGN.md` section 15): a station is subtracted only if, at the longest subtraction so far, it
+        // leaves time for the second pass, estimated from the first pass's own candidates: the failed ones over two cores at the
+        // second pass's measured candidate time, plus one longest candidate (the one that may start last)
+        // a second-pass candidate is taken at `PASS2_CAND_US`, not the first pass's mean: that mean holds the first pass's long
+        // candidates (OSD, AP on the ones that decode) and made the estimate 311-343 ms against 157-175 measured (2026-11-30)
+        let cand_max = p1.max_us.max(CAND_MAX_PRIOR_US);
+        let pass2_us = (failed.len().div_ceil(2) as i64) * PASS2_CAND_US + cand_max;
+        let (mut subtracted, mut sub_max) = (0usize, SUB_MAX_PRIOR_US);
+        for &(_, j) in &near {
+            if now_us() + sub_max + pass2_us >= deadline {
+                break;
+            }
+            // SAFETY: as above
+            let r = unsafe { &*p1.res[j].get() }.as_ref().unwrap();
+            let t0 = now_us();
+            subtract_fixed_blocks(&mut slot.audio, r, tables(), SIC_BLOCK_SYMS);
+            sub_max = sub_max.max(now_us() - t0);
+            subtracted += 1;
+        }
+        let failed = if subtracted > 0 { failed } else { Vec::new() };
+        let t_p2 = now_us();
+        let p2 = deal(&slot.audio, &failed, &snr, deadline, slot.closed_us, cand_max);
+        // SAFETY: as above
+        let slot_hw2 = unsafe { esp_idf_svc::sys::uxTaskGetStackHighWaterMark(core::ptr::null_mut()) };
+        let (sub_us, p2_us) = (t_p2 - t_sub, now_us() - t_p2);
+        let loop_us = now_us() - t_loop;
+        let started = p1.started;
         let mut out: Vec<Ft4Decode> = Vec::new();
         let (mut intime, mut last_ms) = (0usize, 0i64);
-        for (i, cell) in res.iter().enumerate() {
-            // SAFETY: the join above published every slot
+        let mut p2_new = 0usize;
+        for (pass, (i, cell)) in p1.res.iter().enumerate().map(|c| (1, c)).chain(p2.res.iter().enumerate().map(|c| (2, c))) {
+            // SAFETY: `deal` joined both cores before returning
             let Some(r) = (unsafe { &*cell.get() }).as_ref() else {
                 continue;
             };
+            let done_at = if pass == 1 { &p1.done_at } else { &p2.done_at };
             let m77: [u8; 77] = *r.message77();
             if out.iter().any(|o| o.msg77 == m77) {
                 continue;
             }
+            p2_new += usize::from(pass == 2);
             let at_ms = (done_at[i].load(Ordering::Relaxed) as i64) / 1_000;
             intime += usize::from(at_ms <= REPLY_DEADLINE_MS);
             last_ms = last_ms.max(at_ms);
@@ -1958,8 +2132,8 @@ mod cells_flow {
                 hard_errors: r.hard_errors,
             });
         }
-        let b = [shared.busy_us[0].load(Ordering::Relaxed) as i64, shared.busy_us[1].load(Ordering::Relaxed) as i64];
-        let took = [shared.took[0].load(Ordering::Relaxed), shared.took[1].load(Ordering::Relaxed)];
+        let b = [p1.busy_us[0] + p2.busy_us[0], p1.busy_us[1] + p2.busy_us[1]];
+        let took = [p1.took[0] + p2.took[0], p1.took[1] + p2.took[1]];
         // SAFETY: a read of the allocator's state
         let (free_int, largest_int) = unsafe {
             (
@@ -1980,11 +2154,22 @@ mod cells_flow {
             took[1],
             out.len(),
         );
+        log::info!(
+            "ft4_rx cells sic: {subtracted} of {} near subtracted in {} ms (longest {} ms), pass 2 estimated {} ms, {} retried in {} ms, {p2_new} new | stack free: slot {slot_hw1}/{slot_hw2}, worker {}/{} B (after pass 1/2)",
+            near.len(),
+            sub_us / 1_000,
+            sub_max / 1_000,
+            pass2_us / 1_000,
+            failed.len(),
+            p2_us / 1_000,
+            p1.stack_hw,
+            p2.stack_hw
+        );
         // short, so a UDP datagram carries it whole
         log::info!(
             "ft4_rx cells mem: internal free {free_int} largest {largest_int} | worker stack {} B free of {CELLS_WORKER_STACK} at {:#x} | DFT internal {:?}",
-            shared.stack_hw.load(Ordering::Relaxed),
-            shared.stack_at.load(Ordering::Relaxed),
+            p1.stack_hw.max(p2.stack_hw),
+            p1.stack_at,
             [SCRATCH_INTERNAL[0].load(Ordering::Relaxed), SCRATCH_INTERNAL[1].load(Ordering::Relaxed)],
         );
         give_back(producer);

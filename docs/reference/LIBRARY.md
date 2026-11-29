@@ -3051,7 +3051,15 @@ faithful one (`getcandidates4.f90`'s score at the decoded carrier). For a board 
   own tone). `#[non_exhaustive]`.
 * Measured (host): the WSJT-X FT4 sample 9 of `jt9`'s 14 with no phantom and the SNR within 0.6 dB of `jt9`'s (no subtraction:
   the faithful path reaches 14 with three rounds); 144 of 150 stations on ten synthesised busy slots; no decode in 1 000
-  noise-only slots. **Known loss**: a weak station 100-200 Hz from one 20 dB louder (design note section 7). Not run on a board.
+  noise-only slots. **Known loss**: a weak station 100-200 Hz from one 20 dB louder (design note section 7).
+* AP: `Ft4CellsWorker::set_ap(Option<&ApHint>)` (`clear_ap` for none, the default): upstream's receiver hypotheses on the ladder's
+  last rung, the blind `CQ ??? ???` and with the hint's call `MyCall ??? ???`; a decode that does not unpack is dropped
+  (`ft4_decode.f90:447-448`). Host: one station's threshold 0.25-0.43 dB lower, no extra on others' QSOs or on noise.
+* Subtraction for a second pass (none in `decode_slot`): `subtract_fixed_blocks(audio, &result, &mut FixedTables, block_syms)`
+  (fixed point, one complex amplitude every `block_syms` symbols; 4 measured) and its float twin `subtract_cheap_blocks` with
+  `GfskPulse`. A frame-long amplitude (`block_syms = usize::MAX`, as `ft4::subtract::subtract_signal`) removes almost nothing once
+  the carrier is 0.5 Hz off. On the CoreS3 the receiver (`ft4-cells-flow`) decodes 14 on the replayed sample and keeps the
+  subtraction off: 50 ms a station did not fit the reply budget (design note sections 14-18).
 
 ---
 
