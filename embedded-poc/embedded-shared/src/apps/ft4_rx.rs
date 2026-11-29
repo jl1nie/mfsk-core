@@ -198,7 +198,11 @@ impl HalfStream {
         // The stage's group delay makes the window a little short of
         // exactly half; the margin is so no block split can make it one
         // sample long.
+        // the cells flow (`ft4-cells`) never writes it: no 162 kB a window
+        #[cfg(not(feature = "ft4-cells"))]
         let buf: Vec<f32> = Vec::with_capacity(CAPTURE_CLOSE_SAMPLES / 2 + 64);
+        #[cfg(feature = "ft4-cells")]
+        let buf: Vec<f32> = Vec::new();
         let base = buf.as_ptr();
         Self {
             buf: UnsafeCell::new(buf),
@@ -364,15 +368,22 @@ impl SlotAccum {
     }
 
     /// The cells producer over the audio so far (`ft4-cells`): started once a transform's worth has arrived, then advanced to it.
+    ///
+    /// **One producer for the program, restarted each window** (`cells_flow::take_producer`): made per window, its store and its
+    /// FFT plan (14 kB of internal DRAM) were allocated and freed every slot. While the last slot's decode still holds it the rows
+    /// wait: `advance` makes every row the audio so far allows, so they are made a little later, the same.
     #[cfg(feature = "ft4-cells")]
     fn advance_cells(&mut self) {
-        use mfsk_core::ft4::cells::{Ft4CellsProducer, NFFT, ft4_gain_shift_for_peak};
+        use mfsk_core::ft4::cells::{NFFT, ft4_gain_shift_for_peak};
         if self.cells.is_none() {
             if self.audio.len() < NFFT {
                 return;
             }
             let shift = ft4_gain_shift_for_peak(self.peak.max(self.prev_peak));
-            self.cells = Some(Box::new(Ft4CellsProducer::new(CAPTURE_CLOSE_SAMPLES, shift)));
+            let Some(p) = cells_flow::take_producer(shift) else {
+                return;
+            };
+            self.cells = Some(p);
         }
         if let Some(p) = self.cells.as_mut() {
             p.advance(&self.audio, self.audio.len());
@@ -1699,6 +1710,36 @@ mod cells_flow {
         DFT_SCRATCH_F32, DftScratch, Ft4CellsCand, Ft4CellsOptions, Ft4CellsProducer, Ft4CellsWorker, ft4_gain_shift_for_peak, search,
     };
 
+    /// The one producer, while no window holds it; `MADE` once it exists.
+    static SPARE: AtomicPtr<Ft4CellsProducer> = AtomicPtr::new(core::ptr::null_mut());
+    static MADE: AtomicBool = AtomicBool::new(false);
+
+    /// The producer for a window, restarted with gain `shift`: the spare, or a new one the first time; `None` while a slot's decode
+    /// holds it.
+    pub(super) fn take_producer(shift: u32) -> Option<Box<Ft4CellsProducer>> {
+        let p = SPARE.swap(core::ptr::null_mut(), Ordering::AcqRel);
+        if !p.is_null() {
+            // SAFETY: `give_back` stored a `Box::into_raw`, and the swap made this the only owner
+            let mut b = unsafe { Box::from_raw(p) };
+            b.restart(shift);
+            return Some(b);
+        }
+        if !MADE.swap(true, Ordering::AcqRel) {
+            log::info!("ft4_rx cells: the producer made (once for the program)");
+            return Some(Box::new(Ft4CellsProducer::new(CAPTURE_CLOSE_SAMPLES, shift)));
+        }
+        None
+    }
+
+    /// The producer back for the next window.
+    fn give_back(p: Box<Ft4CellsProducer>) {
+        let old = SPARE.swap(Box::into_raw(p), Ordering::AcqRel);
+        if !old.is_null() {
+            // SAFETY: as in `take_producer`; there is one producer, so this is not reached
+            drop(unsafe { Box::from_raw(old) });
+        }
+    }
+
     /// Stack of the core-1 worker (the ladder on top of the DFT; 3.8 kB used of 12 on the first run; its high-water mark is logged).
     const CELLS_WORKER_STACK: u32 = 8 * 1024;
 
@@ -1838,9 +1879,12 @@ mod cells_flow {
     pub fn decode_slot_cells(slot: &mut CapturedSlot, budget_ms: i64) -> SlotOutcome {
         let deadline = slot.closed_us + budget_ms * 1_000;
         let t_fin = now_us();
+        // the window's producer, or (a window that never got one: shorter than a transform, or its start came while the last decode
+        // held it) the spare restarted, or a new one only if none was ever made
         let mut producer = slot.cells.take().unwrap_or_else(|| {
             let peak = slot.audio.iter().map(|&v| (v as i32).abs()).max().unwrap_or(1);
-            Box::new(Ft4CellsProducer::new(slot.audio.len(), ft4_gain_shift_for_peak(peak)))
+            take_producer(ft4_gain_shift_for_peak(peak))
+                .unwrap_or_else(|| Box::new(Ft4CellsProducer::new(CAPTURE_CLOSE_SAMPLES, ft4_gain_shift_for_peak(peak))))
         });
         producer.finish(&slot.audio);
         let t_search = now_us();
@@ -1943,6 +1987,7 @@ mod cells_flow {
             shared.stack_at.load(Ordering::Relaxed),
             [SCRATCH_INTERNAL[0].load(Ordering::Relaxed), SCRATCH_INTERNAL[1].load(Ordering::Relaxed)],
         );
+        give_back(producer);
         SlotOutcome {
             decodes: out,
             cands: cands.len(),
