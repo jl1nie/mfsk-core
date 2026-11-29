@@ -5,19 +5,27 @@
 #   scripts/verify.sh --keep-going   run every stage whatever fails
 #   scripts/verify.sh --no-esp       skip the embedded `+esp` checks
 #   scripts/verify.sh --quick        only the pre-push gate (what a push would run)
+#   scripts/verify.sh --tree         also run the merge gate on the working tree (uncommitted changes)
+#   scripts/verify.sh --all          ignore the scope: every stage
 #
-# Stages, in order:
-#   pre-push   scripts/pre-push-check.sh (fmt, clippy -D clippy::perf, rustdoc, the feature
-#              matrix, mfsk-ffi under desktop and mobile, the FT8 fixed-point floors)
-#   gate       the merge gate: MFSK_REQUIRE_CORPUS=1 cargo test -p mfsk-core
-#              --features full,internal-testing --release   (tiers A + B)
-#   clean      the same merge gate on a clean checkout of HEAD (a throwaway `git worktree`, no
-#              untracked or ignored files): what CI sees. COMMIT FIRST: it tests HEAD, not the
-#              working tree. This is the stage that catches a test that passes here only because a
-#              generated, git-ignored corpus (`embedded-poc/assets/ft4_sweep`, ...) is on this disk.
-#   skimmer    cargo test -p skimmer-core -p sdr-io (sdr-io: the IQ clients moved out of skimmer-core)
-#   esp        cargo check --release in each embedded-poc crate (skipped, and said so, when the
-#              `esp` toolchain is absent)
+# Scope: the paths changed against origin/main (commits + working tree) decide which stages run
+# (scripts/scope.sh, the same rules as `.githooks/pre-push`): docs-only -> nothing to build, `VERIFY PASS`.
+#
+# Stages, in order (each only when its scope says so):
+#   pre-push   scripts/pre-push-check.sh, scoped: fmt, clippy -D clippy::perf, rustdoc, and for library
+#              changes the feature matrix, mfsk-ffi under desktop and mobile, the FT8 fixed-point floors
+#   clean      the merge gate (MFSK_REQUIRE_CORPUS=1 cargo test -p mfsk-core --features full,internal-testing
+#              --release, tiers A + B) on a clean checkout of HEAD (a throwaway `git worktree`, no untracked
+#              or ignored files): what CI sees. COMMIT FIRST: it tests HEAD, not the working tree. It catches a
+#              test that passes here only because a generated, git-ignored corpus is on this disk. A clean
+#              HEAD is the stronger form of the same test, so there is no second run on the working tree;
+#              `--tree` adds it for an uncommitted change.
+#   skimmer    cargo test -p skimmer-core -p sdr-io (library or skimmer paths)
+#   esp        cargo check --release in each embedded-poc crate, **in parallel with the rest** (own target
+#              dir; skipped, and said so, when the `esp` toolchain is absent)
+#
+# A full PASS stamps `target/verify/passed-<HEAD sha>`; `.githooks/pre-push` then does not repeat the gate
+# for that commit. (`--quick` runs only pre-push and stamps nothing.)
 #
 # The LAST line of output is `VERIFY PASS` or `VERIFY FAIL: <stage>[, <stage>]`, and the exit
 # status is 0 only for PASS. Read that line, and nothing else, to know the result: run this
@@ -40,11 +48,15 @@ cd "$(git rev-parse --show-toplevel)"
 KEEP_GOING=0
 RUN_ESP=1
 QUICK=0
+TREE=0
+ALL=0
 for arg in "$@"; do
   case "$arg" in
     --keep-going) KEEP_GOING=1 ;;
     --no-esp) RUN_ESP=0 ;;
     --quick) QUICK=1 ;;
+    --tree) TREE=1 ;;
+    --all) ALL=1 ;;
     -h | --help)
       sed -n '2,/^set -uo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
       exit 0
@@ -58,6 +70,17 @@ done
 
 VERIFY_DIR="${VERIFY_DIR:-target/verify}"
 mkdir -p "$VERIFY_DIR"
+
+# What changed: this branch against origin/main, plus the working tree.
+base="$(git merge-base HEAD origin/main 2>/dev/null || true)"
+if [ "$ALL" = 1 ] || [ -z "$base" ]; then
+  lib=1 ffi=1 rust=1 skimmer=1 esp=1
+  echo "SCOPE all ($([ "$ALL" = 1 ] && echo "--all" || echo "no origin/main to compare with"))"
+else
+  changed="$( { git diff --name-only "$base" HEAD; git diff --name-only; git ls-files --others --exclude-standard; } | sort -u)"
+  eval "$(scripts/scope.sh <<< "$changed")"
+  echo "SCOPE lib=$lib ffi=$ffi rust=$rust skimmer=$skimmer esp=$esp ($(echo "$changed" | grep -c .) changed paths)"
+fi
 failed=()
 n=0
 
@@ -96,6 +119,7 @@ run() {
 
 finish() {
   if [ "${#failed[@]}" -eq 0 ]; then
+    [ "$QUICK" = 0 ] && [ -z "$(git status --porcelain --untracked-files=no)" ] && : >"$VERIFY_DIR/passed-$(git rev-parse HEAD)"
     echo "VERIFY PASS"
     exit 0
   fi
@@ -129,22 +153,39 @@ esp_check() {
   return $ok
 }
 
-run pre-push bash scripts/pre-push-check.sh
-if [ "$QUICK" = 0 ]; then
-  run gate env MFSK_REQUIRE_CORPUS=1 cargo test -p mfsk-core --features full,internal-testing --release
-  if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
-    echo "NOTE  clean: the working tree has uncommitted changes; this stage tests HEAD only"
+if [ "$rust" = 0 ] && [ "$esp" = 0 ]; then
+  echo "SKIP  everything: no Rust or embedded path changed (docs, bindings, GUI, ...)"
+  finish
+fi
+
+# The embedded check has its own target directories and toolchain: start it now, collect it at the end.
+esp_pid=""
+if [ "$QUICK" = 0 ] && [ "$esp" = 1 ]; then
+  if [ "$RUN_ESP" = 1 ] && rustup toolchain list 2>/dev/null | grep -q '^esp'; then
+    ( stage esp esp_check >"$VERIFY_DIR/esp.verdict" 2>&1 ) &
+    esp_pid=$!
+  else
+    echo "SKIP  esp (no 'esp' toolchain or --no-esp: the embedded crates were not compiled)"
+  fi
+fi
+
+if [ "$rust" = 1 ]; then
+  PREPUSH_MATRIX="$lib" PREPUSH_FFI="$ffi" run pre-push bash scripts/pre-push-check.sh
+fi
+if [ "$QUICK" = 0 ] && [ "$lib" = 1 ]; then
+  if [ "$TREE" = 1 ]; then
+    run tree env MFSK_REQUIRE_CORPUS=1 cargo test -p mfsk-core --features full,internal-testing --release
+  elif [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+    echo "NOTE  clean: the working tree has uncommitted changes; this stage tests HEAD only (--tree tests the tree too)"
   fi
   run clean clean_checkout
+fi
+if [ "$QUICK" = 0 ] && [ "$skimmer" = 1 ]; then
   run skimmer cargo test -p skimmer-core -p sdr-io
-  if [ "$RUN_ESP" = 1 ]; then
-    if rustup toolchain list 2>/dev/null | grep -q '^esp'; then
-      run esp esp_check
-    else
-      echo "SKIP  esp (no 'esp' toolchain: the embedded crates were not compiled)"
-    fi
-  else
-    echo "SKIP  esp (--no-esp: the embedded crates were not compiled)"
-  fi
+fi
+if [ -n "$esp_pid" ]; then
+  wait "$esp_pid"
+  cat "$VERIFY_DIR/esp.verdict"
+  grep -q '^FAIL' "$VERIFY_DIR/esp.verdict" && failed+=("esp")
 fi
 finish

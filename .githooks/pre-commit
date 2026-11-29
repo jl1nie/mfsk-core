@@ -10,11 +10,23 @@ set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
 
+# Scope by the staged paths (scripts/scope.sh, shared with pre-push and verify.sh): a commit of docs, bindings,
+# the embedded crates or the GUI compiles nothing here, so it checks nothing. PRECOMMIT_FULL=1 forces everything.
+staged="$(git diff --cached --name-only)"
+eval "$(scripts/scope.sh <<< "$staged")"
+if [ "${PRECOMMIT_FULL:-0}" = 1 ]; then lib=1 ffi=1 rust=1; fi
+if [ "$rust" = 0 ]; then
+  echo "==> pre-commit: no Rust workspace paths staged, nothing to check"
+  exit 0
+fi
+
 echo "==> cargo fmt --check"
 cargo fmt --all -- --check
 
-echo "==> cargo clippy --workspace --all-targets --features full,internal-testing -- -D warnings"
-cargo clippy --workspace --all-targets --features full,internal-testing --no-deps -- -D warnings
+# `-D clippy::perf` is pre-push's flag too: with it here, a push of a tree that was committed through this hook
+# does not lint it a second time (the stamp at the end of this file; see scripts/pre-push-check.sh).
+echo "==> cargo clippy --workspace --all-targets --features full,internal-testing -- -D warnings -D clippy::perf"
+cargo clippy --workspace --all-targets --features full,internal-testing --no-deps -- -D warnings -D clippy::perf
 
 # The few feature sets that have each broken a commit that passed `full` and
 # clippy above (2026-10-25, #693 / #692 / #696 sessions): an export inserted between a `#[cfg]`
@@ -23,7 +35,7 @@ cargo clippy --workspace --all-targets --features full,internal-testing --no-dep
 # the library's source or manifest is staged, a second each once warm. The whole matrix stays
 # in `scripts/pre-push-check.sh`; set PRECOMMIT_MINCHECK=0 to skip this.
 if [ "${PRECOMMIT_MINCHECK:-1}" = 1 ] \
-  && git diff --cached --name-only | grep -qE '^mfsk-core/(src/|Cargo\.toml)'; then
+  && grep -qE '^mfsk-core/(src/|Cargo\.toml)' <<< "$staged"; then
   for features in "" "alloc,ft8,fft-extern" "internal-testing" "alloc,wspr,fft-extern"; do
     echo "==> -D warnings cargo check -p mfsk-core --no-default-features [${features:-<none>}]"
     if [ -z "$features" ]; then
@@ -45,7 +57,18 @@ RUSTDOCFLAGS="-D warnings" cargo doc -p mfsk-core --features full --no-deps
 # a broken intra-doc link shipped to main through the gap — their doc
 # comments are also the source cbindgen copies into the committed C
 # headers, so a bad link there is user-visible twice over.
-echo "==> RUSTDOCFLAGS=-D warnings cargo doc -p mfsk-ffi -p mfsk-ffi-abi --no-deps"
-RUSTDOCFLAGS="-D warnings" cargo doc -p mfsk-ffi -p mfsk-ffi-abi --no-deps
+# (only when the library or the FFI crates changed: nothing else feeds their docs)
+if [ "$ffi" = 1 ]; then
+  echo "==> RUSTDOCFLAGS=-D warnings cargo doc -p mfsk-ffi -p mfsk-ffi-abi --no-deps"
+  RUSTDOCFLAGS="-D warnings" cargo doc -p mfsk-ffi -p mfsk-ffi-abi --no-deps
+fi
+
+# What passed: fmt, clippy (-D warnings -D clippy::perf) and rustdoc on exactly this index tree. pre-push-check.sh
+# skips those three steps for a clean HEAD whose tree carries this stamp. Only a full run stamps (not a skipped
+# check); PRECOMMIT_MINCHECK=0 or a partial scope would make the stamp a lie, so it is not written then; nor with unstaged changes, which the checks saw but the commit lacks.
+if [ "${PRECOMMIT_MINCHECK:-1}" = 1 ] && [ "$lib" = 1 ] && git diff --quiet; then
+  mkdir -p target/verify
+  : >"target/verify/lint-ok-$(git write-tree)"
+fi
 
 echo "==> pre-commit OK"

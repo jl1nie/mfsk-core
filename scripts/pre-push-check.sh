@@ -24,6 +24,18 @@ set -euo pipefail
 PREPUSH_MATRIX="${PREPUSH_MATRIX:-1}"
 PREPUSH_FFI="${PREPUSH_FFI:-1}"
 
+# fmt, clippy (-D warnings -D clippy::perf) and rustdoc were already run by `.githooks/pre-commit` on every
+# library commit, which stamps the tree it checked. If HEAD is clean and its tree carries that stamp, the
+# result would be the same: skip them. PREPUSH_LINT=1 forces them (a commit made with --no-verify has no stamp).
+if [ "${PREPUSH_LINT:-auto}" = auto ]; then
+  if [ -z "$(git status --porcelain --untracked-files=no)" ] \
+    && [ -f "target/verify/lint-ok-$(git rev-parse 'HEAD^{tree}')" ]; then
+    PREPUSH_LINT=0
+  else
+    PREPUSH_LINT=1
+  fi
+fi
+if [ "$PREPUSH_LINT" = 1 ]; then
 echo "► cargo fmt --check"
 cargo fmt --check
 
@@ -33,6 +45,9 @@ cargo clippy --workspace --all-targets --features full,internal-testing --no-dep
 
 echo "► cargo doc (full features)"
 RUSTDOCFLAGS="-D warnings" cargo doc -p mfsk-core --no-deps --features full
+else
+  echo "► fmt, clippy, rustdoc: already passed on this tree at commit time (target/verify/lint-ok-*), skipped"
+fi
 
 if [ "$PREPUSH_MATRIX" = 1 ]; then
 echo "► feature matrix (mirrors ci.yml's feature-matrix job)"

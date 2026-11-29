@@ -59,30 +59,26 @@ if [ "$have_update" -eq 0 ]; then
   exit 0
 fi
 
-# Path filter. Anything this gate does not compile or test cannot be made
-# worse by running it: docs, the embedded crates (own toolchain, never in
-# this workspace), bindings, the Tauri GUI, wasm benches. An unknown base
-# (e.g. the remote tip is not fetched) means the full gate.
+# Path filter (scripts/scope.sh, shared with scripts/verify.sh). Anything this gate does not compile or test
+# cannot be made worse by running it: docs, the embedded crates (own toolchain, never in this workspace),
+# bindings, the Tauri GUI, wasm benches. An unknown base (e.g. the remote tip is not fetched) means the full gate.
 #
 #   nothing the gate covers        -> skip
 #   only ffi / hosttest / skimmer  -> fmt + clippy + doc (+ ffi tests if ffi)
 #   mfsk-core, Cargo.*, toolchain, the gate itself -> everything
 if [ "$unknown_base" -eq 0 ]; then
-  lib=0 ffi=0 rust=0
-  while IFS= read -r f; do
-    case "$f" in
-      "") ;;
-      mfsk-core/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|.cargo/*|scripts/pre-push-check.sh|.githooks/*)
-        lib=1; ffi=1; rust=1 ;;
-      mfsk-ffi/*|mfsk-ffi-abi/*) ffi=1; rust=1 ;;
-      hosttest/*|apps/skimmer/core/*|apps/skimmer/cli/*) rust=1 ;;
-    esac
-  done <<< "$changed"
+  eval "$(scripts/scope.sh <<< "$changed")"
   if [ "$rust" -eq 0 ]; then
     echo "==> pre-push: no Rust workspace paths in this push, skipping checks"
     exit 0
   fi
   export PREPUSH_MATRIX="$lib" PREPUSH_FFI="$ffi"
+fi
+
+# `scripts/verify.sh` already ran this very gate on this very commit and stamped it: do not run it again.
+if [ -f "target/verify/passed-$(git rev-parse HEAD)" ]; then
+  echo "==> pre-push: scripts/verify.sh passed on this commit (target/verify/passed-*), not repeating the gate"
+  exit 0
 fi
 
 exec scripts/pre-push-check.sh "$@"
