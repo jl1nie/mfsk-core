@@ -114,6 +114,29 @@ fn direct_cs(audio: &[i16], s0: i64, f: f32) -> Vec<Complex<f32>> {
     let n_sym = <Ft4 as mfsk_core::FrameLayout>::N_SYMBOLS as usize;
     let df = 12_000.0f64 / NSPS as f64;
     let mut cs = vec![Complex::new(0.0f32, 0.0); n_sym * 4];
+    // `FT4_DFT_TAPER=a`: a Tukey window over each symbol (cosine ramps over a/2 of the symbol at both ends; 0 = the rectangular window, the default)
+    static WIN: std::sync::OnceLock<Vec<f64>> = std::sync::OnceLock::new();
+    let win = WIN.get_or_init(|| {
+        let a: f64 = std::env::var("FT4_DFT_TAPER")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0);
+        let r = (a * NSPS as f64 / 2.0).round() as usize;
+        (0..NSPS)
+            .map(|n| {
+                if r == 0 {
+                    1.0
+                } else if n < r {
+                    0.5 * (1.0 - (std::f64::consts::PI * (n as f64 + 0.5) / r as f64).cos())
+                } else if n >= NSPS - r {
+                    0.5 * (1.0
+                        - (std::f64::consts::PI * ((NSPS - 1 - n) as f64 + 0.5) / r as f64).cos())
+                } else {
+                    1.0
+                }
+            })
+            .collect()
+    });
     for k in 0..n_sym {
         let start = s0 + (k * NSPS) as i64;
         if start < 0 || start as usize + NSPS > audio.len() {
@@ -128,7 +151,7 @@ fn direct_cs(audio: &[i16], s0: i64, f: f32) -> Vec<Complex<f32>> {
             let w = -2.0 * std::f64::consts::PI * (f64::from(f) + t as f64 * df) / 12_000.0;
             let (mut re, mut im) = (0.0f64, 0.0f64);
             for n in 0..NSPS {
-                let x = f64::from(audio[start as usize + n]);
+                let x = f64::from(audio[start as usize + n]) * win[n];
                 let ph = w * n as f64;
                 re += x * ph.cos();
                 im += x * ph.sin();
@@ -1195,6 +1218,98 @@ fn ft4_cells_nsync_gate() {
             "gate nsync > {g:>2}: noise entries {:.2} per slot, decoding candidates kept {:.1} %",
             noise.iter().filter(|&&x| x > g).count() as f64 / 100.0,
             100.0 * hit.iter().filter(|&&x| x > g).count() as f64 / hit.len() as f64
+        );
+    }
+}
+
+/// Where the cells path loses a weak target with a neighbour 20 dB louder `delta` Hz above (section 7): per trial, does the top-30 search hold a candidate within one bin (10.4 Hz) of the target's carrier, what is its `nsync` after the refinement, does the ladder give the target; and the same for the strongest candidate inside the neighbour's band, to see what the search put first.
+#[test]
+#[ignore = "tier C: a few minutes; run with --ignored --nocapture"]
+fn ft4_cells_adjacent_station_by_stage() {
+    use common::channel::AwgnChannel;
+    use mfsk_core::Mode;
+    use mfsk_core::encoder::{TxAudio, encode};
+    let (hop, step, nf) = (288usize, 144i64, 1i32);
+    let trials: u64 = std::env::var("FT4_ADJ_TRIALS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(40);
+    let (target, neigh) = ("CQ JL1NIE PM95", "CQ K1ABC FN42");
+    let tx_t = encode(Mode::Ft4, target).unwrap();
+    let tx_n = encode(Mode::Ft4, neigh).unwrap();
+    let start = tx_t.tx_buffer_start(12_000);
+    let amp_t = 1000.0f32;
+    let sigma = (amp_t * amp_t / 2.0 * 6000.0 / 2500.0 / 10f32.powf(-12.0 / 10.0)).sqrt();
+    for delta in [100.0f32, 200.0] {
+        // [search holds a candidate near the carrier, ... refined nsync > 11, ladder decodes the target, nsync sum, target rank sum]
+        let res: Vec<(bool, bool, bool, u32, usize)> = (0..trials)
+            .into_par_iter()
+            .map(|seed| {
+                let mut f = vec![0.0f32; 72_576];
+                let shift = (seed as usize % 7) * 200;
+                for (i, x) in tx_t
+                    .synthesize(&TxAudio::new(12_000, 1500.0).amplitude(amp_t))
+                    .iter()
+                    .enumerate()
+                {
+                    f[start + shift + i] += x;
+                }
+                for (i, x) in tx_n
+                    .synthesize(&TxAudio::new(12_000, 1500.0 + delta).amplitude(amp_t * 10.0))
+                    .iter()
+                    .enumerate()
+                {
+                    f[start + shift / 2 + i] += x;
+                }
+                AwgnChannel::new(sigma, seed).apply(&mut f);
+                let audio: Vec<i16> = f
+                    .iter()
+                    .map(|&x| x.round().clamp(-32768.0, 32767.0) as i16)
+                    .collect();
+                let db: Vec<Vec<f32>> = rows(&audio, hop, 300)
+                    .into_iter()
+                    .map(|r| r.into_iter().map(|p| 10.0 * (p + 1e-3).log10()).collect())
+                    .collect();
+                let cands = cells_search(&db, 30, hop);
+                let mut near = false;
+                let (mut gate_ok, mut decoded, mut ns_best, mut rank) =
+                    (false, false, 0u32, 99usize);
+                for (rk, (b, r0, _)) in cands.iter().enumerate() {
+                    let fc = *b as f32 * BIN_HZ;
+                    if (fc - 1500.0).abs() > BIN_HZ * 1.2 {
+                        continue;
+                    }
+                    near = true;
+                    rank = rank.min(rk);
+                    let (s0, fq) = refine(&audio, *b, *r0, step, hop, nf);
+                    let cs = direct_cs(&audio, s0, fq as f32);
+                    let ns = sync_quality::<Ft4>(&cs);
+                    ns_best = ns_best.max(ns);
+                    gate_ok |= ns > 11;
+                    if ns > SYNC_Q_MIN && ladder_message(&cs, ns).is_some_and(|m| m == target) {
+                        decoded = true;
+                    }
+                }
+                (near, gate_ok, decoded, ns_best, rank)
+            })
+            .collect();
+        let n =
+            |g: fn(&(bool, bool, bool, u32, usize)) -> bool| res.iter().filter(|r| g(r)).count();
+        let mut ns: Vec<u32> = res.iter().filter(|r| r.0).map(|r| r.3).collect();
+        ns.sort_unstable();
+        eprintln!(
+            "neighbour +{delta:.0} Hz, {trials} trials: the search holds a candidate near the target {} | its refined nsync > 11 {} | the ladder decodes it {} | nsync median {} (min {}, max {}) | best rank among the 30: median {}",
+            n(|r| r.0),
+            n(|r| r.1),
+            n(|r| r.2),
+            ns.get(ns.len() / 2).copied().unwrap_or(0),
+            ns.first().copied().unwrap_or(0),
+            ns.last().copied().unwrap_or(0),
+            {
+                let mut v: Vec<usize> = res.iter().filter(|r| r.0).map(|r| r.4).collect();
+                v.sort_unstable();
+                v.get(v.len() / 2).copied().unwrap_or(99)
+            }
         );
     }
 }
