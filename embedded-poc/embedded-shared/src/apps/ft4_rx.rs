@@ -1699,8 +1699,14 @@ mod cells_flow {
         DFT_SCRATCH_F32, DftScratch, Ft4CellsCand, Ft4CellsOptions, Ft4CellsProducer, Ft4CellsWorker, ft4_gain_shift_for_peak, search,
     };
 
-    /// Stack of the core-1 worker (the ladder on top of the DFT; its high-water mark is logged).
-    const CELLS_WORKER_STACK: u32 = 12 * 1024;
+    /// Stack of the core-1 worker (the ladder on top of the DFT; 3.8 kB used of 12 on the first run; its high-water mark is logged).
+    const CELLS_WORKER_STACK: u32 = 8 * 1024;
+
+    /// The core-1 worker, made once and kept: made per slot and deleting itself, it failed to start every other slot (its last
+    /// stack not yet given back, the largest internal block 10 752 B against 12 288, first F3 run).
+    static WORKER: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(core::ptr::null_mut());
+    /// The slot's `Shared` for the worker, set before each wake-up.
+    static JOB: AtomicPtr<Shared> = AtomicPtr::new(core::ptr::null_mut());
 
     /// The two cores' DFT memory, allocated once (internal DRAM, else PSRAM), never freed.
     static SCRATCH: [AtomicPtr<f32>; 2] = [AtomicPtr::new(core::ptr::null_mut()), AtomicPtr::new(core::ptr::null_mut())];
@@ -1776,14 +1782,47 @@ mod cells_flow {
         s.took[core].store(took, Ordering::Relaxed);
     }
 
-    extern "C" fn worker(arg: *mut core::ffi::c_void) {
-        // SAFETY: `decode_slot_cells` waits for `done`
-        let s: &Shared = unsafe { &*(arg as *const Shared) };
-        run(s, 1);
-        let hw = unsafe { esp_idf_svc::sys::uxTaskGetStackHighWaterMark(core::ptr::null_mut()) };
-        s.stack_hw.store(hw, Ordering::Relaxed);
-        s.done.store(true, Ordering::Release);
-        unsafe { esp_idf_svc::sys::vTaskDelete(core::ptr::null_mut()) };
+    extern "C" fn worker(_arg: *mut core::ffi::c_void) {
+        loop {
+            // SAFETY: FreeRTOS calls; the notification is the slot's wake-up
+            unsafe { esp_idf_svc::sys::ulTaskGenericNotifyTake(0, 1, u32::MAX) };
+            let job = JOB.load(Ordering::Acquire);
+            if job.is_null() {
+                continue;
+            }
+            // SAFETY: `decode_slot_cells` set `JOB` to its `Shared` and waits for `done` before its frame goes
+            let s: &Shared = unsafe { &*job };
+            run(s, 1);
+            let hw = unsafe { esp_idf_svc::sys::uxTaskGetStackHighWaterMark(core::ptr::null_mut()) };
+            s.stack_hw.store(hw, Ordering::Relaxed);
+            s.done.store(true, Ordering::Release);
+        }
+    }
+
+    /// The worker's handle, made on first use; null if it could not be made.
+    fn worker_handle() -> *mut core::ffi::c_void {
+        let h = WORKER.load(Ordering::Acquire);
+        if !h.is_null() {
+            return h;
+        }
+        let mut handle: esp_idf_svc::sys::TaskHandle_t = core::ptr::null_mut();
+        // SAFETY: a task that lives for the program
+        let ok = unsafe {
+            esp_idf_svc::sys::xTaskCreatePinnedToCore(
+                Some(worker),
+                c"ft4_cells1".as_ptr(),
+                CELLS_WORKER_STACK,
+                core::ptr::null_mut(),
+                5,
+                &mut handle,
+                1,
+            )
+        } == 1;
+        if !ok {
+            return core::ptr::null_mut();
+        }
+        WORKER.store(handle as *mut core::ffi::c_void, Ordering::Release);
+        handle as *mut core::ffi::c_void
     }
 
     /// Decode a captured slot with the cells flow, stopping at `budget_ms` after its close: the producer's last rows, the search's
@@ -1819,18 +1858,21 @@ mod cells_flow {
             busy_us: [AtomicI32::new(0), AtomicI32::new(0)],
             took: [AtomicUsize::new(0), AtomicUsize::new(0)],
         };
-        // SAFETY: `shared` outlives the worker: this frame waits for `done` below
-        let created = unsafe {
-            esp_idf_svc::sys::xTaskCreatePinnedToCore(
-                Some(worker),
-                c"ft4_cells1".as_ptr(),
-                CELLS_WORKER_STACK,
-                &shared as *const Shared as *mut core::ffi::c_void,
-                5,
-                core::ptr::null_mut(),
-                1,
-            )
-        } == 1;
+        let h = worker_handle();
+        let created = !h.is_null();
+        if created {
+            JOB.store(&shared as *const Shared as *mut Shared, Ordering::Release);
+            // SAFETY: the worker's handle; `shared` outlives its use (this frame waits for `done` below)
+            unsafe {
+                esp_idf_svc::sys::xTaskGenericNotify(
+                    h as esp_idf_svc::sys::TaskHandle_t,
+                    0,
+                    0,
+                    esp_idf_svc::sys::eNotifyAction_eIncrement,
+                    core::ptr::null_mut(),
+                )
+            };
+        }
         if !created {
             log::warn!("ft4_rx cells: the core-1 worker did not start; one core");
         }
@@ -1838,6 +1880,7 @@ mod cells_flow {
         while created && !shared.done.load(Ordering::Acquire) {
             unsafe { esp_idf_svc::sys::vTaskDelay(1) };
         }
+        JOB.store(core::ptr::null_mut(), Ordering::Release);
         let loop_us = now_us() - t_loop;
         let started = shared.next.load(Ordering::Acquire).min(cands.len());
         let mut out: Vec<Ft4Decode> = Vec::new();
