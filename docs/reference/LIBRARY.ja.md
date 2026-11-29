@@ -1160,7 +1160,7 @@ RMS ゲート（`wsprd.c:1400-1408`）、表示の 2 つの制限（11〜12 文�
 `wspr_spots.txt` の行を `WsprResult`、ファイルの日付と時刻、MHz のダイヤル（`-e` では `dialfreq - e * 1e-6`）からバイト単位で
 一致して整形する（`wsprd.c:1577-1594`）。`in_wsprd_order` は `wsprd` と同じ順に並べる。v3.3.0-beta6 に対してバイト一致: golden の
 全オプション組と、表を事前に読み込んだ `-o 0..5`、および Type 3 の置き換え信号・13 バイト制限・`-B -e` の合成録音
-（`tests/wsprd_beta6_parity.rs`、`docs/notes/WSPRD_PARITY.md`）。
+（`tests/wsprd_parity.rs`、`docs/notes/WSPRD_PARITY.md`）。
 
 **WSPR** はスロットを wsprd と同じ 375 Hz ベースバンドにデシメートし、そこで wsprd 自身の
 粗探索と 3 回のデコードパスを走らせる。共有の FT 系パイプラインとはステージ構成が異なる。

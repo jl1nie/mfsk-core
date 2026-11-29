@@ -1232,7 +1232,7 @@ keeps: `sync`, `pass`, `blocksize`, `jitter`, `decode_type`, `nhardmin`, `cycles
 (`wsprd.c:1577-1594`) from a `WsprResult`, the file's date and time and the dial in MHz (`dialfreq - e * 1e-6` with `-e`);
 `in_wsprd_order` sorts as `wsprd` does. Measured against v3.3.0-beta6, byte-equal: the golden under every option set and
 `-o 0..5` with a preloaded table, and synthetic recordings for the Type 3 replica, the 13-byte limit and `-B -e`
-(`tests/wsprd_beta6_parity.rs`, `docs/notes/WSPRD_PARITY.md`).
+(`tests/wsprd_parity.rs`, `docs/notes/WSPRD_PARITY.md`).
 
 **WSPR** decimates the slot to wsprd's 375 Hz baseband and runs
 wsprd's own coarse search and three decode passes there, rather than

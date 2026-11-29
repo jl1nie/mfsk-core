@@ -10,7 +10,7 @@
 //! printed frequency ([`in_wsprd_order`]).
 //!
 //! Measured against the vendored `wsprd` v3.3.0-beta6 output on the golden by
-//! `tests/wsprd_beta6_parity.rs`.
+//! `tests/wsprd_parity.rs`.
 
 use alloc::format;
 use alloc::string::String;

@@ -2,7 +2,7 @@
 //! v3.3.0-beta6 prints for the options it takes, on the golden
 //! `embedded-poc/assets/golden/wspr/150426_0918.wav`.
 //!
-//! One test per case of `tests/fixtures/wsprd_beta6/` (regenerate with
+//! One test per case of `tests/fixtures/wsprd/` (regenerate with
 //! `scripts/wsprd/gen_fixtures.sh`). Each reads the case's `args` (a `wsprd` command line), turns
 //! it into [`WsprExtras`] the way the C parses it (`wsprd.c:859-918`), decodes through
 //! `Decoder<Wspr>`, formats through [`mfsk_core::wspr::wsprd_fmt`] and asserts the three text
@@ -81,12 +81,9 @@ fn source(case: &str) -> Option<(Audio, &'static str, &'static str)> {
 }
 
 fn fixture(case: &str, file: &str) -> PathBuf {
-    PathBuf::from(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/wsprd_beta6"
-    ))
-    .join(case)
-    .join(file)
+    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/wsprd"))
+        .join(case)
+        .join(file)
 }
 
 fn read(case: &str, file: &str) -> Option<String> {

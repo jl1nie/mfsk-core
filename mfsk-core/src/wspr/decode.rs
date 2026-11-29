@@ -1138,7 +1138,7 @@ pub(crate) enum OsdSel {
     /// run: the final pass only, an order-2 sweep over the float soft symbols (`wspr::osd`),
     /// gated on the callsign table. **A deliberate divergence from `wsprd -o 4`** (CLAUDE.md
     /// §2.1), which runs `osdwspr` depth 4 on the quantised symbols at every rung of every pass;
-    /// measured against `wsprd`, this OSD matches none of `-o 0..5` (`tests/wsprd_beta6_parity.rs`,
+    /// measured against `wsprd`, this OSD matches none of `-o 0..5` (`tests/wsprd_parity.rs`,
     /// `docs/notes/WSPRD_PARITY.md`). `OsdSel::Wsprd` is the faithful one.
     Legacy,
     /// `-o -1`, `wsprd`'s default: none.

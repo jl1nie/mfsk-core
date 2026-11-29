@@ -40,12 +40,12 @@ and `osdwspr` (`wspr::osdwspr::tests`); each was seen to fail with its change ta
 ## B2: WSPR's `-e` applied once (`0d77a1b5a`; ported)
 
 `wspr/decode.rs`: the window is shifted by `-e` before the first search and no longer again before every later pass. The three cases below that it explains (`f_e45`, `far_e10`,
-`far_B_e10`) are beta11's in `tests/fixtures/wsprd_beta6/` (`SOURCE` says so): they **failed before the change and pass after it**, the other 29 parity cases did not move.
+`far_B_e10`) are beta11's in `tests/fixtures/wsprd/` (`SOURCE` says so): they **failed before the change and pass after it**, the other 29 parity cases did not move.
 
 ## WSPR against beta11's `wsprd`
 
 `scripts/wsprd/gen_fixtures.sh` run with beta11's `wsprd` (its own procedure: the hash table of `f` seeds the `pre*` cases, `t3*` and `far*` run on the synthetic
-recordings of `gen_wsprd_t3_wav`): **24 of the 28 cases are identical to `wsprd_beta6`**. The four that are not:
+recordings of `gen_wsprd_t3_wav`): **24 of the 28 cases are identical to beta6's. The four that are not:
 
 | case | beta6 -> beta11 | cause |
 |---|---|---|
@@ -56,7 +56,7 @@ recordings of `gen_wsprd_t3_wav`): **24 of the 28 cases are identical to `wsprd_
 (An earlier quick comparison that ran the cases without the seeded tables and synthetic recordings showed 12 differing: that was the harness, not beta11.)
 B3 (`f28bd7b43`, one C packer, malformed messages refused) has no golden case: it shows in `wspr_pack_rc1.tsv`-style packing fixtures.
 
-**Sizes.** B2: remove the per-pass `shift_window` (one line) and rebuild `f_e45`, `far_e10`, `far_B_e10` from beta11.  The WSPR golden directory `tests/fixtures/wsprd_beta6/` now holds beta11's output for every case (`SOURCE` says which; 24 of the 28 original cases are byte-identical between beta6 and beta11); its rename to `wsprd` / `wsprd_parity.rs` is the last cleanup of the audit.
+**Sizes.** B2: remove the per-pass `shift_window` (one line) and rebuild `f_e45`, `far_e10`, `far_B_e10` from beta11.  The WSPR golden directory `tests/fixtures/wsprd/` now holds beta11's output for every case (`SOURCE` says which; 24 of the 28 original cases are byte-identical between beta6 and beta11); its rename to `wsprd` / `wsprd_parity.rs` is the last cleanup of the audit.
 
 ## A2: the fifth demodulation trial, the seven-symbol fading likelihood (`b7cf7fdf7`, `184381a6f`; ported)
 
@@ -85,7 +85,7 @@ as plain `wsprd` by beta6's, beta11's and this port):
 | all | 200 | 120 | **134** | **134** | 0 / 0 / 0 |
 
 The port equals beta11 on **every** one of the 200 recordings; the 14 that beta11 decodes and beta6 does not, it decodes too. Sixty noise-only slots (`WSPR_FADE_SNRS=-90`): 0 decodes in all three. The 33 parity cases of
-`wsprd_beta6_parity` are unchanged (A2 does not touch the 24 beta6 / beta11 identical cases above), and one is new: **`fade`** (`wspr_t3::build_fade(1, 75)`: `K1ABC FN42 37` under a slow random amplitude envelope, integer
+`wsprd_parity` are unchanged (A2 does not touch the 24 beta6 / beta11 identical cases above), and one is new: **`fade`** (`wspr_t3::build_fade(1, 75)`: `K1ABC FN42 37` under a slow random amplitude envelope, integer
 noise, no libm), where beta11's `wsprd` decodes `K1ABC FN42 37` at -31 dB and beta6's does not; of 64 such recordings (4 levels, 16 seeds) beta11 decodes 10 that beta6 does not, **the port equals beta11 on all 64**.
 `fade` is the **wiring** guard: with the fifth rung taken out it fails (checked).
 

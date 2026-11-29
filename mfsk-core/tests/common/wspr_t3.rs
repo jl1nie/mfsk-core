@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! The synthetic recording behind the `t3` cases of `tests/wsprd_beta6_parity.rs`, one function
+//! The synthetic recording behind the `t3` cases of `tests/wsprd_parity.rs`, one function
 //! shared by the test (which builds it in memory) and by `examples/gen_wsprd_t3_wav.rs` (which
 //! writes it for `scripts/wsprd/gen_fixtures.sh` to hand to `wsprd`), so `wsprd`'s fixtures and
 //! the test read the same samples without a 2.9 MB WAV in the tree.
@@ -11,7 +11,7 @@
 //! platform's libm touches it; the two waveforms are the crate's own synthesiser, rounded to `i16`
 //! (its oscillator is the crate's own f32 polynomial, `engine/dsp/nco.rs`; the one libm call is the
 //! ramp's `cos`, `engine/dsp/envelope.rs:98`, on a few hundred samples). Any change to the synthesiser
-//! or the envelope changes these samples: `tests/wsprd_beta6_parity.rs` pins their hash, so that
+//! or the envelope changes these samples: `tests/wsprd_parity.rs` pins their hash, so that
 //! shows up as "rerun gen_fixtures.sh", not as a decoder regression.
 
 use mfsk_core::engine::tx::synthesize;
@@ -71,7 +71,7 @@ pub fn build_noise(seed: u32) -> Vec<i16> {
 
 /// A third recording kind, `fade`: one `K1ABC FN42 37` at 1500 Hz from 1 s in, whose amplitude `amp` follows a slow random envelope (a random gain in 0.15..1.85 every 3 s,
 /// interpolated linearly: integer draws and `f32` arithmetic, no libm), in noise of the same integer generator seeded by `seed`. The channel the fifth demodulation trial of
-/// beta11 (the seven-symbol fading likelihood, `wspr::demod::fading_bit_metrics`) is built for; the recordings `tests/wsprd_beta6_parity.rs` pins beta11's `wsprd` output of.
+/// beta11 (the seven-symbol fading likelihood, `wspr::demod::fading_bit_metrics`) is built for; the recordings `tests/wsprd_parity.rs` pins beta11's `wsprd` output of.
 pub fn build_fade(seed: u32, amp: f32) -> Vec<i16> {
     let mut rng = Xorshift(0x9E37_79B9 ^ seed.wrapping_mul(0x85EB_CA6B) | 1);
     let knots: Vec<f32> = (0..(SECONDS / 3 + 2))

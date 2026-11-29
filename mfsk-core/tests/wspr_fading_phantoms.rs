@@ -4,7 +4,7 @@
 //!
 //! - six noise-only slots decode **nothing**;
 //! - the `fade` recording (`K1ABC FN42 37` under a slow random amplitude envelope, near -31 dB) decodes **exactly that message, once**, and nothing else. (Through these extras the
-//!   OSD finds it with or without the fifth trial: **this guards precision, not the wiring**; the wiring is `wsprd_beta6_parity`'s `fade` case, where beta6's four trials do not decode
+//!   OSD finds it with or without the fifth trial: **this guards precision, not the wiring**; the wiring is `wsprd_parity`'s `fade` case, where beta6's four trials do not decode
 //!   it and beta11's five do.)
 //!
 //! Measured when the trial was ported (`docs/notes/WSJTX_BETA11_PORT.md`): through these extras 200 faded recordings gave 176 decodes of the message and 0 other lines, 60 noise-only

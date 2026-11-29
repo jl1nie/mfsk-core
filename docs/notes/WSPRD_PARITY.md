@@ -2,8 +2,8 @@
 
 Goal: through the public API (`Decoder<Wspr>` + `WsprExtras`, `wspr::wsprd_fmt`) reproduce column for column what upstream
 `wsprd` v3.3.0-beta6 prints for its options. Oracle: the binary of `scripts/wsprd/build_wsprd.sh`; fixtures
-`mfsk-core/tests/fixtures/wsprd_beta6/<case>/` from `scripts/wsprd/gen_fixtures.sh`, golden
-`embedded-poc/assets/golden/wspr/150426_0918.wav`. Test: `mfsk-core/tests/wsprd_beta6_parity.rs` (tier B; stdout,
+`mfsk-core/tests/fixtures/wsprd/<case>/` from `scripts/wsprd/gen_fixtures.sh`, golden
+`embedded-poc/assets/golden/wspr/150426_0918.wav`. Test: `mfsk-core/tests/wsprd_parity.rs` (tier B; stdout,
 `ALL_WSPR.TXT`, `wspr_spots.txt`, `hashtable.txt` byte-equal, which is also the precision check).
 
 ## What matched first try, and what did not
@@ -44,7 +44,7 @@ selection under a window is wsprd's (first 200 maxima in frequency order, then `
 
 ## Mutations: each case seen to fail
 
-Run with the final tree, one mutation at a time, `cargo test --release --test wsprd_beta6_parity`; "red" are the failing cases.
+Run with the final tree, one mutation at a time, `cargo test --release --test wsprd_parity`; "red" are the failing cases.
 
 | knob | mutation | red |
 |---|---|---|

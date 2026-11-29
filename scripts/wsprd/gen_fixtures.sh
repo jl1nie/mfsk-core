@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regenerate mfsk-core/tests/fixtures/wsprd_beta6/: what upstream `wsprd` (built by build_wsprd.sh)
+# Regenerate mfsk-core/tests/fixtures/wsprd/: what upstream `wsprd` (built by build_wsprd.sh)
 # writes for the vendored golden embedded-poc/assets/golden/wspr/150426_0918.wav, once per option set.
 # Each case directory holds `args` (the options, one line), `stdout.txt`, `ALL_WSPR.TXT`,
 # `wspr_spots.txt`, `hashtable.txt` (absent for -H, as wsprd writes none) and `exit`.
@@ -17,7 +17,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$HERE/../.." && pwd)"
 WSPRD="$(realpath "${1:-$REPO_ROOT/target/wsprd-v3.3.0-beta6/wsprd}")"
 WAV="$REPO_ROOT/embedded-poc/assets/golden/wspr/150426_0918.wav"
-OUT="$REPO_ROOT/mfsk-core/tests/fixtures/wsprd_beta6"
+OUT="$REPO_ROOT/mfsk-core/tests/fixtures/wsprd"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 # name | options (wsprd's own spelling) | seed case (optional)
 CASES=(
