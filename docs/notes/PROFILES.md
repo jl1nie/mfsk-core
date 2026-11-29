@@ -177,8 +177,8 @@ the real sink at real time, WiFi up) unless it says host; the design note sectio
 | stacks (PSRAM) | decode 48 kB, late 40 kB (36j) | slot 22 kB, worker 18 kB, from the OSD-depth-3 chain (FT4 section 18) |
 | after the end | **439-446 ms** (36e, 36j) | **604 ms** median, 980 at most (FT4 section 18) |
 | decodes | ~12 a slot on `qso3_busy`, the late path +2 at 3.9-4.0 s | 14 a slot on the WSJT-X sample (jt9's 14: 11 of them + the 3 above 2 700 Hz) |
-| internal DRAM, USB host on battery, no radio | 63.5 kB free, largest block 26.6 kB (36j) | **not measured since the stacks moved to PSRAM** (27.7-43.9 kB before, FT4 section 14) |
-| not shown | a radio (a device's attach ~21 kB), a band busier than one looped slot | a radio, the USB host mode with this build, a busy band (no FT4 recording of one exists) |
+| internal DRAM, USB host on battery, no radio | 63.5 kB free, largest block 26.6 kB (36j) | **39.4-39.9 kB** free after the decode (43.8 at the slot's end), largest block **10.8 kB**, flat over 37 slots (FT4 section 19): a device's attach (~21 kB) would leave ~18 kB against the 15.8 kB floor |
+| not shown | a radio (a device's attach ~21 kB), a band busier than one looped slot | a radio (the margin above: ~3 kB, and no block over 10.8 kB), a busy band (no FT4 recording of one exists) |
 
 **What the two share and where they differ.** Both make their spectra during capture, search byte cells, and run the faithful ladder on
 the few candidates the search returns; both keep hot arrays in internal DRAM and compute stacks in PSRAM, and both deal work to two cores
@@ -204,5 +204,4 @@ anything older than `PENDING_TTL` (2 own periods); a full queue drops the oldest
 **Status of the 2026-11-27 work list.** Done: the `Activator` wired to the cells flow (`qso_activator::QsoStep`, `push_heard` from the late
 path); the cells flow in the app (producer, emit, search, the window over two cores, the capped OSD pass); the late path (started first,
 stacks in PSRAM, section 36). **Open**: parity against the old S3 flow and its deletion (section 9: `ft8-cells-flow` is still a feature,
-the old flow the default); a radio for both flows (the attach's internal DRAM, the real emit time, transmit); for FT4, the USB host mode with
-this build and a busy-band recording for its SIC. Decisions closed: D4 (FT8's late SIC stays in P0), K = 6, D8. Open: D1-D3, D5-D7.
+the old flow the default); a radio for both flows (the attach's internal DRAM, the real emit time, transmit); for FT4, a busy-band recording for its SIC. Decisions closed: D4 (FT8's late SIC stays in P0), K = 6, D8. Open: D1-D3, D5-D7.

@@ -368,3 +368,14 @@ Measured (SIC on, 33 slots): no panic, the longest slot 954 ms of 1 025; stacks 
 The shipped configuration (SIC off, these stacks and rules, AP, the screen above the decode; 18 slots, log
 `m5stack-cores3-app/logs/ft4_cells_ship_2026-11-30.log`): no panic, 14 decodes in 17 slots and 13 in one, the slot 604 ms after the close
 (median; 980 at most), the loop 439 ms, stacks 14.3 / 14.0 kB free, internal DRAM free flat at 62.6 kB.
+
+## 19. The USB host mode with the shipped build (2026-11-30; battery, no radio, the SIM feed, UDP log `m5stack-cores3-app/logs/ft4_cells_host_udp_2026-11-30.log`)
+
+Predicted from section 14's 27.7-43.9 kB (internal stacks, the leak) and the peripheral mode's +11.8 kB since: 40-56 kB free, the largest
+block 10-27 kB. **Measured** (37 slots after `host_mode=true`, `start_host: host+class driver installed OK`): internal DRAM free after the
+decode **39.4-39.9 kB** (median 39.4), at the slot's end 43.8 kB, the largest block **10 752 B in every slot**; flat, no leak; the slot
+570 ms after the close (median, 591 at most), 14 decodes in 36 slots and 13 in one, no panic, the worker's stack 14.0 kB free at the
+lowest. Against a device's attach (~21 kB, `FT8_WINDOW_AND_COARSE_DESIGN.md` section 36i, an estimate) that leaves about 18 kB over the
+15.8 kB floor: **~3 kB of margin**, and nothing larger than 10.8 kB in one block; FT8's cells flow keeps ~53 kB there. Only a radio shows
+the attach itself. Six stale UDP listeners from the day before were found on the port (each takes datagrams away from the others); this
+run had one, section 14's host-mode figures may have been read with gaps.
