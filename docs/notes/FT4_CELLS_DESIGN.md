@@ -274,3 +274,12 @@ given back: the largest internal block 10 752 B against a 12 288 B stack), those
 and woken by a task notification each slot (`_c_`: 30 of 30 on both cores in every slot).
 
 Not yet: the USB host mode (the DRAM floor with a radio), a real band.
+
+**The USB host mode on battery, no radio** (`host_mode=true`, the SIM feed, UDP log): 14 decodes in 504-524 ms every slot, no failure,
+but internal DRAM free **27.7-43.9 kB (largest block 7.7-10.8 kB)**: with a device's attach (about 21 kB, `FT8_WINDOW_AND_COARSE_DESIGN.md`
+section 36i) about 7 kB, under the 15.8 kB floor (an estimate). Moving the DFT memory to PSRAM was proposed and **withdrawn**: it is hot data
+(the bench's runs 2 and 3: +46 % a candidate in PSRAM), two cores' 41 kB in PSRAM would exceed the 32 kB data cache they share
+(`ESP32S3_TWO_CORE_BEHAVIOUR.md`: x36 measured for that shape), and FT8's rule is hot arrays internal, stacks to PSRAM (section 36j: +6 %).
+**Next run, predictions before it**: the slot task's 10 kB and the core-1 worker's 8 kB stacks in PSRAM (`xTaskCreatePinnedToCoreWithCaps`;
+neither writes flash, neither is deleted): internal free +18 kB (minimum ~45 kB), a slot ~535 ms (+5 %, the stacks' measured cost on FT8
+and JTTY), 14 decodes, both stacks at PSRAM addresses.

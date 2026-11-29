@@ -1745,6 +1745,8 @@ mod cells_flow {
         done_at_us: *const AtomicI32,
         done: AtomicBool,
         stack_hw: AtomicU32,
+        /// An address on the core-1 worker's stack (PSRAM is 0x3C00_0000..0x3E00_0000), logged.
+        stack_at: AtomicUsize,
         busy_us: [AtomicI32; 2],
         took: [AtomicUsize; 2],
     }
@@ -1792,6 +1794,8 @@ mod cells_flow {
             }
             // SAFETY: `decode_slot_cells` set `JOB` to its `Shared` and waits for `done` before its frame goes
             let s: &Shared = unsafe { &*job };
+            let here = 0u8;
+            s.stack_at.store(&here as *const u8 as usize, Ordering::Relaxed);
             run(s, 1);
             let hw = unsafe { esp_idf_svc::sys::uxTaskGetStackHighWaterMark(core::ptr::null_mut()) };
             s.stack_hw.store(hw, Ordering::Relaxed);
@@ -1807,8 +1811,10 @@ mod cells_flow {
         }
         let mut handle: esp_idf_svc::sys::TaskHandle_t = core::ptr::null_mut();
         // SAFETY: a task that lives for the program
+        // the stack in PSRAM (the worker computes only, and is never deleted): 8 kB back to internal DRAM, which a radio's USB host
+        // needs (FT4_CELLS_DESIGN.md section 14); its hot data, the DFT memory, stays internal
         let ok = unsafe {
-            esp_idf_svc::sys::xTaskCreatePinnedToCore(
+            esp_idf_svc::sys::xTaskCreatePinnedToCoreWithCaps(
                 Some(worker),
                 c"ft4_cells1".as_ptr(),
                 CELLS_WORKER_STACK,
@@ -1816,6 +1822,7 @@ mod cells_flow {
                 5,
                 &mut handle,
                 1,
+                esp_idf_svc::sys::MALLOC_CAP_SPIRAM | esp_idf_svc::sys::MALLOC_CAP_8BIT,
             )
         } == 1;
         if !ok {
@@ -1855,6 +1862,7 @@ mod cells_flow {
             done_at_us: done_at.as_ptr(),
             done: AtomicBool::new(false),
             stack_hw: AtomicU32::new(0),
+            stack_at: AtomicUsize::new(0),
             busy_us: [AtomicI32::new(0), AtomicI32::new(0)],
             took: [AtomicUsize::new(0), AtomicUsize::new(0)],
         };
@@ -1916,7 +1924,7 @@ mod cells_flow {
             )
         };
         log::info!(
-            "ft4_rx cells: {} rows, the last at close {} ms, search {} ms ({} candidates), loop {} ms | core0 {} ms/{} cand, core1 {} ms/{} cand | {} decodes, {intime} by {REPLY_DEADLINE_MS} ms, the last {last_ms} ms | worker stack {} B free of {CELLS_WORKER_STACK} | DFT memory internal {:?} | internal free {free_int} largest {largest_int}",
+            "ft4_rx cells: {} rows, the last at close {} ms, search {} ms ({} candidates), loop {} ms | core0 {} ms/{} cand, core1 {} ms/{} cand | {} decodes, {intime} by {REPLY_DEADLINE_MS} ms, the last {last_ms} ms ",
             producer.rows(),
             (t_search - t_fin) / 1_000,
             (t_loop - t_search) / 1_000,
@@ -1927,7 +1935,12 @@ mod cells_flow {
             b[1] / 1_000,
             took[1],
             out.len(),
+        );
+        // short, so a UDP datagram carries it whole
+        log::info!(
+            "ft4_rx cells mem: internal free {free_int} largest {largest_int} | worker stack {} B free of {CELLS_WORKER_STACK} at {:#x} | DFT internal {:?}",
             shared.stack_hw.load(Ordering::Relaxed),
+            shared.stack_at.load(Ordering::Relaxed),
             [SCRATCH_INTERNAL[0].load(Ordering::Relaxed), SCRATCH_INTERNAL[1].load(Ordering::Relaxed)],
         );
         SlotOutcome {

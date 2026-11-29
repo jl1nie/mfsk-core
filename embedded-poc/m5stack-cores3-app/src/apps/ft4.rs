@@ -305,6 +305,22 @@ extern "C" fn slot_task_entry(_arg: *mut core::ffi::c_void) {
 
 fn spawn_slot_task() {
     let created = unsafe {
+        // the cells flow (`ft4-cells-flow`): the stack in PSRAM, the 10 kB back to internal DRAM, as FT8's decode task (the loop writes no
+        // flash: `publish_slot` queues to `storage`; FT4_CELLS_DESIGN.md section 14)
+        #[cfg(feature = "ft4-cells-flow")]
+        {
+            esp_idf_svc::sys::xTaskCreatePinnedToCoreWithCaps(
+                Some(slot_task_entry),
+                c"ft4_slot".as_ptr(),
+                DECODE_STACK,
+                core::ptr::null_mut(),
+                5,
+                core::ptr::null_mut(),
+                0,
+                esp_idf_svc::sys::MALLOC_CAP_SPIRAM | esp_idf_svc::sys::MALLOC_CAP_8BIT,
+            )
+        }
+        #[cfg(not(feature = "ft4-cells-flow"))]
         esp_idf_svc::sys::xTaskCreatePinnedToCore(
             Some(slot_task_entry),
             c"ft4_slot".as_ptr(),
@@ -332,6 +348,7 @@ fn spawn_slot_task() {
 /// does not notice: it is bit-identical at any block size
 /// (`ft4_savg_builder_matches_whole_slot`).
 fn slot_loop() -> ! {
+    crate::board::log_stack_place("ft4_slot");
     let mut accum = rx::SlotAccum::new();
     let mut block: Vec<i16> = Vec::with_capacity(STAGING_CAP);
 
