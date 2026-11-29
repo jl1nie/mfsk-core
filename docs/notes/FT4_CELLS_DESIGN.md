@@ -152,3 +152,31 @@ before (the serial-recursion shape `reference_fft_loop_interleave_trick` describ
 profile. The tone phasors depend on the carrier only, the same for all 103 symbols: a table per candidate and a dot product per symbol
 and tone (esp-dsp's f32 dot product) would remove the chain; estimated, not measured, about 4 ms for `direct_cs` and 5 ms for `refine`,
 for a table of 18 kB. Also seen: a noise candidate past the gate ran the OSD for 245 ms, so the board flow needs an OSD cap as FT8's has.
+
+## 11. A refinement from the phases of the sync symbols (2026-11-29; `FT4_REFINE=phase` in `ft4_cells_probe.rs::refine_phase`)
+
+**Why FT4 needs per-candidate work at all, where FT8 reads its cells.** FT8 is near-rectangular 8-FSK (GFSK BT 2.0) with 160 ms symbols: one
+symbol's energy (`llra`) is close to the optimum, which a store of magnitudes holds. FT4 is 4-GFSK with **BT 1.0** and 48 ms symbols: the
+Gaussian shaping spreads a symbol over its neighbours, and what recovers it is the multi-symbol coherent metric (nsym 2-4), which needs the
+phase (E1: without it half the decodes at the edge go). A magnitude store has no phase, so FT4 computes complex symbol spectra per
+candidate from the audio; that is the cost section 10 measured, and the refinement (9 hypotheses) was the larger half.
+
+**The estimator.** FT4 keeps its phase across symbols and a symbol is a whole number of cycles of every tone (`df x 576 / fs = 1`), so at
+the nominal start and carrier the DFT of sync symbol `k` at its own tone `t_k` reads `phi + w k - beta t_k`, with `w = 2 pi dF 576 / fs`
+(a carrier `dF` off) and `beta = 2 pi df tau / fs` (a start `tau` samples late), and the same `phi` for all four blocks. The `(w, beta)`
+that make the 16 add up coherently are the offsets: a grid over +-1.6 rad each (the cells' +-5.2 Hz and +-144 samples), then a finer one.
+**16 DFTs at one tone, against the grid's 576.**
+
+Prediction, before the run: decodes within +-3 % of the 3 x 3 grid, no phantom. Measured (gate `> 11`, half-dB rows, f32 DFT, 20 files
+per n; top 12 / top 30):
+
+| refinement | n10 | n20 | n30 | not in truth | noise-only, 10 000 slots (top 30) |
+|---|---|---|---|---|---|
+| 3 starts x 3 carriers | 138 / 139 | 186 / 212 | 178 / 225 | 0 | 0.48 entries a slot (1 000 slots), 0 phantoms |
+| **phase estimate** | **153 / 155** | **199 / 245** | **197 / 282** | 0 | **0.12 entries a slot, 0 phantoms** |
+| (baseband path) | 141 / 141 | 196 / 220 | 192 / 240 | 0 | 0.04, 0 |
+
+**+11-25 %, not +-3 %**: the prediction was off in the good direction. The likely reading (not measured directly): the grid placed the
+symbols to 144 samples and 2.6 Hz, the estimate places them continuously, and the direct `cs` is that much cleaner; it is also why fewer
+noise candidates pass the gate. **At the same candidate count the cells path now decodes more than the baseband path** (282 against 240 on
+n30). The gate stays at `> 11`: with the estimate, `> 8` decodes 5 phantoms in 10 000 noise slots and `> 10` none, `> 11` none.

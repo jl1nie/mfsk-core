@@ -684,6 +684,9 @@ fn sync_energy(audio: &[i16], s0: i64, f: f64) -> f64 {
 
 /// The cells' position refined by direct DFT: a grid of starts (`+-72` samples, `step`) and carriers (`+-5.2` Hz, 2.6 Hz) around it; the best by [`sync_energy`].
 fn refine(audio: &[i16], b: usize, r0: i64, step: i64, hop: usize, nf: i32) -> (i64, f64) {
+    if std::env::var("FT4_REFINE").is_ok_and(|v| v == "phase") {
+        return refine_phase(audio, b, r0, hop);
+    }
     let (sc, fc) = (r0 * hop as i64, b as f64 * f64::from(BIN_HZ));
     let half = hop as i64 / 2;
     let mut best = (f64::MIN, sc, fc);
@@ -699,6 +702,58 @@ fn refine(audio: &[i16], b: usize, r0: i64, step: i64, hop: usize, nf: i32) -> (
         ds += step;
     }
     (best.1, best.2)
+}
+
+/// The refinement from the phases of one DFT per sync symbol (`FT4_REFINE=phase`): FT4 keeps its phase across symbols and a symbol
+/// is a whole number of cycles of any tone, so at the nominal start and carrier the sync symbol `k` (tone `t_k`) reads
+/// `phi + w k - beta t_k`, `w = 2 pi df_off 576 / fs` for a carrier `df_off` off and `beta = 2 pi 20.833 tau / fs` for a start `tau`
+/// samples late. The `(w, beta)` that make the 16 add up coherently are the offsets: a coarse grid over `+-1.6` rad each (the
+/// cells' +-5.2 Hz and +-144 samples), then a finer one around the best.
+fn refine_phase(audio: &[i16], b: usize, r0: i64, hop: usize) -> (i64, f64) {
+    let (sc, fc) = (r0 * hop as i64, b as f64 * f64::from(BIN_HZ));
+    let mut z: Vec<(f64, f64, Complex<f64>)> = Vec::with_capacity(16);
+    for (start, pat) in COSTAS {
+        for (i, &tone) in pat.iter().enumerate() {
+            let k = start + i;
+            let st = sc + (k * NSPS) as i64;
+            let raw = dft_one(audio, st, fc, tone);
+            let carrier = Complex::from_polar(
+                1.0f64,
+                -2.0 * std::f64::consts::PI * fc * st as f64 / 12_000.0,
+            );
+            z.push((k as f64, tone as f64, carrier * raw));
+        }
+    }
+    let score = |w: f64, beta: f64| -> f64 {
+        z.iter()
+            .map(|&(k, t, v)| v * Complex::from_polar(1.0, -(w * k - beta * t)))
+            .sum::<Complex<f64>>()
+            .norm_sqr()
+    };
+    let mut best = (f64::MIN, 0.0f64, 0.0f64);
+    let n = 40;
+    for i in -n..=n {
+        for j in -16..=16 {
+            let (w, beta) = (1.6 * f64::from(i) / f64::from(n), 0.1 * f64::from(j));
+            let e = score(w, beta);
+            if e > best.0 {
+                best = (e, w, beta);
+            }
+        }
+    }
+    let (w0, b0) = (best.1, best.2);
+    for i in -10..=10 {
+        for j in -10..=10 {
+            let (w, beta) = (w0 + 0.004 * f64::from(i), b0 + 0.01 * f64::from(j));
+            let e = score(w, beta);
+            if e > best.0 {
+                best = (e, w, beta);
+            }
+        }
+    }
+    let df_off = best.1 * 12_000.0 / (2.0 * std::f64::consts::PI * NSPS as f64);
+    let tau = best.2 * NSPS as f64 / (2.0 * std::f64::consts::PI);
+    (sc + tau.round() as i64, fc + df_off)
 }
 
 /// [`full_ladder`], but returning the message it decoded.
