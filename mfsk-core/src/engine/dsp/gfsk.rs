@@ -155,7 +155,7 @@ const GAUSS_TAIL: [[f32; 8]; 6] = [
 /// The 3-symbol frequency-pulse table every GFSK form builds: `pulse[i]` at `t = (i + 1 - 1.5 nsps) / nsps`
 /// (`do i=1,3*nsps; tt=(i-1.5*nsps)/real(nsps)`, #482). The pulse is even, so the second half is the first
 /// one mirrored: half the evaluations.
-fn pulse_table(bt: f32, nsps: usize) -> Vec<f32> {
+pub(crate) fn pulse_table(bt: f32, nsps: usize) -> Vec<f32> {
     let n = 3 * nsps;
     let mut table = vec![0.0f32; n];
     for k in 1..=n {

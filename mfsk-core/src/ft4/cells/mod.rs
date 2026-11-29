@@ -22,6 +22,7 @@ mod options;
 mod producer;
 mod search;
 mod store;
+mod subtract;
 mod worker;
 
 use alloc::vec::Vec;
@@ -30,6 +31,10 @@ pub use options::Ft4CellsOptions;
 pub use producer::{Ft4CellsProducer, ft4_gain_shift_for_peak};
 pub use search::{Ft4CellsCand, score_every_position, search, search_all_positions};
 pub use store::Ft4Cells;
+pub use subtract::{
+    FixedTables, GfskPulse, subtract_cheap, subtract_cheap_blocks, subtract_fixed_blocks,
+    subtract_fixed_stage, subtract_stage,
+};
 pub use worker::{DFT_SCRATCH_F32, DftScratch, Ft4CellsWorker, direct_cs, refine};
 
 use crate::engine::frame::DecodeResult;

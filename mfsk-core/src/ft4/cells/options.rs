@@ -14,6 +14,10 @@ pub struct Ft4CellsOptions {
     pub nsync_gate: u32,
     /// The ladder's depth (BP and OSD).
     pub depth: DecodeDepth,
+    /// Drop a decode whose 77 bits do not unpack (`ft4_decode.f90:447-448`). On: noise-only slots decode nothing whatever
+    /// the gate (1 000 slots, gates 2 to 11); off, the gate is all that stops them (gate 8 gives phantoms). For the guard test.
+    #[doc(hidden)]
+    pub unpack_check: bool,
 }
 
 impl Ft4CellsOptions {
@@ -24,6 +28,7 @@ impl Ft4CellsOptions {
             max_cand: 30,
             nsync_gate: 11,
             depth: DecodeDepth::FULL,
+            unpack_check: true,
         }
     }
 }

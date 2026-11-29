@@ -30,11 +30,16 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static A: Counting = Counting;
 
+/// The counters are the process's: a test measured while another runs in parallel reads that one's blocks too (the two-thread test
+/// failed so, its live bytes swinging +/- 60 kB slot to slot, 2026-11-30). Every test here holds this.
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[allow(dead_code)]
 mod common;
 
 #[test]
 fn ft4_cells_decode_keeps_nothing_between_slots() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     use mfsk_core::ft4::cells::{
         Ft4CellsOptions, Ft4CellsProducer, Ft4CellsWorker, ft4_gain_shift_for_peak, search,
         snr_profile,
@@ -83,6 +88,7 @@ fn ft4_cells_decode_keeps_nothing_between_slots() {
 #[test]
 #[ignore = "diagnostic: run with --ignored --nocapture"]
 fn ft4_cells_which_stage_grows() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     use mfsk_core::ft4::cells::{
         Ft4CellsOptions, Ft4CellsProducer, Ft4CellsWorker, ft4_gain_shift_for_peak, search,
         snr_profile,
@@ -134,4 +140,189 @@ fn ft4_cells_which_stage_grows() {
             drop(unpack77(r.message77()));
         }
     });
+}
+
+/// The board's arrangement (`embedded-shared::apps::ft4_rx::decode_slot_cells`): two threads take candidates from one cursor, each
+/// with its own worker kept across slots, the results made on whichever thread decoded them and dropped on the main one. The bytes
+/// held after each slot must not grow. Fails if decoding on two threads at once, or freeing on another thread what one made, keeps
+/// memory that one thread does not (the board lost internal DRAM a slot on this path and not on the one-thread host test).
+#[test]
+fn ft4_cells_two_threads_keep_nothing_between_slots() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    use mfsk_core::engine::frame::DecodeResult;
+    use mfsk_core::ft4::cells::{
+        Ft4CellsOptions, Ft4CellsProducer, Ft4CellsWorker, ft4_gain_shift_for_peak, search,
+        snr_profile,
+    };
+    use std::sync::{Arc, Mutex};
+    let path = common::corpus::golden_path_or_upstream(
+        "ft4/000000_000002.wav",
+        Some("FT4/000000_000002.wav"),
+    )
+    .unwrap();
+    let raw = common::load_wav_i16_opt(&path).unwrap();
+    let mut audio = vec![0i16; 81_300];
+    let n = raw.len().min(audio.len());
+    audio[..n].copy_from_slice(&raw[..n]);
+    let audio = Arc::new(audio);
+    let opts = Ft4CellsOptions::p0();
+    let shift = ft4_gain_shift_for_peak(audio.iter().map(|&v| (v as i32).abs()).max().unwrap());
+    let mut producer = Ft4CellsProducer::new(audio.len(), shift);
+    // the two workers, kept for the program as the board keeps its two DFT memories and its core-1 task
+    let w0 = Arc::new(Mutex::new(Ft4CellsWorker::new(&opts)));
+    let w1 = Arc::new(Mutex::new(Ft4CellsWorker::new(&opts)));
+    let mut held = Vec::with_capacity(40);
+    for _ in 0..40 {
+        producer.restart(shift);
+        producer.finish(&audio);
+        let cands = Arc::new(search(producer.store(), opts.max_cand));
+        let snr = Arc::new(snr_profile(&audio));
+        let next = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let res: Arc<Mutex<Vec<Option<DecodeResult>>>> =
+            Arc::new(Mutex::new((0..cands.len()).map(|_| None).collect()));
+        let run = |w: Arc<Mutex<Ft4CellsWorker>>| {
+            let (audio, cands, snr, next, res) = (
+                audio.clone(),
+                cands.clone(),
+                snr.clone(),
+                next.clone(),
+                res.clone(),
+            );
+            move || {
+                let mut w = w.lock().unwrap();
+                loop {
+                    let i = next.fetch_add(1, Ordering::AcqRel);
+                    if i >= cands.len() {
+                        break;
+                    }
+                    let d = w.decode_candidate(&audio, &cands[i], (*snr).as_ref());
+                    res.lock().unwrap()[i] = d;
+                }
+            }
+        };
+        let t1 = std::thread::spawn(run(w1.clone()));
+        run(w0.clone())();
+        t1.join().unwrap();
+        let decoded = res.lock().unwrap().iter().filter(|r| r.is_some()).count();
+        assert!(decoded >= 12, "{decoded} decodes");
+        drop((cands, snr, next, res));
+        held.push((LIVE.load(Ordering::Relaxed), BLOCKS.load(Ordering::Relaxed)));
+    }
+    eprintln!(
+        "two threads, live bytes / blocks after each slot (from slot 5): {:?}",
+        &held[4..]
+    );
+    let (first, last) = (held[4], held[held.len() - 1]);
+    assert!(
+        last.0 <= first.0 && last.1 <= first.1,
+        "held grows from {first:?} after slot 5 to {last:?} after slot 40"
+    );
+}
+
+/// `embedded-shared::apps::ft4_rx::cells_flow` as the board runs it, its FreeRTOS calls replaced by `std` (the worker a thread made
+/// once and woken by a channel, as the task is by a notification): a `Shared` of raw pointers, the results in `UnsafeCell`s written by
+/// whichever thread took the index, `JOB` an `AtomicPtr`, `done` an `AtomicBool`. On the board this path kept a few of the BP's
+/// 91-byte information blocks every slot (alloc-probe backtraces, 2026-11-29); here the bytes held after each slot must not grow.
+#[test]
+fn ft4_cells_board_arrangement_keeps_nothing() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    use mfsk_core::engine::frame::DecodeResult;
+    use mfsk_core::ft4::cells::{
+        Ft4CellsCand, Ft4CellsOptions, Ft4CellsProducer, Ft4CellsWorker, ft4_gain_shift_for_peak,
+        search, snr_profile,
+    };
+    use std::cell::UnsafeCell;
+    use std::sync::atomic::{AtomicBool, AtomicPtr};
+    struct Shared {
+        audio: *const i16,
+        audio_len: usize,
+        cands: *const Ft4CellsCand,
+        n: usize,
+        next: AtomicUsize,
+        res: *const UnsafeCell<Option<DecodeResult>>,
+        done: AtomicBool,
+    }
+    unsafe impl Sync for Shared {}
+    static JOB: AtomicPtr<Shared> = AtomicPtr::new(std::ptr::null_mut());
+    fn run(s: &Shared, w: &mut Ft4CellsWorker) {
+        let audio = unsafe { std::slice::from_raw_parts(s.audio, s.audio_len) };
+        let cands = unsafe { std::slice::from_raw_parts(s.cands, s.n) };
+        loop {
+            let i = s.next.fetch_add(1, Ordering::AcqRel);
+            if i >= cands.len() {
+                break;
+            }
+            let d = w.decode_candidate(audio, &cands[i], None);
+            unsafe { *(*s.res.add(i)).get() = d };
+        }
+    }
+    let path = common::corpus::golden_path_or_upstream(
+        "ft4/000000_000002.wav",
+        Some("FT4/000000_000002.wav"),
+    )
+    .unwrap();
+    let raw = common::load_wav_i16_opt(&path).unwrap();
+    let mut audio = vec![0i16; 81_300];
+    let n = raw.len().min(audio.len());
+    audio[..n].copy_from_slice(&raw[..n]);
+    let opts = Ft4CellsOptions::p0();
+    let shift = ft4_gain_shift_for_peak(audio.iter().map(|&v| (v as i32).abs()).max().unwrap());
+    let mut producer = Ft4CellsProducer::new(audio.len(), shift);
+    let (wake_tx, wake_rx) = std::sync::mpsc::channel::<()>();
+    let worker = std::thread::spawn(move || {
+        let mut w = Ft4CellsWorker::new(&Ft4CellsOptions::p0());
+        while wake_rx.recv().is_ok() {
+            let job = JOB.load(Ordering::Acquire);
+            if job.is_null() {
+                continue;
+            }
+            let s: &Shared = unsafe { &*job };
+            run(s, &mut w);
+            s.done.store(true, Ordering::Release);
+        }
+    });
+    let mut w0 = Ft4CellsWorker::new(&opts);
+    let mut held = Vec::with_capacity(60);
+    for _ in 0..60 {
+        producer.restart(shift);
+        producer.finish(&audio);
+        let cands = search(producer.store(), opts.max_cand);
+        let _snr = snr_profile(&audio);
+        let res: Vec<UnsafeCell<Option<DecodeResult>>> =
+            (0..cands.len()).map(|_| UnsafeCell::new(None)).collect();
+        let shared = Shared {
+            audio: audio.as_ptr(),
+            audio_len: audio.len(),
+            cands: cands.as_ptr(),
+            n: cands.len(),
+            next: AtomicUsize::new(0),
+            res: res.as_ptr(),
+            done: AtomicBool::new(false),
+        };
+        JOB.store(&shared as *const Shared as *mut Shared, Ordering::Release);
+        wake_tx.send(()).unwrap();
+        run(&shared, &mut w0);
+        while !shared.done.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+        JOB.store(std::ptr::null_mut(), Ordering::Release);
+        let decoded = res
+            .iter()
+            .filter(|c| unsafe { &*c.get() }.is_some())
+            .count();
+        assert!(decoded >= 12, "{decoded} decodes");
+        drop((res, cands));
+        held.push((LIVE.load(Ordering::Relaxed), BLOCKS.load(Ordering::Relaxed)));
+    }
+    drop(wake_tx);
+    worker.join().unwrap();
+    eprintln!(
+        "board arrangement, held after each slot (from slot 5): {:?}",
+        &held[4..12]
+    );
+    let (first, last) = (held[4], held[held.len() - 1]);
+    assert!(
+        last.0 <= first.0 && last.1 <= first.1,
+        "held grows from {first:?} after slot 5 to {last:?} after slot 60"
+    );
 }

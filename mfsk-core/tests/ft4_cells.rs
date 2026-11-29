@@ -12,7 +12,7 @@ use common::channel::AwgnChannel;
 use mfsk_core::Mode;
 use mfsk_core::encoder::{TxAudio, encode};
 use mfsk_core::ft4::cells::{
-    BIN_HZ, Ft4Cells, Ft4CellsOptions, Ft4CellsProducer, HOP, NSPS, decode_slot,
+    BIN_HZ, Ft4Cells, Ft4CellsOptions, Ft4CellsProducer, Ft4CellsWorker, HOP, NSPS, decode_slot,
     ft4_gain_shift_for_peak, search,
 };
 use mfsk_core::msg::wsjt77::unpack77;
@@ -56,6 +56,18 @@ fn whole_slot_store(audio: &[i16]) -> Ft4Cells {
     let mut p = Ft4CellsProducer::new(audio.len(), ft4_gain_shift_for_peak(peak));
     p.finish(audio);
     p.store().clone()
+}
+
+/// The top 30 candidates of a slot through `w`: what decodes, unpacked (`None` for what does not unpack).
+fn decode_with(audio: &[i16], w: &mut Ft4CellsWorker) -> Vec<Option<String>> {
+    let peak = audio.iter().map(|&v| (v as i32).abs()).max().unwrap_or(1);
+    let mut p = Ft4CellsProducer::new(audio.len(), ft4_gain_shift_for_peak(peak));
+    p.finish(audio);
+    search(p.store(), 30)
+        .iter()
+        .filter_map(|c| w.decode_candidate(audio, c, None))
+        .map(|r| unpack77(r.message77()))
+        .collect()
 }
 
 fn texts(audio: &[i16], opts: &Ft4CellsOptions) -> Vec<String> {
@@ -189,7 +201,8 @@ fn ft4_cells_p0_preset() {
     assert_eq!((p.max_cand, p.nsync_gate), (30, 11));
 }
 
-/// White Gaussian noise, no signal, 1 000 slots: nothing decodes through the preset. And the guard can fail: with the faithful
+/// White Gaussian noise, no signal, 1 000 slots: nothing decodes through the preset, nor through it with the blind CQ and
+/// `JL1NIE ??? ???` hypotheses (before the unpack check, seed 201 decoded a CRC-good word that unpacks to nothing). And the guard can fail: with the faithful
 /// path's gate (`nsync > 8`) the same slots decode phantoms (3-4 in 1 000 on the probe, section 7). Fails if the preset's gate is
 /// weakened or the search starts feeding the ladder noise the gate does not stop.
 #[test]
@@ -197,6 +210,7 @@ fn ft4_cells_noise_only_precision_guard() {
     let p0 = Ft4CellsOptions::p0();
     let mut weak = p0;
     weak.nsync_gate = 8;
+    weak.unpack_check = false;
     use rayon::prelude::*;
     let per_slot: Vec<(Vec<String>, usize)> = (0..1000u64)
         .into_par_iter()
@@ -208,13 +222,22 @@ fn ft4_cells_noise_only_precision_guard() {
                 .into_iter()
                 .map(|t| format!("slot {seed}: {t}"))
                 .collect();
-            (p, texts(&audio, &weak).len())
+            let mut w = Ft4CellsWorker::new(&p0);
+            w.set_ap(Some(&mfsk_core::msg::ApHint::new().with_call1("JL1NIE")));
+            let ap: Vec<String> = decode_with(&audio, &mut w)
+                .into_iter()
+                .map(|t| format!("slot {seed} (AP): {t:?}"))
+                .collect();
+            (
+                p.into_iter().chain(ap).collect(),
+                texts(&audio, &weak).len(),
+            )
         })
         .collect();
     let phantoms: Vec<String> = per_slot.iter().flat_map(|r| r.0.clone()).collect();
     let weak_phantoms: usize = per_slot.iter().map(|r| r.1).sum();
     eprintln!(
-        "noise only, 1000 slots: preset {} phantoms, gate 8: {weak_phantoms}",
+        "noise only, 1000 slots: preset {} phantoms (with AP too), gate 8 without the unpack check: {weak_phantoms}",
         phantoms.len()
     );
     assert!(
@@ -223,7 +246,7 @@ fn ft4_cells_noise_only_precision_guard() {
     );
     assert!(
         weak_phantoms > 0,
-        "the guard cannot fail: gate 8 decodes nothing on these slots either"
+        "the guard cannot fail: gate 8 without the unpack check decodes nothing on these slots either"
     );
 }
 
@@ -332,7 +355,9 @@ fn ft4_cells_busy_synthesised_slots() {
         "K1ABC", "W9XYZ", "N2DEF", "KA1GHI", "WB4JKL", "AA5MNO", "KD6PQR", "W7STU", "N8VWX",
         "K0YZA", "VE3BCD", "JA1EFG", "DL2HIJ", "G4KLM", "F5NOP",
     ];
-    let res: Vec<(usize, usize, Vec<String>, Vec<(u64, String)>)> = (0..10u64)
+    // per slot: stations, decoded, missed messages, (seed, extra message)
+    type SlotTally = (usize, usize, Vec<String>, Vec<(u64, String)>);
+    let res: Vec<SlotTally> = (0..10u64)
         .into_par_iter()
         .map(|slot| {
             let mut lcg = slot
@@ -448,8 +473,10 @@ fn ft4_cells_bench_candidates() {
     ))
     .unwrap();
     let audio: Vec<i16> = raw
-        .chunks_exact(2)
-        .map(|b| i16::from_le_bytes([b[0], b[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| i16::from_le_bytes(*b))
         .collect();
     let cells = whole_slot_store(&audio);
     let opts = Ft4CellsOptions::p0();

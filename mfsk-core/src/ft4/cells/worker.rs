@@ -316,6 +316,8 @@ fn sync_block_power(cs: &[Complex<f32>]) -> [f32; 4] {
 pub struct Ft4CellsWorker {
     opts: Ft4CellsOptions,
     dft: DftScratch,
+    /// The a-priori hypotheses, `(mask, values, pass id)` over the codeword ([`set_ap`](Self::set_ap)); none by default.
+    ap: Vec<(Vec<u8>, Vec<u8>, u8)>,
 }
 
 impl Ft4CellsWorker {
@@ -325,7 +327,23 @@ impl Ft4CellsWorker {
 
     /// A worker on the caller's DFT memory ([`DftScratch::in_buffer`]).
     pub fn with_scratch(opts: &Ft4CellsOptions, dft: DftScratch) -> Self {
-        Self { opts: *opts, dft }
+        Self {
+            opts: *opts,
+            dft,
+            ap: Vec::new(),
+        }
+    }
+
+    /// The a-priori hypotheses the ladder's last rung tries on a candidate the blind rungs failed: the list `ft4_decode.f90` builds
+    /// for a receiver (`iaptype` 1, the blind `CQ ??? ???`, always; with a hint, `iaptype` 2, `MyCall ??? ???`, and the hint's own),
+    /// `msg::decode_request::wsjt_ap_list`'s. `None`: the blind CQ alone. Call [`clear_ap`](Self::clear_ap) for none (the default).
+    pub fn set_ap(&mut self, hint: Option<&crate::msg::ApHint>) {
+        self.ap = crate::msg::decode_request::wsjt_ap_list::<Ft4>(hint);
+    }
+
+    /// No a-priori hypothesis (the default).
+    pub fn clear_ap(&mut self) {
+        self.ap.clear();
     }
 
     /// Refine `cand` on the slot's `audio` (sample 0 = the slot's start), take its symbol spectra, and run the decoder's ladder if
@@ -350,13 +368,18 @@ impl Ft4CellsWorker {
             dt_sec: s0 as f32 / SAMPLE_RATE_HZ as f32 - <Ft4 as FrameLayout>::TX_START_OFFSET_S,
             score: energy,
         };
+        let ap: Vec<(&[u8], &[u8], u8)> = self
+            .ap
+            .iter()
+            .map(|(m, v, p)| (&m[..], &v[..], *p))
+            .collect();
         let ctx = LadderCtx {
             depth: self.opts.depth,
             strictness: DecodeStrictness::Normal,
             // no earlier decodes: the OSD's skip of a candidate within 20 Hz of one is a multi-pass rule, and this is one pass
             known: &[],
             cand_freq_hz: f,
-            ap: &[],
+            ap: &ap,
             skip_snr: false,
             skip_llr_nsym_max: false,
             accept: &AcceptAll,
@@ -367,6 +390,12 @@ impl Ft4CellsWorker {
             sync_cv: sync_power_cv(&sync_block_power(&cs)),
         };
         let snr_db = snr.map_or(f32::NAN, |p| ft4_snr_db(p.score_at(f)));
-        decode_cs_ladder::<Ft4, AcceptAll, _>(&cs, &ctx, |_, _| snr_db)
+        let r = decode_cs_ladder::<Ft4, AcceptAll, _>(&cs, &ctx, |_, _| snr_db)?;
+        // a decode whose 77 bits do not unpack is dropped, as `ft4_decode.f90:447-448` does (`if(.not.unpk77_success) exit`): with
+        // the blind CQ hypothesis, 1 000 noise-only slots gave one such, CRC good, 24 hard errors (`tests/ft4_cells.rs`)
+        if self.opts.unpack_check {
+            crate::msg::wsjt77::unpack77(r.message77())?;
+        }
+        Some(r)
     }
 }

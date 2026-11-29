@@ -176,7 +176,7 @@ pub fn search_all_positions(cells: &Ft4Cells, n: usize) -> Vec<Ft4CellsCand> {
             });
         }
     }
-    all.sort_by(|a, b| b.score.cmp(&a.score));
+    all.sort_by_key(|c| core::cmp::Reverse(c.score));
     select(&all, n)
 }
 
