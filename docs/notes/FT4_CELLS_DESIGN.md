@@ -202,3 +202,37 @@ candidates well enough that noise does not reach `nsync > 11`: on the host, a qu
 the rest of `direct_cs` (10 against the 3.7 ms of its 474 k taps at 7.9 ns) is likely the audio read from PSRAM and its conversion to f32
 and the FFI calls, **not measured**. **Stopped here**: 30 candidates take 40 % of the 1 225 ms budget on one core. What the board still
 lacks is the producer and the search (the esp-dsp 1152-point FFT, and a search that keeps a top n instead of every position).
+
+## 13. The front end on the CoreS3: the producer, the search, where their time goes (2026-11-29; `ft4-cells-bench` runs 4-7, logs `_v4_` .. `_v7_`)
+
+Built: the esp-dsp 1152-point sc16 FFT (`MixedRadix1152Sc16Fft`, 128 x 9 on the global 256-point table; the host plan takes its 128-point
+twiddles from that table's first half, as the board does), the search keeping a top 12 n (8.6 kB, not 0.5 MB; equal to the full search
+on 11 slots x 5 n, `ft4_cells_search_top_n_equals_the_full_search`).
+
+**Two guesses, both wrong** (run 5): moving the plan's buffers and scratch to internal DRAM and reading the search along rows moved
+neither (the transform 1.9 -> 1.8 ms, the search 135 -> 133 ms). Then, as the owner asked, **the code read first** (esp-dsp's
+`dsps_fft2r_sc16_aes3.S`: four butterflies an iteration; the plan's `process`) and each part predicted and timed alone (runs 6, 7):
+
+| part of a 1152-point transform | predicted from the code | measured |
+|---|---|---|
+| the 128-point kernel x 9 (esp-dsp PIE) | 50-60 us | 61 us |
+| bit reversal x 9 (esp-dsp ANSI C) | ~40 | 83 |
+| the twiddle products | ~60 | 246 |
+| `fft_9` x 128 | 1 600-3 100 (a sin / cos pair a twiddle) | 376 (the constant angles fold at compile time: **wrong**) |
+| the column gather / scatter | 100-200 | 133 |
+| the input reshape | 30-60 | 42 |
+| **the output rounding, `f32::round` (libm) and the clamp to i16** | 500-1 000 | **891** |
+| sum | | 1 832 (the transform: 1 815) |
+
+Half the transform is the f32-to-i16 rounding in Rust, not esp-dsp; a truncating-cast rounding gives the same values in 598 us (predicted
+50-100: the float compare and the saturating conversion are not cheap here, not measured further). The search: **the scoring is 126 of
+its 132 ms, and the same scoring on a copy of the store in internal DRAM takes 110 against 111 in PSRAM: it is arithmetic, not memory**
+(~79 cycles a sync symbol of a position).
+
+**The FFT's rounding against the host port's** (esp-dsp's PIE kernel halves by `x 32767 >> 16` and saturates; the host port is the ANSI
+kernel's rounding): 42 % of the cells differ, 7 104 by three half-dB or more (quiet bins), the worst 46; the top 15 candidates sit at the
+host's positions with scores a few units off. **The board's own 30 candidates decode the host's 12 messages, none lost, none new.**
+
+Where this leaves the board, one core: after the capture closes, the search 132 ms and 30 candidates 490 ms, **about 620 of the 1 225
+ms**; during the capture the producer's 21 transforms a second at 2.2 ms, about 5 % of a core. **Stopped here**: the rounding and the
+scoring could be made cheaper, each with a measured share now, when a budget needs it.
