@@ -48,10 +48,46 @@ fn slot() -> usize {
     TASKS - 1
 }
 
+/// Live internal allocations of 256 B or more: (address, size, task slot). Lets a task's holdings be listed by exact size and matched to a type's `size_of`.
+const LIVE: usize = 384;
+static LIVE_PTR: [AtomicUsize; LIVE] = [const { AtomicUsize::new(0) }; LIVE];
+static LIVE_SZ: [AtomicUsize; LIVE] = [const { AtomicUsize::new(0) }; LIVE];
+static PHASE: AtomicUsize = AtomicUsize::new(0);
+static LIVE_PHASE: [AtomicUsize; LIVE] = [const { AtomicUsize::new(0) }; LIVE];
+static LIVE_TASK: [AtomicUsize; LIVE] = [const { AtomicUsize::new(0) }; LIVE];
+
+fn live_add(a: usize, size: usize, task: usize) {
+    for i in 0..LIVE {
+        if LIVE_PTR[i].compare_exchange(0, a, Ordering::AcqRel, Ordering::Relaxed).is_ok() {
+            LIVE_SZ[i].store(size, Ordering::Relaxed);
+            LIVE_TASK[i].store(task, Ordering::Relaxed);
+            LIVE_PHASE[i].store(PHASE.load(Ordering::Relaxed), Ordering::Relaxed);
+            return;
+        }
+    }
+}
+
+fn live_remove(a: usize) {
+    for i in 0..LIVE {
+        if LIVE_PTR[i].load(Ordering::Relaxed) == a {
+            let _ = LIVE_PTR[i].compare_exchange(a, 0, Ordering::AcqRel, Ordering::Relaxed);
+            return;
+        }
+    }
+}
+
 fn add(p: *mut u8, size: usize, sign: i32) {
     let a = p as usize;
     if (INTERNAL_LO..INTERNAL_HI).contains(&a) {
-        NET[slot()][class(size)].fetch_add(sign * size as i32, Ordering::Relaxed);
+        let t = slot();
+        NET[t][class(size)].fetch_add(sign * size as i32, Ordering::Relaxed);
+        if size >= 256 {
+            if sign > 0 {
+                live_add(a, size, t);
+            } else {
+                live_remove(a);
+            }
+        }
     }
 }
 
@@ -88,6 +124,8 @@ unsafe impl GlobalAlloc for Probe {
 
 /// Log the table: per task that holds anything, its net internal bytes by size class (<=64 / <=256 / <=1K / <=2K / larger) and the total, then the sum over tasks.
 pub fn dump(label: &str) {
+    let ph = PHASE.fetch_add(1, Ordering::Relaxed);
+    log::info!("[alloc-probe] milestone {ph} = {label}");
     let mut sum = 0i32;
     for i in 0..TASKS {
         let h = HANDLES[i].load(Ordering::Relaxed);
@@ -108,4 +146,44 @@ pub fn dump(label: &str) {
         log::info!("[alloc-probe] {label}: {name:<12} {total:>7} B  (<=64 {:>6} | <=256 {:>6} | <=1K {:>6} | <=2K {:>6} | larger {:>6})", c[0], c[1], c[2], c[3], c[4]);
     }
     log::info!("[alloc-probe] {label}: Rust internal total {sum} B");
+    // the live blocks of 256 B or more, by task: "size x count" (sizes are the requested bytes)
+    for t in 0..TASKS {
+        let h = HANDLES[t].load(Ordering::Relaxed);
+        if h == 0 {
+            continue;
+        }
+        let mut sizes: [usize; 48] = [0; 48];
+        let mut phases: [usize; 48] = [0; 48];
+        let mut n = 0;
+        for i in 0..LIVE {
+            if LIVE_PTR[i].load(Ordering::Relaxed) != 0 && LIVE_TASK[i].load(Ordering::Relaxed) == t && n < 48 {
+                sizes[n] = LIVE_SZ[i].load(Ordering::Relaxed);
+                phases[n] = LIVE_PHASE[i].load(Ordering::Relaxed);
+                n += 1;
+            }
+        }
+        if n == 0 {
+            continue;
+        }
+        // keep each size with its phase: sort the pairs by size
+        let mut pairs: [(usize, usize); 48] = [(0, 0); 48];
+        for k in 0..n {
+            pairs[k] = (sizes[k], phases[k]);
+        }
+        pairs[..n].sort_unstable();
+        let name = unsafe {
+            let p = esp_idf_svc::sys::pcTaskGetName(h as _);
+            if p.is_null() { "?" } else { core::ffi::CStr::from_ptr(p).to_str().unwrap_or("?") }
+        };
+        let total: usize = pairs[..n].iter().map(|x| x.0).sum();
+        let mut line = std::string::String::new();
+        for chunk in pairs[..n].chunks(12) {
+            line.clear();
+            for (v, ph) in chunk {
+                use core::fmt::Write;
+                let _ = write!(line, "{v}@{ph} ");
+            }
+            log::info!("[alloc-probe] {label}: live>=256 {name:<10} ({n} blocks, {total} B): {line}");
+        }
+    }
 }

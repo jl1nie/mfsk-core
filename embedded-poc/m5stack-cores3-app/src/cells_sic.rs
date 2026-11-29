@@ -118,6 +118,13 @@ fn now_us() -> i64 {
     unsafe { esp_idf_svc::sys::esp_timer_get_time() }
 }
 
+/// The cells' amplitude / power tables, one for both tasks: read only, the same values in each, 1.56 kB that were on each task's stack (`CellTables::new()` in the decode task's `run_with_source` and the late task's `body`: two frames
+/// 1.56 kB wider than they need be, section 36i). A `static`, so internal DRAM, once.
+pub fn shared_tables() -> &'static CellTables {
+    static TABLES: std::sync::OnceLock<CellTables> = std::sync::OnceLock::new();
+    TABLES.get_or_init(CellTables::new)
+}
+
 /// The window path's ends of the late path's three channels: jobs out, the memory back, the AP decodes back.
 pub struct Ends {
     pub late_tx: Sender<CoreOneJob>,
@@ -211,7 +218,7 @@ fn body(
     let rate = Ft8Rate::Hz8000;
     let search = GatedSearch::new(200.0, 3000.0, 1.3, options.max_cand);
     let depth = options.depth();
-    let tables = CellTables::new();
+    let tables = shared_tables();
     crate::log_free_internal("late: CellTables");
     // SAFETY: the window path uses the main half of the arena; this task is the only user of the worker half.
     let cs = unsafe { internal_pool::cs_scratch_worker() };

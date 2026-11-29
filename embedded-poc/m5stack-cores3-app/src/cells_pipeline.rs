@@ -22,7 +22,7 @@ use mfsk_app_shared::ui::state::{SlotDecode, UI};
 use mfsk_core::engine::dsp::resample::LinearResamplerI16To8k;
 use mfsk_core::engine::sync::SyncCandidate;
 use mfsk_core::ft8::decode_block::{
-    candidate_ready, gain_shift_for_peak, merge_cells_parts, search_cells, CellTables,
+    candidate_ready, gain_shift_for_peak, merge_cells_parts, search_cells,
     CellsOptions, CellsPart, CellsProducer, CellsWorker, Found, Ft8BpScratch, Ft8Rate, GatedSearch,
     ApContext, HalfDbCells, OsdOptions, SnrBaseline,
 };
@@ -200,7 +200,7 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
         OsdOptions::Capped { k, .. } => k,
         _ => 0,
     };
-    let tables = CellTables::new();
+    let tables = crate::cells_sic::shared_tables();
     // SAFETY: this task is the only user of the main staging buffer (`Ft8Controller::prepare` reserved the arena).
     let cs = unsafe { internal_pool::cs_scratch_main() };
     let mut bp = Box::new(Ft8BpScratch::new());
@@ -226,7 +226,7 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
     let mut tail_inflight: u32 = 0;
     let mut spares: Vec<crate::cells_sic::LateDone> = Vec::new();
     let mut slot_n = 0u32;
-    let mut qso = crate::qso_activator::QsoStep::new();
+    let mut qso = Box::new(crate::qso_activator::QsoStep::new());
     log::info!(
         "cells pipeline ready ({source}): {} candidates, d floor {}, OSD capped at {osd_k}, emit at {EMIT_ROWS} rows",
         options.max_cand,
