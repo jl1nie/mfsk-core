@@ -18,7 +18,8 @@
 //!    8192-point FFT each (0.73 Hz bins), smoothed across frequency by
 //!    `1-2-3-2-1`. The offsets are independent, so they run on rayon's pool.
 //! 3. **Candidates** in three frequency channels — the operator's frequency
-//!    ±`ftol` (channel 0), and 1350 / 1650 Hz ±150 Hz (channels 1, 2): the
+//!    ±`ftol` (channel 0), and the side channels (1 to `nchan`: nine tiles of 200-2800 Hz, 10 Hz wider
+//!    than their tile, since WSJT-X v3.3.0-beta11; two, 1350 / 1650 Hz ±150 Hz, in rc1 and beta6): the
 //!    strongest surface peaks, each masking out its neighbourhood before the next
 //!    is taken. Channel 0's are refined by `peakup` (a search over ±4 ms and
 //!    ±2.5 Hz); channels 1 and 2 are searched only after channel 0's successes
@@ -112,8 +113,14 @@ const RAW_FIRST_MIN_SYNC: usize = 6;
 const NFZ: usize = 14;
 /// … and 16 ms in columns.
 const NTZ: usize = 8;
-/// Candidates taken from channels 1 and 2.
+/// Candidates taken from each side channel.
 const OTHER_CANDIDATES: usize = 2;
+/// `CHANWIDTH`, `MAXCHAN` of `jtty_mdecode.f90` (beta11) and the channel count's floor: [`SideChannels::Upstream`]'s tiling of `nfa..nfb`.
+const UPSTREAM_CHANNEL_WIDTH_HZ: f32 = 300.0;
+const UPSTREAM_MAX_CHANNELS: usize = 16;
+const UPSTREAM_MIN_CHANNELS: usize = 2;
+/// How far past its tile each channel's window reaches (`fwid=fwid+10.0`).
+const UPSTREAM_CHANNEL_OVERLAP_HZ: f32 = 10.0;
 /// Sync tones that must be right on channel 0, and the S/N floor there is
 /// [`Params::smin_db`]; channels 1 and 2 need more.
 const CH0_MIN_SYNC: usize = 7;
@@ -163,7 +170,7 @@ pub struct Params {
     /// overlaps too, so those never reach the ladder (a persistent residual, as a
     /// continuously running receiver would keep). Off is upstream's behaviour (#499).
     pub carry: bool,
-    /// Search channel 0 only; channels 1 and 2 (the fixed side channels at 1350 and 1650 Hz) are
+    /// Search channel 0 only; the side channels ([`SideChannels::Upstream`]: nine tiles of 200-2800 Hz; before WSJT-X v3.3.0-beta11 two, at 1350 and 1650 Hz) are
     /// skipped. Their candidates are not gated on channel 0's rules, and on a weak signal they
     /// were a second, unrefined attempt at the same peak, worth 19 of 360 weak passes on
     /// `jtty_sweep` when nothing replaces them — [`Self::raw_first`] does (#499).
@@ -237,8 +244,9 @@ pub struct Params {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum SideChannels {
-    /// `rjtty`'s two, 1350 and 1650 Hz ± 150 Hz — a narrowing, "temporarily, at least", of a
-    /// scan of the whole band in 200 Hz channels (upstream b00c9bd04).
+    /// `rjtty`'s: `max(2, round((nfb-nfa)/300))` (at most 16) channels tiling [`Params::nfa_hz`]`..`[`Params::nfb_hz`], each 10 Hz wider than its tile (WSJT-X v3.3.0-beta11,
+    /// `39c908026`; 9 channels of 289 Hz over 200-2800 Hz). rc1 and beta6 had two, 1350 and 1650 Hz ± 150 Hz, "temporarily, at least", after a scan of the whole band in 200 Hz
+    /// channels (b00c9bd04).
     Upstream,
     /// Channels `width_hz` wide from `lo_hz` up to `hi_hz`, as upstream scanned before.
     Band {
@@ -482,8 +490,17 @@ fn channels(p: &Params) -> Option<Channels> {
         alloc::vec![search_band(p.f0_hz, p.ftol_hz, None).map(|(b, fc)| (b, fc, p.ftol_hz))];
     match p.side_channels {
         SideChannels::Upstream => {
-            chans.push(side(1350.0, 150.0));
-            chans.push(side(1650.0, 150.0));
+            // `jtty_mdecode.f90` (WSJT-X v3.3.0-beta11, `39c908026`): `nchan = max(2, min(MAXCHAN, nint((nfb-nfa)/CHANWIDTH)))` channels tile `nfa..nfb`, each
+            // `fwid = (nfb-nfa)/(2*nchan)` either side of `fc = nfa + (2*ichan-1)*fwid`, widened by 10 Hz ("past the sync peak's width, so a signal just
+            // over a boundary is found at its peak rather than the lower channel's edge"). rc1 and beta6 had two: 1350 and 1650 Hz +-150.
+            let nchan = UPSTREAM_MIN_CHANNELS
+                .max(((p.nfb_hz - p.nfa_hz) / UPSTREAM_CHANNEL_WIDTH_HZ).round() as usize)
+                .min(UPSTREAM_MAX_CHANNELS);
+            let fwid = 0.5 * (p.nfb_hz - p.nfa_hz) / nchan as f32;
+            for ichan in 1..=nchan {
+                let fc = p.nfa_hz + (2 * ichan - 1) as f32 * fwid;
+                chans.push(side(fc, fwid + UPSTREAM_CHANNEL_OVERLAP_HZ));
+            }
         }
         SideChannels::Band {
             lo_hz,

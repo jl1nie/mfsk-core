@@ -1610,8 +1610,8 @@ assert_eq!(pack::pack("HELLO WORLD", ExchangeProfile::Unknown).unwrap().len(), 3
 
 `Params` carries what `rjtty` takes: the operator's receive frequency and
 ±tolerance (channel 0), the sync floor `smin_db`, and the band channels 1
-and 2 watch (they look 1350 ± 150 Hz and 1650 ± 150 Hz for stations off the
-operator's frequency). `.subtract` (on) takes each decoded frame off the
+to `nchan` watch (since WSJT-X v3.3.0-beta11, nine tiles of 200-2800 Hz, each 10 Hz wider than its tile, for stations off the
+operator's frequency; rc1 and beta6 had two, 1350 ± 150 Hz and 1650 ± 150 Hz). `.subtract` (on) takes each decoded frame off the
 signal and re-searches the windows before it — that is what lets a weak
 station under a strong one through; switching it off is a single-signal
 receiver. `Receiver::scan` / `scan_messages` are the one-shot forms for a

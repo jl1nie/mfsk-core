@@ -139,7 +139,7 @@ Pipeline, in the order `rjtty_core → jtty_mdecode_step → jtty_mdecode`:
    band is narrow (`build_s0`); it is an optimisation, not a different
    algorithm.
 4. **Candidates**: three channels — 0 = the operator's RX frequency ±`ftol`,
-   1 and 2 = 1350 / 1650 Hz ±150 Hz (clamped to the waterfall). Channel 0
+   1 and 2 = 1350 / 1650 Hz ±150 Hz (clamped to the waterfall) **in rc1 and beta6; WSJT-X v3.3.0-beta11 tiles 200-2800 Hz with nine** (#767 A3, `docs/notes/WSJTX_BETA11_PORT.md`). Channel 0
    takes up to `clamp(fwid/(nfz*df2), 2, 8)` peaks; 1 and 2 take 2 each.
    After each pick, a ±10 Hz × ±16 ms neighbourhood is masked. Channel 0 runs
    to completion (two passes if it subtracted something) before 1 and 2, and

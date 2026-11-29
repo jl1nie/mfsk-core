@@ -155,21 +155,31 @@ on a damaged word is an out-of-bounds index there, which is what the check is fo
 beta11 appends ` OOO` to a decoded JT65 message only when `bVHF && nflip == -1 && sync >= minsync`. This crate's JT65 is HF only (`jt65/hint.rs`: "`nflip` is 1. HF JT65 has one sync pattern"; `jt65/averaging.rs`:
 the `nflip` sync-type test is not ported; no JT65B/C, no `bVHF`), so the condition cannot be true. (`msg/jt72.rs`'s `OOO` is the unpacker's `c3 == "OOO "` free-text form, a different thing.) No code, no test.
 
-## A3 step 0: does beta11's JTTY search change results? Yes (measured 2026-11-29; not ported yet)
+## A3: JTTY's fixed search channels (`39c908026`, `51d4d2a56`, `73bd04940`; ported)
 
-**Built** with `JTTY_TARGETS="sjtty rjtty" JTTY_TAG=<tag> scripts/build_jttysim.sh ../WSJT-X <dir>` (the script now takes `JTTY_TARGETS`: our two oracle drivers are written against rc1's modules and do not build on a later tag;
-`scripts/jttysim/CMakeLists.txt` takes `lib/crc{10,13,14}.cpp` only where they exist: beta11 has the CRC in Fortran).
+**Read in full** (`git diff v3.3.0-beta6 v3.3.0-beta11 -- lib/jtty`, 546 lines of `jtty_mdecode.f90` and the rest). **What changes results: one thing**: `nchan = max(2, min(16, nint((nfb-nfa)/300)))` side channels tile `nfa..nfb`
+(`rjtty` has 200-2800 Hz: nine of 289 Hz), channel `k` at `fc = nfa + (2k-1)*fwid`, `fwid = (nfb-nfa)/(2*nchan)`, searched `fwid + 10` Hz either side ("a signal just over a boundary is found at its peak"); rc1 and beta6 had two, 1350 and
+1650 Hz +-150. **What does not** (class C, not ported): the analytic-signal and sync-surface caches, the per-column peak cache (`refresh_peak_columns`: `maxloc`'s ties kept), `jtty_frequency_mixer` (an oscillator that
+"retains `twkfreq`'s accumulated oscillator rounding"), `merge_two_predecessors` in the TBCC list decoder (guarded against rounding ties), `peakup`'s unused `xnorm` and `c1=0`, `normalize_serials`'s slice, the `sync-gate` /
+`symerr-gate` debug lines (the symbol-error gate is reported only: "genuine and false decodes overlap at every value").
 
-**On the vendored recordings** (the real sample, the 15 `sim/` and mix recordings, `rjtty 4.6 1 384 1500 <ftol>` at ftol 50 and 1000): beta6 and beta11 print the same messages, frequencies, DTs, SNRs, sync and error counts in 30 of 30 runs; in
-5 only the debug `ichan` column (and in one row `ipass`) differs: those recordings are at -8 dB, nowhere near the edge. (rc1 against beta11 differs in every SNR column by about 20 dB: that is beta1-beta6's change, not this one.)
+**Measured before porting** (2026-11-29, `scripts/jttysim/boundary_sweep.sh`; `CQ K1ABC CQ`, -16 dB, 10 noise realisations at each of 17 carriers from 1100 to 1900 Hz, 170 recordings). Both `rjtty` built from `git archive`
+(`JTTY_TARGETS="sjtty rjtty" JTTY_TAG=<tag> scripts/build_jttysim.sh ../WSJT-X <dir>`; the script now takes `JTTY_TARGETS`, and the CMake the crc C++ files only where the tag has them):
 
-**At the sensitivity edge it changes recall** (`scripts/jttysim/boundary_sweep.sh`: `CQ K1ABC CQ`, -16 dB, 10 noise realisations at each of 17 carriers from 1100 to 1900 Hz, near the old channel edges 1200 / 1500 / 1800 Hz):
-
-| `rjtty` | ftol 50 | ftol 1000 |
+| decodes of 170 | `ftol` 50 | `ftol` 1000 |
 |---|---|---|
-| beta6 | 52 / 170 | 74 / 170 |
-| beta11 | 73 / 170 | 85 / 170 |
+| beta6 `rjtty` | 52 | 74 |
+| this crate before | 52 (carrier by carrier the same) | 75 |
+| beta11 `rjtty` | 73 | 85 |
+| **this crate after** | **73 (carrier by carrier the same)** | 86 |
 
-The gain is at carriers away from the 1350 / 1650 Hz channel centres (1100: 0 -> 2, 1190: 0 -> 4, 1802: 0 -> 4, 1900: 0 -> 7 of 10 at ftol 50), which is what the fixed tiling is for. So A3 is a decode change and gets ported: its own plan, after reading all of
-`jtty_mdecode.f90` (this audit read selected hunks only). The port (`jtty/rx.rs`) has the rc1 channels; its numbers on these recordings have not been measured here.
+The gain is at carriers away from 1350 / 1650 Hz (1100: 0 -> 2, 1190: 0 -> 4, 1802: 0 -> 4, 1900: 0 -> 7 of 10 at `ftol` 50). The +1 at `ftol` 1000 (1900 Hz: 9 against 8) was there before the change (75 against 74, same carrier):
+it is not this port's. On the vendored recordings (the real sample, 15 `sim/` and mix files, `ftol` 50 and 1000) beta6 and beta11 print the same messages, frequencies, DTs, SNRs and error counts in 30 of 30 runs, only the debug `ichan` column
+differing in 5 (those are at -8 dB, far from the edge).
 
+**Ported.** `jtty/rx.rs` `channels()`: `SideChannels::Upstream` is the tiling above (`UPSTREAM_CHANNEL_WIDTH_HZ` / `UPSTREAM_MAX_CHANNELS` / `UPSTREAM_MIN_CHANNELS` / `UPSTREAM_CHANNEL_OVERLAP_HZ`); channel-0-only
+(`Params::embedded`) is untouched. Tests: `edge_recordings_decode_as_beta11s_rjtty_does` (new; `golden/jtty/edge/`: six recordings, four that only beta11 decodes; **fails without the change**, passes with it);
+`upstream_sample_recording_precision`: the known phantom `4>-P'` is on channel 6, as `rjtty`'s `ichan` column says; the tier-C-style `sweep_recall_matches_upstream_cell_by_cell` now reads `UPSTREAM_RECALL.tsv` made by beta11's `rjtty`
+(`scripts/rescore_jtty_sweep.sh`; two cells of 18 differ from rc1's: `awgn` -15 dB 17 -> 16, `mid_moderate` -16 dB 7 -> 5, and this crate gives the beta11 numbers). `tests/jtty_boundary_sweep.rs` is the port's side of the wide measurement
+(`#[ignore]`, `JTTY_SWEEP_DIR`). **Not measured here:** the embedded profile (channel 0 only, unaffected by construction), and the cost of nine side channels on a Pi (the host default now searches nine surfaces' worth of bins where it had two:
+`jtty_band_scan` prints the cost, not run for this change).

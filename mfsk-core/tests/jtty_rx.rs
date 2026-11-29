@@ -164,7 +164,9 @@ fn upstream_sample_recording_matches_rjtty_frame_for_frame() {
 }
 
 /// **Documented debt, not a target.** `rjtty` decodes one more thing on this
-/// file — `4>-P'`, channel 2, 9 of 13 sync tones, 27 symbol errors in 59 — and
+/// file — `4>-P'`, 9 of 13 sync tones, 27 symbol errors in 59 — on channel 2 of the two
+/// that rc1 and beta6 had, and on **channel 6** of the nine that beta11 tiles 200-2800 Hz
+/// with (1695.6 Hz lies in 1644-1933 Hz: `rjtty`'s `ichan` column says 6, #767 A3) — and
 /// this port, being faithful to the same algorithm, decodes it too. `max_extra`
 /// is therefore 1, and it must be *that* frame: any other extra fails.
 #[test]
@@ -181,7 +183,7 @@ fn upstream_sample_recording_precision() {
         extras.iter().map(|f| f.atom.render()).collect::<Vec<_>>()
     );
     let x = extras[0];
-    assert_eq!((x.channel, x.atom.render().as_str()), (2, "4>-P'"));
+    assert_eq!((x.channel, x.atom.render().as_str()), (6, "4>-P'"));
     assert!((x.f1_hz - 1695.6).abs() < 0.5 && (x.tsync_s - 24.442).abs() < 0.01);
     assert_eq!((x.nsync, x.nsymerrs), (9, 27));
 }
@@ -309,7 +311,8 @@ fn scan_is_identical_for_any_thread_count() {
 
 /// Tier C-style, skipped when the corpora have not been generated
 /// (`scripts/gen_jtty_sweep_wavs.sh`): recall per SNR cell must match what
-/// upstream's `rjtty` scored on the same files (`UPSTREAM_RECALL.tsv`), to within
+/// upstream's `rjtty` scored on the same files (`UPSTREAM_RECALL.tsv`: beta11's rjtty, by
+/// `scripts/rescore_jtty_sweep.sh`; against rc1's, two cells differ), to within
 /// one file per cell, with no unexpected decodes.
 #[test]
 fn sweep_recall_matches_upstream_cell_by_cell() {
@@ -1233,4 +1236,52 @@ fn reported_snr_follows_the_true_level_and_is_floored() {
     for &(t, r) in rows.iter().filter(|&&(t, _)| t <= 10.0) {
         assert!((r - t).abs() <= 3.0, "true {t} dB read {r} dB");
     }
+}
+
+/// WSJT-X v3.3.0-beta11's fixed search channels (`39c908026`, #767 A3): `nchan = max(2, nint((nfb-nfa)/300))` channels tile 200-2800 Hz (nine), where rc1 and beta6 searched two, 1350 and 1650
+/// Hz +-150, so a carrier away from those never got a second look. `golden/jtty/edge/` holds six `sjtty` recordings of `CQ K1ABC CQ` at -16 dB (the receiver's edge): four that
+/// beta11's `rjtty` decodes and beta6's does not (carriers 1100, 1190, 1802, 1900 Hz), one both decode, one neither; `EDGE.tsv` has both answers (`scripts/jttysim/gen_edge_vectors.sh`).
+/// This crate must decode exactly what beta11 does, at the carrier beta11 reports. **Fails if** the side channels are the old two (the four beta11-only recordings are not decoded).
+/// `scripts/jttysim/boundary_sweep.sh` against `tests/jtty_boundary_sweep.rs` is the wide measurement: 73 of 170 recordings at `ftol` 50 on both, carrier by carrier.
+#[test]
+fn edge_recordings_decode_as_beta11s_rjtty_does() {
+    let Some(tsv) = common::corpus::golden_path("jtty/edge/EDGE.tsv") else {
+        return;
+    };
+    let text = std::fs::read_to_string(tsv).unwrap();
+    let rx = Receiver::new();
+    let (mut beta11_only, mut both, mut neither) = (0, 0, 0);
+    for row in text.lines().filter(|l| !l.starts_with('#')) {
+        let f: Vec<&str> = row.split('\t').collect();
+        let (name, b6, b11) = (f[0], f[2] == "1", f[3] == "1");
+        let audio = load(&format!("jtty/edge/{name}")).unwrap();
+        let frames = rx.scan(&audio, &Params::default());
+        let hit = frames.iter().find(|x| x.atom.render() == "CQ K1ABC CQ");
+        assert_eq!(
+            hit.is_some(),
+            b11,
+            "{name}: beta11's rjtty decodes it: {b11}"
+        );
+        if let Some(h) = hit {
+            let want: f32 = f[4].parse().unwrap();
+            assert!(
+                (h.f1_hz - want).abs() < 1.0,
+                "{name}: f1 {} against rjtty's {want}",
+                h.f1_hz
+            );
+        }
+        // nothing else decodes on these (beta11's rjtty prints no other line either)
+        assert!(
+            frames.iter().all(|x| x.atom.render() == "CQ K1ABC CQ"),
+            "{name}: extra frames {:?}",
+            frames.iter().map(|x| x.atom.render()).collect::<Vec<_>>()
+        );
+        match (b6, b11) {
+            (false, true) => beta11_only += 1,
+            (true, true) => both += 1,
+            (false, false) => neither += 1,
+            (true, false) => unreachable!("{name}"),
+        }
+    }
+    assert_eq!((beta11_only, both, neither), (4, 1, 1));
 }

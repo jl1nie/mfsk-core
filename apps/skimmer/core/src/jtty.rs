@@ -4,7 +4,7 @@
 //! a time like the others. The receiver keeps the channel's continuous audio
 //! (`IqReceiver::add_audio_channel`); a worker thread per channel runs
 //! WSJT-X's receiver over it (`jtty::rx::Stream`, channel 0 at the Rx frequency
-//! ±`ftol` plus the side channels at 1350 / 1650 Hz, as upstream) and reports
+//! ±`ftol` plus the side channels tiling 200-2800 Hz, as upstream) and reports
 //! each message as it grows, completes or is given up on.
 
 use std::sync::Arc;

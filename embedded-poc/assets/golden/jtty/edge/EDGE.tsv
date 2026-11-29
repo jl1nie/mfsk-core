@@ -1,0 +1,8 @@
+# rjtty 4.6 0 384 1500 50 of WSJT-X v3.3.0-beta6 (7255454d37c4c834dc88869bce810e39df91582b) and v3.3.0-beta11 (d3603460ce6b92aa5e7c4968caf6ab897572f129) on sjtty (beta11) "CQ K1ABC CQ" recordings, -16 dB, dt 0.3, nsps 384
+# file	carrier_hz	beta6_decodes	beta11_decodes	beta11_f1
+f1100_04.wav	1100	0	1	1100.1
+f1190_01.wav	1190	0	1	1190.2
+f1802_05.wav	1802	0	1	1801.8
+f1900_01.wav	1900	0	1	1899.9
+f1498_02.wav	1498	1	1	1497.8
+f1100_01.wav	1100	0	0	-

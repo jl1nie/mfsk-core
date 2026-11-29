@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### JTTY: nine fixed side channels tiling 200-2800 Hz (WSJT-X v3.3.0-beta11 `39c908026`; #767 A3; host) — **behaviour change**
+
+- **What**: `SideChannels::Upstream` (the default) is beta11's `nchan = round((nfb-nfa)/300)` channels over `nfa..nfb`, each 10 Hz wider than its tile; rc1 and beta6 searched two (1350 / 1650 Hz). Embedded (`ch0_only`) is unchanged.
+- **Measured**: against beta11's own `rjtty` on 170 recordings at -16 dB: 52 -> 73 decoded at `ftol` 50, carrier by carrier the same as `rjtty`; the known phantom of the sample recording moves to channel 6. New test on six vendored recordings. `docs/notes/WSJTX_BETA11_PORT.md`.
+
 ### Reed-Solomon: an erasure outside the codeword is refused (WSJT-X v3.3.0-beta11 `8bda56e12`; #767 B4; host)
 
 - **What**: `Rs63_12::decode_native_erasures` and `decode_jt65_erasures` return `None` for an erasure position `>= 63`, before the syndromes (the second dropped it silently; the first accepted an error-free word). No JT65 caller passes one.

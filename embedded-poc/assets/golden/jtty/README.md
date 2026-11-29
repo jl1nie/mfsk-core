@@ -11,6 +11,7 @@ tag by `scripts/build_jttysim.sh`, and is regenerated, byte for byte, by
 | `260807_134110.wav` | upstream's own sample recording (`samples/JTTY/`), 12 kHz mono, 30.24 s. The only real recording upstream ships. |
 | `260807_134110.expected.txt` | what `rjtty 4.6 1 384 1500 50` decodes from it (the WSJT-X defaults: `smin` `ndebug` `nsps` `f0` `ftol`), with its sha256. |
 | `sim/*.wav` | `sjtty` recordings, `f0` 1500 Hz, `dt` 0.3 s, deterministic. A message per atom kind / frame count: AWGN at −8 dB SNR (2500 Hz bandwidth), plus two `clean_*` files at SNR > 90, where `sjtty` writes the noiseless waveform (peak-normalised) — the synthesiser oracle. |
+| `edge/*.wav`, `edge/EDGE.tsv` | six `sjtty` recordings (beta11's) of `CQ K1ABC CQ` at -16 dB, carriers 1100 to 1900 Hz, and what `rjtty` of v3.3.0-beta6 and v3.3.0-beta11 decode from each (`scripts/jttysim/gen_edge_vectors.sh`): the pin for beta11's nine side channels (#767 A3). |
 | `sim/MANIFEST.tsv` | per vector: message, exchange profile, the **tone sequence** `sjtty` prints (the encoder oracle), and what `rjtty` decodes from the WAV. Vectors with `-` for the WAV are tones only. |
 | `ladder_cases.txt` | inputs and outputs of the TBCC decode ladder, produced by our own driver (`scripts/jttysim/jtty_ladder_oracle.f90`, linked against upstream's `jtty_tbcc_*` modules). See below. |
 
@@ -21,7 +22,7 @@ tag by `scripts/build_jttysim.sh`, and is regenerated, byte for byte, by
 shows (`doc/user_guide/en/images/jtty.png`, from a `v3.2.0-devel` build).
 
 **It also decodes one thing the screenshot does not show:** a final line
-`4>-P'` at 1695.6 Hz, channel 2 (the 1650 ± 150 Hz search), `nsync` 9, and 27
+`4>-P'` at 1695.6 Hz, channel 2 (the 1650 ± 150 Hz search) in rc1 and beta6, channel 6 of the nine in beta11, `nsync` 9, and 27
 symbol errors out of 59. A CRC-valid frame with 27 wrong symbols is far more
 consistent with a false accept than with a weak real signal, on a recording whose
 message is literally "no false decodes". Not investigated: whether the GUI

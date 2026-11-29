@@ -23,7 +23,7 @@ fn band_scan_recall_and_cost() {
     let configs: [(&str, Params); 5] = [
         ("channel 0 only", embedded),
         (
-            "upstream side channels 1350/1650 +-150",
+            "upstream side channels (beta11: nine tiles of 200-2800 Hz)",
             Params {
                 ch0_only: false,
                 side_channels: SideChannels::Upstream,
