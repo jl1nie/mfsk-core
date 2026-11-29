@@ -4,7 +4,7 @@
 
 ### FT8 decode call: 6.3 kB less stack on its deepest chain (no arithmetic changed)
 
-- **Stacks cut from it** (embedded, `ft8-cells-flow`): decode 36 -> 30 kB, late 32 -> 28 kB (lowest free 8.5 and 6.5 kB over 10 slots, the SIC and 4 AP jobs included): **10-14 kB of internal DRAM back** (free 21.6 -> 31.5-35.8 kB at the late slot's end, WiFi up, no USB host). Section 36h.
+- **The decode and late tasks' stacks are in PSRAM now** (embedded, `ft8-cells-flow`; `board::spawn_named_psram`, 48 and 40 kB): **+55 kB of internal DRAM** (free at the late slot's end 31.5-35.8 -> 87.0 kB with the SIM feed; 63.5 kB in the USB host mode on battery, against 7.7 kB before: with a radio the late path (SIC + AP) now fits, estimated about 53 kB over the 15.8 kB floor). Window path +6 % after the slot's end (420 -> 446 ms), SIC +2 %, same 12 decodes, same message set; the JTTY receiver's PSRAM stack cost +4-5 %. Design note section 36j.
 - **What**: `process_one_candidate_inner` 13.3 -> 9.8 kB and `try_fallback` 5.1 -> 2.3 kB of stack frame (the OSD's prefetched LLR set is borrowed, not copied; sets that must be made are boxed out of line; two arrays only the non-`fixed-point` build reads back stay in their blocks). On the CoreS3 the decode and late tasks' lowest free stack rose by 6.6 and 6.3 kB with the same decodes. Section 36g of `FT8_WINDOW_AND_COARSE_DESIGN.md`.
 
 ### The decoded list marks a late decode with a trailing `+` (embedded UI, all receivers; `DecodedRow::late`)

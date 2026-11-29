@@ -182,6 +182,7 @@ fn drain_tail(rx: &std::sync::mpsc::Receiver<crate::cells_sic::TailReply>, infli
 
 /// The entry point, the shape of `decode_pipeline::run_with_source`: `source_spawn` gets the chunk queue (wav_sim, or the UAC reader's `set_chunk_q`). Never returns.
 pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_spawn: F) -> ! {
+    crate::board::log_stack_place("decode");
     crate::log_free_internal("pre-cells-pipeline");
     unsafe {
         esp_idf_svc::sys::vTaskPrioritySet(core::ptr::null_mut(), 6);

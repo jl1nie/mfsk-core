@@ -187,9 +187,9 @@ fn spawn(
     tail: Sender<TailReply>,
     go: Receiver<()>,
 ) {
-    let spawned = crate::board::spawn_named_tuned(
+    let spawned = crate::board::spawn_named_psram(
         c"sic",
-        28 * 1024,
+        40 * 1024, // PSRAM (spawn_named_psram): 28 KB left 6.5 KB at its lowest, the room costs no internal DRAM (section 36j)
         Some(4),
         Some(esp_idf_svc::hal::cpu::Core::Core1),
         move || body(rx, back, ap, tail, go),
@@ -207,6 +207,7 @@ fn body(
     go: Receiver<()>,
 ) {
     // the stack is ours; nothing else until the decode task has its own (see `spawn_early`)
+    crate::board::log_stack_place("sic");
     let _ = go.recv();
     crate::log_free_internal("late: before its allocations");
     let options = CellsOptions::p0_late();

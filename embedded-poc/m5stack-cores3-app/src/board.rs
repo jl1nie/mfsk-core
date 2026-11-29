@@ -192,6 +192,48 @@ where
     result
 }
 
+/// [`spawn_named_tuned`] with the stack in PSRAM (`Spiram | Cap8bit`: `esp_pthread_set_cfg` rejects PSRAM caps without `Cap8bit`, `ESP_ERR_INVALID_ARG`, and the
+/// JTTY bench of 2026-09 discarded that error and measured internal against internal). For a compute task that never writes flash itself (a flash write stops the cache that maps
+/// PSRAM; `storage` does those on an internal stack). Check where it landed with [`log_stack_place`]. Measured cost of a PSRAM stack on the JTTY receiver: +4-5 % (section 36j).
+pub fn spawn_named_psram<F>(
+    name: &'static core::ffi::CStr,
+    stack_size: usize,
+    priority: Option<u8>,
+    pin_to_core: Option<esp_idf_svc::hal::cpu::Core>,
+    f: F,
+) -> std::io::Result<std::thread::JoinHandle<()>>
+where
+    F: FnOnce() + Send + 'static,
+{
+    use esp_idf_svc::hal::task::thread::{MallocCap, ThreadSpawnConfiguration};
+
+    let default = ThreadSpawnConfiguration::default();
+    let cfg = ThreadSpawnConfiguration {
+        name: Some(name),
+        stack_size,
+        stack_alloc_caps: MallocCap::Spiram | MallocCap::Cap8bit,
+        priority: priority.unwrap_or(default.priority),
+        pin_to_core: pin_to_core.or(default.pin_to_core),
+        ..default
+    };
+    if let Err(e) = cfg.set() {
+        log::warn!("spawn_named_psram: config set failed for {name:?}: {e:?} - the stack is internal, the name 'pthread'");
+    }
+    let result = std::thread::Builder::new().stack_size(stack_size).spawn(f);
+    if let Err(e) = ThreadSpawnConfiguration::default().set() {
+        log::warn!("spawn_named_psram: config restore failed: {e:?}");
+    }
+    result
+}
+
+/// One line saying where the calling task's stack is: an address of a local, `psram` (0x3C00_0000..0x3E00_0000) or `internal`. Call it first thing in a task.
+pub fn log_stack_place(name: &str) {
+    let here = 0u8;
+    let a = &here as *const u8 as usize;
+    let place = if (0x3C00_0000..0x3E00_0000).contains(&a) { "psram" } else { "internal" };
+    log::info!("[stack-place] {name}: a local at {a:#x} ({place})");
+}
+
 /// This task's remaining stack, in bytes.
 ///
 /// Allocates nothing, blocks on nothing, and costs four bytes of the
