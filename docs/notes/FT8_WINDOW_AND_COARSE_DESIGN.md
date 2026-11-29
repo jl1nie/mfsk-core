@@ -1090,3 +1090,18 @@ The first run of the app as shipped (WiFi associated, NTP, the sim feed through 
 * **What the tail's work buys** (one slot of the looped recording, every slot alike): its 16 candidates (hard-sync 13 down to 8, 19-55 ms each) **decode none by BP**; the new decodes all come from the OSD attempts they queue (6 run a slot, 3 decode; 8 of 18 over the log; the winners' ranks 0, 1, 3, 4, ..., spread over the ranking). So the tail's BP is the cost of producing the OSD's candidates, about 240 ms of the 380.
 * **Not done, and why**: cutting that work (a cap on the tail's candidates, a hard-sync floor, fewer BP rungs there) changes which attempts reach the OSD, a deliberate divergence from the flow of sections 33-35 that costs decodes by a number nobody has: one looped recording cannot give it. It wants the host's 60 real slots (`decode_block_cells_with`, the tail candidates' decodes against the tail's time), the same way `ft4_llr_ladder_ablation.rs` did for FT4. Per-candidate lines (`TAILC`, `TAILO`) are in the log at debug level.
 
+### 36d. What the low-ranked candidates are worth on real slots (host; `cells_tail_ablation.rs`, 2026-11-29)
+
+The cells flow's window (`p0_window`, fixed-point, the OSD capped at 6) with `max_cand` cut from 30, on **60 real slots** (the 22 recordings of `ft8_real_recordings_vs_jt9.rs` and ft8_lib's 38 busy 20 m slots) against `jt9 -8 -d 3 -L 200 -H 3000` (beta6 fixture for the 22, beta11 `jt9` for the 38: 1 458 decodes):
+
+| `max_cand` | decodes | in `jt9`'s | extras | against 30 | host ms a slot |
+|---|---|---|---|---|---|
+| 30 (shipped) | 1 012 | 998 | 14 | - | 29 |
+| 24 | 985 | 975 | 10 | -23 (-2.3 %) | 23 |
+| 20 | 927 | 921 | 6 | -77 (-7.7 %) | 20 |
+| 16 | 807 | 803 | 4 | -195 (-19.5 %) | 17 |
+| 12 | 631 | 630 | 1 | -368 (-37 %) | 15 |
+
+Yield of the candidates by rank (decodes per candidate over the 60 slots): ranks 25-30 0.06, 21-24 0.23, 17-20 0.49, 13-16 0.72. **The looped `qso3_busy` of the board runs (section 36c: no BP decode in the tail) understates the tail**: on a busy band the low ranks decode.
+What a cut would be on the board: the tail is the emit's ranks about 13-29 (section 36b); cutting to 24 drops about 5 of its 17 candidates (about 70 ms on two cores, 501 -> about 430 ms, an estimate) for 2.3 % of the window path's decodes. **Those decodes are not lost**: the late path's first pass decodes all 30 candidates (section 34), about 4-5 s after the slot's end, for the list and the log, not for the reply deadline; the partner's own reply is the AP job's (section 35), whatever its rank. A deliberate divergence from the flow of sections 33-35: **not made, awaiting the decision** (the window path's `max_cand`, 30 today, with the late path kept at 30).
+
