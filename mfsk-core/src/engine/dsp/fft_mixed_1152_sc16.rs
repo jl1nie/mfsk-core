@@ -70,7 +70,7 @@ pub fn build_twiddles() -> Box<[Complex32; N]> {
 
 /// Precomputed tables of the 1152-pt sc16 mixed-radix FFT: build once, reuse across calls.
 pub struct Plan1152Sc16 {
-    /// The 128-point radix-2 twiddles (bit-reversed sc16).
+    /// The 128-point radix-2 twiddles (bit-reversed sc16), taken from the 256-point table.
     w_inner: Vec<Complex<i16>>,
     twiddles_outer: Box<[Complex32; N]>,
 }
@@ -84,7 +84,10 @@ impl core::fmt::Debug for Plan1152Sc16 {
 impl Plan1152Sc16 {
     pub fn new() -> Self {
         Self {
-            w_inner: gen_w_r2_sc16(N1),
+            // the first half of the 256-point table, not a 128-point one of its own: the board has one global sc16 table, made for
+            // 256 (FT8's plans), and a bit-reversed table's first half is the half-length table (`W_256^(2m) = W_128^m`); built from
+            // the 256 table the two can only agree
+            w_inner: gen_w_r2_sc16(2 * N1)[..N1 / 2].to_vec(),
             twiddles_outer: build_twiddles(),
         }
     }

@@ -25,9 +25,17 @@
 //! (`DftScratch::in_buffer`; each 2 304 B table was over `SPIRAM_MALLOC_ALWAYSINTERNAL` = 2 048 and so in PSRAM). Predictions before it:
 //! `direct_cs` 6-8 ms, `refine` 2-4 ms, a candidate 9-13 ms. The audio stays in PSRAM, as a slot's does.
 //!
+//! **Third run**: `refine` 5.1, `direct_cs` 10.0, ladder 1.4, a candidate 16.4 ms, 30 in 0.49 s. **Fourth run, the front end added**
+//! (`front_end`: the board's 1152-point FFT against the host port, the producer, the search). Predictions before it: the FFT within a few
+//! LSB of the host port, 0.2-0.4 ms a transform, the producer 25-50 ms for the slot's 126 transforms, the search (a top 360) 20-60 ms,
+//! its 30 candidates the host's (or one or two off where the FFT's LSB move a score).
+//!
 //! Build: `cargo build --release --bin ft4-cells-bench`.
 
-use mfsk_core::ft4::cells::{DFT_SCRATCH_F32, DftScratch, Ft4CellsCand, Ft4CellsOptions, Ft4CellsWorker};
+use mfsk_core::ft4::cells::{
+    DFT_SCRATCH_F32, DftScratch, Ft4CellsCand, Ft4CellsOptions, Ft4CellsProducer, Ft4CellsWorker, ft4_gain_shift_for_peak, search,
+};
+use num_complex::Complex;
 use mfsk_core::msg::wsjt77::unpack77;
 
 const GOLDEN_AUDIO: &[u8] = include_bytes!("../../../assets/ft4_golden_audio.bin");
@@ -84,6 +92,69 @@ fn now_us() -> i64 {
     unsafe { esp_idf_svc::sys::esp_timer_get_time() }
 }
 
+/// The board's 1152-point sc16 FFT against the host port run here (the same Rust), the producer over the whole slot, the search, and
+/// whether the board's candidates are the host's (`CANDS`).
+fn front_end(audio: &[i16]) {
+    use mfsk_core::engine::dsp::fft_mixed_1152_sc16::Plan1152Sc16;
+    let mut planner = mfsk_core::engine::fft::default_planner_16();
+    let board = planner.plan_forward(1152);
+    let host = Plan1152Sc16::new();
+    let mut lcg = 12345u32;
+    let mut worst = 0i32;
+    for case in 0..8 {
+        let input: Vec<Complex<i16>> = (0..1152)
+            .map(|n| {
+                if case < 4 {
+                    lcg = lcg.wrapping_mul(1664525).wrapping_add(1013904223);
+                    Complex::new(((lcg >> 16) as i16) >> 4, 0)
+                } else {
+                    let ph = core::f32::consts::TAU * (case * 37) as f32 * n as f32 / 1152.0;
+                    Complex::new((3000.0 * ph.cos()) as i16, if n < 576 { 0 } else { (2000.0 * ph.sin()) as i16 })
+                }
+            })
+            .collect();
+        let (mut a, mut b) = (input.clone(), input);
+        board.process(&mut a);
+        host.process(&mut b);
+        for (x, y) in a.iter().zip(&b) {
+            worst = worst.max((x.re as i32 - y.re as i32).abs()).max((x.im as i32 - y.im as i32).abs());
+        }
+    }
+    let mut buf = vec![Complex::new(0i16, 0); 1152];
+    let t0 = now_us();
+    for _ in 0..20 {
+        board.process(&mut buf);
+    }
+    let fft_us = (now_us() - t0) as f64 / 20.0;
+    log::info!("ft4-cells-bench: 1152-pt sc16 FFT, board against the host port over 8 inputs: worst {worst} LSB; {fft_us:.0} us a transform");
+    let peak = audio.iter().map(|&v| (v as i32).abs()).max().unwrap_or(1);
+    let mut producer = Ft4CellsProducer::new(audio.len(), ft4_gain_shift_for_peak(peak));
+    let t0 = now_us();
+    producer.finish(audio);
+    let prod_us = now_us() - t0;
+    let t0 = now_us();
+    let cands = search(producer.store(), 30);
+    let search_us = now_us() - t0;
+    let same = cands
+        .iter()
+        .zip(CANDS.iter())
+        .filter(|(c, h)| c.carrier_bin == h.0 && c.row0 == h.1 && c.score == h.2)
+        .count();
+    log::info!(
+        "ft4-cells-bench: producer {} rows in {:.1} ms ({:.0} us a transform of two rows); search {:.1} ms; {same} of 30 candidates as the host's",
+        producer.rows(),
+        prod_us as f64 / 1e3,
+        prod_us as f64 / (producer.rows() as f64 / 2.0),
+        search_us as f64 / 1e3
+    );
+    for (i, c) in cands.iter().enumerate() {
+        let h = CANDS[i];
+        if (c.carrier_bin, c.row0, c.score) != (h.0, h.1, h.2) {
+            log::info!("ft4-cells-bench: candidate {i} board ({}, {}, {}) host ({}, {}, {})", c.carrier_bin, c.row0, c.score, h.0, h.1, h.2);
+        }
+    }
+}
+
 fn bench() {
     mfsk_core_m5stack_cores3_app::board::log_stack_place("ft4-cells-bench");
     let audio: Vec<i16> = GOLDEN_AUDIO
@@ -91,6 +162,7 @@ fn bench() {
         .map(|b| i16::from_le_bytes([b[0], b[1]]))
         .collect();
     let opts = Ft4CellsOptions::p0();
+    front_end(&audio);
     // the DFT's memory in internal DRAM (third run: the first two had it on the heap, PSRAM, each table over the 2 kB threshold)
     let mut worker = Ft4CellsWorker::with_scratch(&opts, DftScratch::in_buffer(internal_scratch()));
     let mut dft = DftScratch::in_buffer(internal_scratch());
