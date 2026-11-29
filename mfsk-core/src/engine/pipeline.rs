@@ -637,6 +637,407 @@ where
     )
 }
 
+/// What the ladder of [`decode_cs_ladder`] reads besides the symbol spectra: the candidate's refined position and the caller's
+/// options, as `process_candidate_basic_impl` had them in scope.
+pub(crate) struct LadderCtx<'a, A> {
+    pub(crate) depth: DecodeDepth,
+    pub(crate) strictness: DecodeStrictness,
+    pub(crate) known: &'a [DecodeResult],
+    /// The candidate's carrier before refinement: the OSD's duplicate test (`known` within 20 Hz) reads it.
+    pub(crate) cand_freq_hz: f32,
+    pub(crate) ap: &'a [(&'a [u8], &'a [u8], u8)],
+    pub(crate) skip_snr: bool,
+    pub(crate) skip_llr_nsym_max: bool,
+    pub(crate) accept: &'a A,
+    pub(crate) qso: QsoFreq,
+    pub(crate) nsync: u32,
+    pub(crate) bp_max_iter: u32,
+    pub(crate) refined: &'a SyncCandidate,
+    pub(crate) sync_cv: f32,
+}
+
+/// The decode of one candidate from its symbol spectra `cs` on: the LLR staircase with BP on each rung, the OSD escalation and
+/// the a-priori rung (WSJT-X `ft4_decode.f90` / `fst4_decode.f90`; the comments below say where each step comes from).
+/// `snr(cs, itone)` gives a decode's SNR: the caller's, because the baseband path's `P::snr_db` reads its `cd0`.
+///
+/// Moved out of `process_candidate_basic_impl`'s closure unchanged, so that a caller whose `cs` did not come from a baseband
+/// (the FT4 cells flow: a direct DFT of the audio) runs this ladder rather than a copy of it.
+#[allow(clippy::too_many_lines)]
+pub(crate) fn decode_cs_ladder<P, A, S>(
+    cs: &[Complex<f32>],
+    ctx: &LadderCtx<'_, A>,
+    snr: S,
+) -> Option<DecodeResult>
+where
+    P: GenericPipelineProtocol,
+    P::Fec: BpPooledFec,
+    A: InfoAccept,
+    S: Fn(&[Complex<f32>], &[u8]) -> f32,
+{
+    let LadderCtx {
+        depth,
+        strictness,
+        known,
+        cand_freq_hz,
+        ap,
+        skip_snr,
+        skip_llr_nsym_max,
+        accept,
+        qso,
+        nsync,
+        bp_max_iter,
+        refined,
+        sync_cv,
+    } = *ctx;
+    let fec = P::Fec::default();
+    // Reused across every `decode_soft_pooled` call below (up to
+    // 15 for FST4's full LLR-variant × OSD-escalation ladder, 12
+    // for FT4) — one allocation per candidate instead of one per
+    // call. See `BpPooledFec`'s doc comment (issue #199/#201's
+    // shape, ported to the generic pipeline).
+    let mut bp_scratch = <P::Fec as BpPooledFec>::Scratch::default();
+    let bp_opts = FecOpts {
+        bp_max_iter,
+        osd_depth: 0,
+        ap_mask: None,
+        // Thread the protocol's message-codec verifier so CRC-bearing
+        // protocols (FT8/FT4/FST4 → Wsjt77 → CRC-14) keep their
+        // existing reject-on-CRC-fail behaviour. uvpacket-style
+        // codecs that override `verify_info = |_| true` accept any
+        // parity-converged candidate.
+        verify_info: Some(<P::Msg as MessageCodec>::verify_info),
+        ..FecOpts::default()
+    };
+
+    // RX half of the optional bit interleaver — same no-op for
+    // protocols with `CODEWORD_INTERLEAVE = None` (FT4/FT8/FST4/etc)
+    // as the previous `deinterleave_llr_set` call site.
+    let deinterleave = |v: &mut Vec<f32>| {
+        if let Some(table) = P::CODEWORD_INTERLEAVE {
+            deinterleave_llr_vec(v, table);
+        }
+    };
+    // Every rung that converges ends the same way: SNR from the
+    // re-encoded tones, descramble, the message-text gate, then the
+    // row. `None` means the gate rejected it and the ladder moves
+    // on to its next attempt, exactly as a hard-error gate does.
+    //
+    // `with_snr` is `false` only on the BP rung under `skip_snr`:
+    // that flag has always applied to BP successes alone (see its
+    // doc comment), and the OSD and AP rungs keep measuring.
+    let finish = |mut r: super::FecResult,
+                  pass: u8,
+                  method: DecodeMethod,
+                  with_snr: bool|
+     -> Option<DecodeResult> {
+        let snr_db = if with_snr {
+            let itone = crate::engine::tx::info_to_tones::<P>(&r.info);
+            snr(cs, &itone)
+        } else {
+            f32::NAN
+        };
+        // FT4 pre-LDPC scramble (WSJT-X `genft4.f90:67`): undo
+        // the rvec XOR before presenting the 77-bit payload.
+        descramble_info::<P>(&mut r.info);
+        // The message-text gate — rejecting here lets the ladder
+        // try its next rung, exactly as the hard-error gates do.
+        // `AcceptAll` folds it away; see `InfoAccept`.
+        if !accept.accept(&r.info) {
+            return None;
+        }
+        Some(DecodeResult {
+            info: r.info.into_boxed_slice(),
+            freq_hz: refined.freq_hz,
+            dt_sec: refined.dt_sec,
+            hard_errors: r.hard_errors,
+            sync_score: refined.score,
+            pass,
+            method: Some(method),
+            sync_cv,
+            snr_db,
+        })
+    };
+    let mut try_bp = |llr: &Vec<f32>, pass_id: u8| -> Option<DecodeResult> {
+        let r = fec.decode_soft_pooled(llr, &bp_opts, &mut bp_scratch)?;
+        finish(r, pass_id, DecodeMethod::Bp, !skip_snr)
+    };
+
+    // Lazy nsym staircase: compute each LLR variant only as this
+    // loop reaches it, instead of eagerly building the whole
+    // `LlrSet` (nsym=1, 2, `LLR_NSYM_MID`, `LLR_NSYM_MAX`) up
+    // front regardless of whether a cheap variant already lets BP
+    // succeed. FST4's `LLR_NSYM_MAX=8` rung enumerates
+    // `4^8=65536` tone-combination hypotheses per group — 128-
+    // 256x FT8/FT4's own deepest rung — so skipping it whenever
+    // an earlier variant already decodes is the dominant win.
+    // Same variants, same try-order, same `pass_id`s as the
+    // previous eager version; if every variant fails BP (as
+    // today), `llr_set` below ends up fully populated exactly
+    // once per field, so OSD's own variant reuse further down is
+    // unaffected either way.
+    let mut llr_set = compute_llr_fast::<P, f32>(cs);
+    deinterleave(&mut llr_set.llra);
+    deinterleave(&mut llr_set.llrd);
+    if let Some(r) = try_bp(&llr_set.llra, 0) {
+        return Some(r);
+    }
+
+    llr_set.llrb = compute_llr_partial::<P, f32, f32>(cs, 2);
+    deinterleave(&mut llr_set.llrb);
+    if let Some(r) = try_bp(&llr_set.llrb, 1) {
+        return Some(r);
+    }
+
+    if let Some(mid) = P::LLR_NSYM_MID {
+        llr_set.llre = compute_llr_partial::<P, f32, f32>(cs, mid as usize);
+        // `llre` has no interleave handling in the previous
+        // `deinterleave_llr_set` either — harmless while
+        // `CODEWORD_INTERLEAVE` is `None` for every protocol
+        // that sets `LLR_NSYM_MID` today (FST4 only).
+        if let Some(r) = try_bp(&llr_set.llre, 6) {
+            return Some(r);
+        }
+    }
+
+    // Skipped entirely under `skip_llr_nsym_max` (issue #306
+    // recall-trade-off follow-up: `process_candidate_precomputed`'s
+    // doc comment) — both the BP attempt here and its `variants`
+    // slot below. `llr_set.llrc` stays at its `LlrSet::default()`
+    // empty `Vec` in that case, same as `llre` already does for
+    // every protocol that doesn't set `LLR_NSYM_MID`.
+    if !skip_llr_nsym_max {
+        llr_set.llrc = compute_llr_partial::<P, f32, f32>(cs, P::LLR_NSYM_MAX as usize);
+        deinterleave(&mut llr_set.llrc);
+        if let Some(r) = try_bp(&llr_set.llrc, 2) {
+            return Some(r);
+        }
+    }
+
+    // FT4 skips the blind `llrd` rung, and that is a fidelity
+    // fix rather than a trade. In WSJT-X's FT4 decoder `llrd`
+    // is the **a-priori** variant, not a fourth blind metric:
+    // `ft4_decode.f90:341-342` builds it only for `ipass > 3`
+    // as `llrd = llrc` with the first 29 bits overwritten by
+    // the AP pattern. A fourth *blind* `llrd` is FT8's shape
+    // (`ft8c.f90:192`, `llrd = scalefac*bmetd`), which this
+    // generic ladder inherited and applied to FT4 as well.
+    // (The AP rung below uses `llr_set.llrd` for exactly
+    // WSJT-X's purpose and is untouched.)
+    //
+    // Measured before removing it (`tests/ft4_llr_ladder_
+    // ablation.rs`, 2026-08-30): over 560 sweep files
+    // straddling four channels' 50% crossings the rung
+    // contributes **zero** decodes in both regimes — 235 with
+    // OSD and 179 without, with or without it — and zero on
+    // the real WSJT-X golden, while costing 22% of the ladder
+    // with OSD and 20% without. `llrc` next to it is worth 46
+    // decodes, so this is not a general "the deep rungs don't
+    // pay" claim; it is about this one variant.
+    let skip_llrd = P::ID == super::ProtocolId::Ft4;
+    if !skip_llrd && let Some(r) = try_bp(&llr_set.llrd, 3) {
+        return Some(r);
+    }
+
+    // llre (nsym=P::LLR_NSYM_MID, e.g. FST4's nsym=4 rung — see
+    // `ModulationParams::LLR_NSYM_MID`) is empty for every protocol
+    // that doesn't set LLR_NSYM_MID, so this is a Vec instead of a
+    // fixed array only to make that slot conditional; no behaviour
+    // change for FT8/FT4/etc.
+    let mut variants: Vec<(&Vec<f32>, u8)> = Vec::with_capacity(5);
+    variants.push((&llr_set.llra, 0u8));
+    variants.push((&llr_set.llrb, 1));
+    if !llr_set.llre.is_empty() {
+        variants.push((&llr_set.llre, 6));
+    }
+    if !skip_llr_nsym_max {
+        variants.push((&llr_set.llrc, 2));
+    }
+    if !skip_llrd {
+        variants.push((&llr_set.llrd, 3));
+    }
+
+    // Neither WSJT-X's FST4 decoder (`fst4_decode.f90`) nor its FT4 one
+    // (`ft4_decode.f90`) has a post-OSD hard-error gate: `decode240_101` /
+    // `decode174_91` is called unconditionally after BP fails, and the
+    // acceptance test is `nharderrors.ge.0` plus a message that unpacks
+    // (`fst4_decode.f90:570`, `ft4_decode.f90:425-430`) -- "OSD converged to a
+    // CRC-verified codeword", with no upper bound on how many bits it had to
+    // flip. Trust the CRC verification inside `decode_soft` alone.
+    //
+    // FST4 dropped its `osd_max_errors` gate first (#146: near its sensitivity
+    // threshold every OSD result that did run had a CRC-verified hard-error
+    // count above the FT8-calibrated ceiling, rejected despite being provably
+    // correct). FT4 kept it while its OSD returned a wrong codeword for 22.6 % of
+    // noise candidates (#456); since `Ldpc174_91::decode_soft` runs
+    // `decode174_91`'s search (5.8e-5) it holds nothing back that was measured:
+    // switched off, it moved none of 3 000 noise slots, the FT4 sweep or the
+    // WSJT-X recording.
+    //
+    // (A parallel pre-OSD *attempt* score gate, `osd_score_min`,
+    // used to sit here too, bypassed for both FST4 and FT4 for
+    // the identical reason — issue #146/#72 section 12. It ended
+    // up with no live caller on any protocol once both bypassed
+    // it and was removed outright, issue #230.)
+    // See `osd_escalation_gates`'s doc comment for the full
+    // derivation/history of these two thresholds.
+    let (osd_attempt_min, osd_depth3_min) = osd_escalation_gates::<P>();
+    if depth.osd && nsync >= osd_attempt_min {
+        let freq_dup = known
+            .iter()
+            .any(|r| (r.freq_hz - cand_freq_hz).abs() < 20.0);
+        if !freq_dup {
+            #[cfg(feature = "std")]
+            TRACE_OSD_ATTEMPT.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            let osd_depth: u8 = if nsync >= osd_depth3_min { 3 } else { 2 };
+            let osd_opts = FecOpts {
+                bp_max_iter,
+                osd_depth: osd_depth as u32,
+                osd_snapshots: if qso == QsoFreq::Near { 3 } else { 2 },
+                ap_mask: None,
+                verify_info: Some(<P::Msg as MessageCodec>::verify_info),
+                ..FecOpts::default()
+            };
+            for (llr, _) in &variants {
+                if let Some(r) = fec.decode_soft_pooled(llr, &osd_opts, &mut bp_scratch) {
+                    let pass = if osd_depth == 3 { 5 } else { 4 };
+                    if let Some(d) = finish(r, pass, DecodeMethod::Osd, true) {
+                        return Some(d);
+                    }
+                }
+            }
+            // There used to be a depth-4 rung here (`osd_decode_deep4`, a Top-K
+            // pruned search, pass id 13) for `nsync >= osd_depth3_min`. It is
+            // gone (#456): FST4's codec has always mapped depth 4 to
+            // `min(3)`, i.e. the call just above, and FT4's now runs
+            // `decode174_91`'s one search at every depth (`ft4_decode.f90` has
+            // a fixed `ndeep = 2`), so the rung repeated a failed decode with
+            // the same result and cost the time of one more OSD per LLR variant.
+        }
+    }
+
+    // ── Final rung: a-priori bit locking ─────────────────
+    //
+    // Additive by construction. Everything above has already
+    // run and failed, so this can only add decodes — which is
+    // the whole reason it sits here rather than replacing the
+    // ladder. AP used to reach the same technique through a
+    // *parallel* per-candidate path (`msg::pipeline_ap`) whose
+    // OSD stopped at depth 2; routing a wide-band decode
+    // through that was measured at 4 decodes against this
+    // ladder's 11 on the WSJT-X FT4 golden. AP was never the
+    // weak part; the ladder around it was, which is why that
+    // engine is gone and this rung exists.
+    //
+    // The mask/values arrive as plain slices rather than as an
+    // `ApHint`, because that is a `msg` type and `engine` does
+    // not depend on `msg` (the direction is fixed crate-wide).
+    // `FecOpts::ap_mask` already speaks exactly this shape.
+    //
+    // Risk here is false decodes, not recall: locking bits tells
+    // every candidate — including the noise — what some of its
+    // bits "are". For FT4, `strictness.ap_max_errors(locked)` is the
+    // ceiling that keeps it honest; FST4 has none upstream and gets
+    // its protection from trying one LLR set instead (below).
+    // Gated on the same `nsync` the OSD escalation uses. A
+    // candidate that rung declined is the same bet here, and
+    // the gate is already calibrated per protocol
+    // (`osd_escalation_gates`). WSJT-X bounds its own AP passes
+    // by frequency proximity to the QSO target instead
+    // (`ft4_decode.f90`'s `napwid`), which assumes an operator
+    // aim point this API does not have.
+    for (mask, values, ap_pass_id) in ap.iter().filter(|_| nsync >= osd_attempt_min) {
+        // `ap_bits_for` has already put these in codeword space
+        // (scrambled where the protocol scrambles), because the
+        // hint describes the message and the decoder does not.
+        let locked = mask.iter().filter(|&&m| m != 0).count();
+        // `ft4_decode.f90`: `if(ncontest.le.5 .and. iaptype.ge.3 .and.
+        // abs(f1-nfqso).gt.napwid) cycle` -- the heavy hypotheses (MyCall and
+        // DxCall locked) are tried near the QSO frequency only, and never
+        // without a `freq_hint` (#456, `ap_hypothesis_allowed`).
+        //
+        // FT4 only: `fst4_decode.f90` has no such test on its AP passes (it
+        // searches `nfqso +- ntol` and nothing else), and FST4's codec ignores
+        // `osd_snapshots` too.
+        if P::ID == super::ProtocolId::Ft4 && !ap_hypothesis_allowed(locked, qso) {
+            continue;
+        }
+        // FST4's AP passes follow `fst4_decode.f90:441-483`, which
+        // differs from FT4's in three ways, all ported (#554):
+        // - one LLR set, `llr=llrs(:,nblock)`, the largest block
+        //   (nsym=8), not every variant of the ladder;
+        // - `decode240_101(..., maxosd=2, norder=3, ...)`, so OSD
+        //   depth 3;
+        // - no bound on the hard errors: the only acceptance test is
+        //   `nharderrors.ge.0 .and. unpk77_success`. The FT8 bound
+        //   (36, for 174 bits) was applied to 240 bits here and threw
+        //   away exactly the decodes upstream gets: on the FST4-15
+        //   AWGN files at -20/-21 dB that `jt9 -7 -d 3` decoded and
+        //   this crate did not, all eleven came from upstream's CQ AP
+        //   pass with 40-58 hard errors (`fst4_decodes.dat`).
+        // Measured against `jt9 -7 -d 3` on the T1 task (FST4-15/30/60,
+        // twelve channel groups, paired per file): before, upstream
+        // ahead by 0.6-1.3 dB in ten groups; after, in none (the
+        // largest upstream-favoured move is +0.36 dB, p = 0.34), and
+        // ahead of it by 0.95 dB on FST4-15 CCIR-moderate. Unexpected
+        // decodes unchanged (3 of the 12 groups, 1-3 each, all from the
+        // blind OSD, as before). Trying every variant instead admitted
+        // 0-6 more per group (`CQ T12CRU/R HM54`, 70-77 hard errors).
+        // `Strict` keeps its bound: it is the caller asking for fewer
+        // false decodes than upstream gives.
+        let fst4 = P::ID == super::ProtocolId::Fst4;
+        let max_errors = if fst4 && strictness != DecodeStrictness::Strict {
+            u32::MAX
+        } else {
+            strictness.ap_max_errors(locked)
+        };
+        // The deepest rung this call built: nsym=8 unless the caller
+        // skipped it (`skip_llr_nsym_max`, the embedded bench).
+        let fst4_ap_basis: u8 = if !skip_llr_nsym_max {
+            2
+        } else if !llr_set.llre.is_empty() {
+            6
+        } else {
+            1
+        };
+        for (llr, _) in variants
+            .iter()
+            .filter(|(_, id)| !fst4 || *id == fst4_ap_basis)
+        {
+            // `ft4_decode.f90` runs its AP passes through the same
+            // `decode174_91(..., maxosd=2, ndeep=2, apmask)` as the blind
+            // ones: BP with the locked bits held, then OSD on the BP sum,
+            // a pattern that flips a locked bit skipped. `osd_depth: 0`
+            // here made this rung BP only (#456).
+            let ap_opts = FecOpts {
+                bp_max_iter,
+                osd_depth: if fst4 { 3 } else { 2 },
+                osd_snapshots: if qso == QsoFreq::Near { 3 } else { 2 },
+                ap_mask: Some((mask, values)),
+                ap_mag_scale: <P as Protocol>::AP_MAG_SCALE,
+                verify_info: Some(<P::Msg as MessageCodec>::verify_info),
+                ..FecOpts::default()
+            };
+            if let Some(r) = fec.decode_soft_pooled(llr, &ap_opts, &mut bp_scratch)
+                && r.hard_errors <= max_errors
+                // The hypothesis' own pass id, from
+                // `msg::pipeline_ap::ap_passes`, so an AP-assisted
+                // decode is distinguishable from an earned one and
+                // says which hypothesis carried it.
+                && let Some(d) = finish(
+                    r,
+                    *ap_pass_id,
+                    DecodeMethod::ap_from_pass(*ap_pass_id),
+                    true,
+                )
+            {
+                return Some(d);
+            }
+        }
+    }
+
+    None
+}
+
 fn process_candidate_basic_impl<P: GenericPipelineProtocol, A: InfoAccept>(
     cand: &SyncCandidate,
     fft_cache: &[Complex<f32>],
@@ -793,366 +1194,36 @@ where
 
         let sync_cv = sync_power_cv(&fine_sync_power_per_block::<P>(cd0, i0));
 
-        let decode = |cs: &[Complex<f32>]| -> Option<DecodeResult> {
-            let fec = P::Fec::default();
-            // Reused across every `decode_soft_pooled` call below (up to
-            // 15 for FST4's full LLR-variant × OSD-escalation ladder, 12
-            // for FT4) — one allocation per candidate instead of one per
-            // call. See `BpPooledFec`'s doc comment (issue #199/#201's
-            // shape, ported to the generic pipeline).
-            let mut bp_scratch = <P::Fec as BpPooledFec>::Scratch::default();
-            let bp_opts = FecOpts {
-                bp_max_iter,
-                osd_depth: 0,
-                ap_mask: None,
-                // Thread the protocol's message-codec verifier so CRC-bearing
-                // protocols (FT8/FT4/FST4 → Wsjt77 → CRC-14) keep their
-                // existing reject-on-CRC-fail behaviour. uvpacket-style
-                // codecs that override `verify_info = |_| true` accept any
-                // parity-converged candidate.
-                verify_info: Some(<P::Msg as MessageCodec>::verify_info),
-                ..FecOpts::default()
-            };
-
-            // RX half of the optional bit interleaver — same no-op for
-            // protocols with `CODEWORD_INTERLEAVE = None` (FT4/FT8/FST4/etc)
-            // as the previous `deinterleave_llr_set` call site.
-            let deinterleave = |v: &mut Vec<f32>| {
-                if let Some(table) = P::CODEWORD_INTERLEAVE {
-                    deinterleave_llr_vec(v, table);
-                }
-            };
-            // Every rung that converges ends the same way: SNR from the
-            // re-encoded tones, descramble, the message-text gate, then the
-            // row. `None` means the gate rejected it and the ladder moves
-            // on to its next attempt, exactly as a hard-error gate does.
-            //
-            // `with_snr` is `false` only on the BP rung under `skip_snr`:
-            // that flag has always applied to BP successes alone (see its
-            // doc comment), and the OSD and AP rungs keep measuring.
-            let finish = |mut r: super::FecResult,
-                          pass: u8,
-                          method: DecodeMethod,
-                          with_snr: bool|
-             -> Option<DecodeResult> {
-                let snr_db = if with_snr {
-                    let itone = crate::engine::tx::info_to_tones::<P>(&r.info);
-                    P::snr_db(SnrCtx {
-                        cs,
-                        itone: &itone,
-                        cd0,
-                        ds_rate_hz: ds_rate,
-                        cand_score: cand.score,
-                        cand_freq_hz: cand.freq_hz,
-                        fft_cache,
-                        ds_cfg: cfg,
-                        refined_freq_hz: refined.freq_hz,
-                        i_start: i0,
-                    })
-                } else {
-                    f32::NAN
-                };
-                // FT4 pre-LDPC scramble (WSJT-X `genft4.f90:67`): undo
-                // the rvec XOR before presenting the 77-bit payload.
-                descramble_info::<P>(&mut r.info);
-                // The message-text gate — rejecting here lets the ladder
-                // try its next rung, exactly as the hard-error gates do.
-                // `AcceptAll` folds it away; see `InfoAccept`.
-                if !accept.accept(&r.info) {
-                    return None;
-                }
-                Some(DecodeResult {
-                    info: r.info.into_boxed_slice(),
-                    freq_hz: refined.freq_hz,
-                    dt_sec: refined.dt_sec,
-                    hard_errors: r.hard_errors,
-                    sync_score: refined.score,
-                    pass,
-                    method: Some(method),
-                    sync_cv,
-                    snr_db,
-                })
-            };
-            let mut try_bp = |llr: &Vec<f32>, pass_id: u8| -> Option<DecodeResult> {
-                let r = fec.decode_soft_pooled(llr, &bp_opts, &mut bp_scratch)?;
-                finish(r, pass_id, DecodeMethod::Bp, !skip_snr)
-            };
-
-            // Lazy nsym staircase: compute each LLR variant only as this
-            // loop reaches it, instead of eagerly building the whole
-            // `LlrSet` (nsym=1, 2, `LLR_NSYM_MID`, `LLR_NSYM_MAX`) up
-            // front regardless of whether a cheap variant already lets BP
-            // succeed. FST4's `LLR_NSYM_MAX=8` rung enumerates
-            // `4^8=65536` tone-combination hypotheses per group — 128-
-            // 256x FT8/FT4's own deepest rung — so skipping it whenever
-            // an earlier variant already decodes is the dominant win.
-            // Same variants, same try-order, same `pass_id`s as the
-            // previous eager version; if every variant fails BP (as
-            // today), `llr_set` below ends up fully populated exactly
-            // once per field, so OSD's own variant reuse further down is
-            // unaffected either way.
-            let mut llr_set = compute_llr_fast::<P, f32>(cs);
-            deinterleave(&mut llr_set.llra);
-            deinterleave(&mut llr_set.llrd);
-            if let Some(r) = try_bp(&llr_set.llra, 0) {
-                return Some(r);
-            }
-
-            llr_set.llrb = compute_llr_partial::<P, f32, f32>(cs, 2);
-            deinterleave(&mut llr_set.llrb);
-            if let Some(r) = try_bp(&llr_set.llrb, 1) {
-                return Some(r);
-            }
-
-            if let Some(mid) = P::LLR_NSYM_MID {
-                llr_set.llre = compute_llr_partial::<P, f32, f32>(cs, mid as usize);
-                // `llre` has no interleave handling in the previous
-                // `deinterleave_llr_set` either — harmless while
-                // `CODEWORD_INTERLEAVE` is `None` for every protocol
-                // that sets `LLR_NSYM_MID` today (FST4 only).
-                if let Some(r) = try_bp(&llr_set.llre, 6) {
-                    return Some(r);
-                }
-            }
-
-            // Skipped entirely under `skip_llr_nsym_max` (issue #306
-            // recall-trade-off follow-up: `process_candidate_precomputed`'s
-            // doc comment) — both the BP attempt here and its `variants`
-            // slot below. `llr_set.llrc` stays at its `LlrSet::default()`
-            // empty `Vec` in that case, same as `llre` already does for
-            // every protocol that doesn't set `LLR_NSYM_MID`.
-            if !skip_llr_nsym_max {
-                llr_set.llrc = compute_llr_partial::<P, f32, f32>(cs, P::LLR_NSYM_MAX as usize);
-                deinterleave(&mut llr_set.llrc);
-                if let Some(r) = try_bp(&llr_set.llrc, 2) {
-                    return Some(r);
-                }
-            }
-
-            // FT4 skips the blind `llrd` rung, and that is a fidelity
-            // fix rather than a trade. In WSJT-X's FT4 decoder `llrd`
-            // is the **a-priori** variant, not a fourth blind metric:
-            // `ft4_decode.f90:341-342` builds it only for `ipass > 3`
-            // as `llrd = llrc` with the first 29 bits overwritten by
-            // the AP pattern. A fourth *blind* `llrd` is FT8's shape
-            // (`ft8c.f90:192`, `llrd = scalefac*bmetd`), which this
-            // generic ladder inherited and applied to FT4 as well.
-            // (The AP rung below uses `llr_set.llrd` for exactly
-            // WSJT-X's purpose and is untouched.)
-            //
-            // Measured before removing it (`tests/ft4_llr_ladder_
-            // ablation.rs`, 2026-08-30): over 560 sweep files
-            // straddling four channels' 50% crossings the rung
-            // contributes **zero** decodes in both regimes — 235 with
-            // OSD and 179 without, with or without it — and zero on
-            // the real WSJT-X golden, while costing 22% of the ladder
-            // with OSD and 20% without. `llrc` next to it is worth 46
-            // decodes, so this is not a general "the deep rungs don't
-            // pay" claim; it is about this one variant.
-            let skip_llrd = P::ID == super::ProtocolId::Ft4;
-            if !skip_llrd && let Some(r) = try_bp(&llr_set.llrd, 3) {
-                return Some(r);
-            }
-
-            // llre (nsym=P::LLR_NSYM_MID, e.g. FST4's nsym=4 rung — see
-            // `ModulationParams::LLR_NSYM_MID`) is empty for every protocol
-            // that doesn't set LLR_NSYM_MID, so this is a Vec instead of a
-            // fixed array only to make that slot conditional; no behaviour
-            // change for FT8/FT4/etc.
-            let mut variants: Vec<(&Vec<f32>, u8)> = Vec::with_capacity(5);
-            variants.push((&llr_set.llra, 0u8));
-            variants.push((&llr_set.llrb, 1));
-            if !llr_set.llre.is_empty() {
-                variants.push((&llr_set.llre, 6));
-            }
-            if !skip_llr_nsym_max {
-                variants.push((&llr_set.llrc, 2));
-            }
-            if !skip_llrd {
-                variants.push((&llr_set.llrd, 3));
-            }
-
-            // Neither WSJT-X's FST4 decoder (`fst4_decode.f90`) nor its FT4 one
-            // (`ft4_decode.f90`) has a post-OSD hard-error gate: `decode240_101` /
-            // `decode174_91` is called unconditionally after BP fails, and the
-            // acceptance test is `nharderrors.ge.0` plus a message that unpacks
-            // (`fst4_decode.f90:570`, `ft4_decode.f90:425-430`) -- "OSD converged to a
-            // CRC-verified codeword", with no upper bound on how many bits it had to
-            // flip. Trust the CRC verification inside `decode_soft` alone.
-            //
-            // FST4 dropped its `osd_max_errors` gate first (#146: near its sensitivity
-            // threshold every OSD result that did run had a CRC-verified hard-error
-            // count above the FT8-calibrated ceiling, rejected despite being provably
-            // correct). FT4 kept it while its OSD returned a wrong codeword for 22.6 % of
-            // noise candidates (#456); since `Ldpc174_91::decode_soft` runs
-            // `decode174_91`'s search (5.8e-5) it holds nothing back that was measured:
-            // switched off, it moved none of 3 000 noise slots, the FT4 sweep or the
-            // WSJT-X recording.
-            //
-            // (A parallel pre-OSD *attempt* score gate, `osd_score_min`,
-            // used to sit here too, bypassed for both FST4 and FT4 for
-            // the identical reason — issue #146/#72 section 12. It ended
-            // up with no live caller on any protocol once both bypassed
-            // it and was removed outright, issue #230.)
-            // See `osd_escalation_gates`'s doc comment for the full
-            // derivation/history of these two thresholds.
-            let (osd_attempt_min, osd_depth3_min) = osd_escalation_gates::<P>();
-            if depth.osd && nsync >= osd_attempt_min {
-                let freq_dup = known
-                    .iter()
-                    .any(|r| (r.freq_hz - cand.freq_hz).abs() < 20.0);
-                if !freq_dup {
-                    #[cfg(feature = "std")]
-                    TRACE_OSD_ATTEMPT.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-                    let osd_depth: u8 = if nsync >= osd_depth3_min { 3 } else { 2 };
-                    let osd_opts = FecOpts {
-                        bp_max_iter,
-                        osd_depth: osd_depth as u32,
-                        osd_snapshots: if qso == QsoFreq::Near { 3 } else { 2 },
-                        ap_mask: None,
-                        verify_info: Some(<P::Msg as MessageCodec>::verify_info),
-                        ..FecOpts::default()
-                    };
-                    for (llr, _) in &variants {
-                        if let Some(r) = fec.decode_soft_pooled(llr, &osd_opts, &mut bp_scratch) {
-                            let pass = if osd_depth == 3 { 5 } else { 4 };
-                            if let Some(d) = finish(r, pass, DecodeMethod::Osd, true) {
-                                return Some(d);
-                            }
-                        }
-                    }
-                    // There used to be a depth-4 rung here (`osd_decode_deep4`, a Top-K
-                    // pruned search, pass id 13) for `nsync >= osd_depth3_min`. It is
-                    // gone (#456): FST4's codec has always mapped depth 4 to
-                    // `min(3)`, i.e. the call just above, and FT4's now runs
-                    // `decode174_91`'s one search at every depth (`ft4_decode.f90` has
-                    // a fixed `ndeep = 2`), so the rung repeated a failed decode with
-                    // the same result and cost the time of one more OSD per LLR variant.
-                }
-            }
-
-            // ── Final rung: a-priori bit locking ─────────────────
-            //
-            // Additive by construction. Everything above has already
-            // run and failed, so this can only add decodes — which is
-            // the whole reason it sits here rather than replacing the
-            // ladder. AP used to reach the same technique through a
-            // *parallel* per-candidate path (`msg::pipeline_ap`) whose
-            // OSD stopped at depth 2; routing a wide-band decode
-            // through that was measured at 4 decodes against this
-            // ladder's 11 on the WSJT-X FT4 golden. AP was never the
-            // weak part; the ladder around it was, which is why that
-            // engine is gone and this rung exists.
-            //
-            // The mask/values arrive as plain slices rather than as an
-            // `ApHint`, because that is a `msg` type and `engine` does
-            // not depend on `msg` (the direction is fixed crate-wide).
-            // `FecOpts::ap_mask` already speaks exactly this shape.
-            //
-            // Risk here is false decodes, not recall: locking bits tells
-            // every candidate — including the noise — what some of its
-            // bits "are". For FT4, `strictness.ap_max_errors(locked)` is the
-            // ceiling that keeps it honest; FST4 has none upstream and gets
-            // its protection from trying one LLR set instead (below).
-            // Gated on the same `nsync` the OSD escalation uses. A
-            // candidate that rung declined is the same bet here, and
-            // the gate is already calibrated per protocol
-            // (`osd_escalation_gates`). WSJT-X bounds its own AP passes
-            // by frequency proximity to the QSO target instead
-            // (`ft4_decode.f90`'s `napwid`), which assumes an operator
-            // aim point this API does not have.
-            for (mask, values, ap_pass_id) in ap.iter().filter(|_| nsync >= osd_attempt_min) {
-                // `ap_bits_for` has already put these in codeword space
-                // (scrambled where the protocol scrambles), because the
-                // hint describes the message and the decoder does not.
-                let locked = mask.iter().filter(|&&m| m != 0).count();
-                // `ft4_decode.f90`: `if(ncontest.le.5 .and. iaptype.ge.3 .and.
-                // abs(f1-nfqso).gt.napwid) cycle` -- the heavy hypotheses (MyCall and
-                // DxCall locked) are tried near the QSO frequency only, and never
-                // without a `freq_hint` (#456, `ap_hypothesis_allowed`).
-                //
-                // FT4 only: `fst4_decode.f90` has no such test on its AP passes (it
-                // searches `nfqso +- ntol` and nothing else), and FST4's codec ignores
-                // `osd_snapshots` too.
-                if P::ID == super::ProtocolId::Ft4 && !ap_hypothesis_allowed(locked, qso) {
-                    continue;
-                }
-                // FST4's AP passes follow `fst4_decode.f90:441-483`, which
-                // differs from FT4's in three ways, all ported (#554):
-                // - one LLR set, `llr=llrs(:,nblock)`, the largest block
-                //   (nsym=8), not every variant of the ladder;
-                // - `decode240_101(..., maxosd=2, norder=3, ...)`, so OSD
-                //   depth 3;
-                // - no bound on the hard errors: the only acceptance test is
-                //   `nharderrors.ge.0 .and. unpk77_success`. The FT8 bound
-                //   (36, for 174 bits) was applied to 240 bits here and threw
-                //   away exactly the decodes upstream gets: on the FST4-15
-                //   AWGN files at -20/-21 dB that `jt9 -7 -d 3` decoded and
-                //   this crate did not, all eleven came from upstream's CQ AP
-                //   pass with 40-58 hard errors (`fst4_decodes.dat`).
-                // Measured against `jt9 -7 -d 3` on the T1 task (FST4-15/30/60,
-                // twelve channel groups, paired per file): before, upstream
-                // ahead by 0.6-1.3 dB in ten groups; after, in none (the
-                // largest upstream-favoured move is +0.36 dB, p = 0.34), and
-                // ahead of it by 0.95 dB on FST4-15 CCIR-moderate. Unexpected
-                // decodes unchanged (3 of the 12 groups, 1-3 each, all from the
-                // blind OSD, as before). Trying every variant instead admitted
-                // 0-6 more per group (`CQ T12CRU/R HM54`, 70-77 hard errors).
-                // `Strict` keeps its bound: it is the caller asking for fewer
-                // false decodes than upstream gives.
-                let fst4 = P::ID == super::ProtocolId::Fst4;
-                let max_errors = if fst4 && strictness != DecodeStrictness::Strict {
-                    u32::MAX
-                } else {
-                    strictness.ap_max_errors(locked)
-                };
-                // The deepest rung this call built: nsym=8 unless the caller
-                // skipped it (`skip_llr_nsym_max`, the embedded bench).
-                let fst4_ap_basis: u8 = if !skip_llr_nsym_max {
-                    2
-                } else if !llr_set.llre.is_empty() {
-                    6
-                } else {
-                    1
-                };
-                for (llr, _) in variants
-                    .iter()
-                    .filter(|(_, id)| !fst4 || *id == fst4_ap_basis)
-                {
-                    // `ft4_decode.f90` runs its AP passes through the same
-                    // `decode174_91(..., maxosd=2, ndeep=2, apmask)` as the blind
-                    // ones: BP with the locked bits held, then OSD on the BP sum,
-                    // a pattern that flips a locked bit skipped. `osd_depth: 0`
-                    // here made this rung BP only (#456).
-                    let ap_opts = FecOpts {
-                        bp_max_iter,
-                        osd_depth: if fst4 { 3 } else { 2 },
-                        osd_snapshots: if qso == QsoFreq::Near { 3 } else { 2 },
-                        ap_mask: Some((mask, values)),
-                        ap_mag_scale: <P as Protocol>::AP_MAG_SCALE,
-                        verify_info: Some(<P::Msg as MessageCodec>::verify_info),
-                        ..FecOpts::default()
-                    };
-                    if let Some(r) = fec.decode_soft_pooled(llr, &ap_opts, &mut bp_scratch)
-                        && r.hard_errors <= max_errors
-                        // The hypothesis' own pass id, from
-                        // `msg::pipeline_ap::ap_passes`, so an AP-assisted
-                        // decode is distinguishable from an earned one and
-                        // says which hypothesis carried it.
-                        && let Some(d) = finish(
-                            r,
-                            *ap_pass_id,
-                            DecodeMethod::ap_from_pass(*ap_pass_id),
-                            true,
-                        )
-                    {
-                        return Some(d);
-                    }
-                }
-            }
-
-            None
+        let snr = |cs: &[Complex<f32>], itone: &[u8]| {
+            P::snr_db(SnrCtx {
+                cs,
+                itone,
+                cd0,
+                ds_rate_hz: ds_rate,
+                cand_score: cand.score,
+                cand_freq_hz: cand.freq_hz,
+                fft_cache,
+                ds_cfg: cfg,
+                refined_freq_hz: refined.freq_hz,
+                i_start: i0,
+            })
         };
+        let ladder = LadderCtx {
+            depth,
+            strictness,
+            known,
+            cand_freq_hz: cand.freq_hz,
+            ap,
+            skip_snr,
+            skip_llr_nsym_max,
+            accept,
+            qso,
+            nsync,
+            bp_max_iter,
+            refined: &refined,
+            sync_cv,
+        };
+        let decode = |cs: &[Complex<f32>]| decode_cs_ladder::<P, A, _>(cs, &ladder, snr);
 
         match eq_mode {
             EqMode::Off => decode(&cs_raw),
