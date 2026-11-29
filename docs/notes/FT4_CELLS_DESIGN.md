@@ -250,3 +250,27 @@ cells flow and the current path, one run each, ten slots. **Predictions**: the c
 outside upstream's `messages.txt`); after the close: the last rows ~10 ms, the search ~130 ms, 30 candidates over two cores ~330 ms,
 **~470 ms in all, all candidates tried**; the core-1 worker's stack under 8 kB used of 12; the two DFT memories in internal DRAM. The current
 path: its own count as logged before (11 on this golden at 12 candidates, `CLAUDE.md` of the app), near the budget.
+
+**Measured** (logs `m5stack-cores3-app/logs/ft4_cells_app_b_*`, `_c_*`, `ft4_base_app_*`; the golden through the real sink at real time,
+slots 2-9 of each run):
+
+| | current path | cells flow |
+|---|---|---|
+| candidates tried | 12 of 12 | **30 of 30** |
+| decodes a slot | 11 | **14** (the same every slot) |
+| ms after the capture closed | 745-920 | **488-502** (predicted ~470) |
+| of the 1 025 ms reply budget | 73-90 % | **~49 %** |
+| panics, dropped staging | none | none |
+
+The fourteen are real signals: eleven of `jt9`'s fourteen and the three above 2 700 Hz that upstream's `messages.txt` holds; none is
+outside them. The board decodes two the host's `decode_slot` misses on its 90 000-sample window (`W9JA PY2APK RRR`, 42 Hz from a
+louder station, and `NZ7P WA7JAY 589 CA`, -13 dB): the board's window is the receiver's 81 300 samples on its slot grid; why that
+gains two is not measured. One cells slot: the last rows at close 0 ms, the search 133 ms, the candidate loop 356 ms (core 0 321 ms / 14
+candidates, core 1 338 ms / 16), the core-1 worker's stack 3.8 kB used of 8, both DFT memories in internal DRAM, internal DRAM free 50.8 kB
+(largest block 10.8 kB; the peripheral mode, no USB host).
+
+**One fix on the way**: the core-1 worker made per slot and deleting itself failed to start every other slot (its last stack not yet
+given back: the largest internal block 10 752 B against a 12 288 B stack), those slots running on one core at 744 ms; it is now made once
+and woken by a task notification each slot (`_c_`: 30 of 30 on both cores in every slot).
+
+Not yet: the USB host mode (the DRAM floor with a radio), a real band.
