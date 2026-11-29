@@ -236,3 +236,17 @@ host's positions with scores a few units off. **The board's own 30 candidates de
 Where this leaves the board, one core: after the capture closes, the search 132 ms and 30 candidates 490 ms, **about 620 of the 1 225
 ms**; during the capture the producer's 21 transforms a second at 2.2 ms, about 5 % of a core. **Stopped here**: the rounding and the
 scoring could be made cheaper, each with a measured share now, when a budget needs it.
+
+## 14. F3: the cells flow in the CoreS3 FT4 receiver (feature `ft4-cells-flow`; predictions written before the runs, 2026-11-29)
+
+`embedded-shared::apps::ft4_rx` with `ft4-cells`: `SlotAccum::push` advances an `Ft4CellsProducer` over the window's audio in the slot task
+(the gain from the louder of the previous window's peak and the first 1 152 samples'), keeps `Ft4SavgBuilder` for upstream's SNR, and
+skips the 6 kHz decimator and the early basebands; `decode_slot_cells` finishes the rows, searches the top 30 and deals them over two cores
+(a cursor and a deadline, `ParShared`'s pattern), each core an `Ft4CellsWorker` on its own DFT memory (allocated once, internal DRAM if it
+is there), one decode per message; the outcome is `decode_slot_with`'s, so the app and the screen are unchanged.
+
+Runs: the FT4 mode with the SIM feed (`MFSK_CORES3_FORCE_MODE=ft4 MFSK_CORES3_SIM=1`: the golden through the real sink at real time), the
+cells flow and the current path, one run each, ten slots. **Predictions**: the cells flow decodes the library's 12 on the golden (none
+outside upstream's `messages.txt`); after the close: the last rows ~10 ms, the search ~130 ms, 30 candidates over two cores ~330 ms,
+**~470 ms in all, all candidates tried**; the core-1 worker's stack under 8 kB used of 12; the two DFT memories in internal DRAM. The current
+path: its own count as logged before (11 on this golden at 12 candidates, `CLAUDE.md` of the app), near the budget.

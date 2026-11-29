@@ -100,6 +100,8 @@ ft4 = ["mfsk-core/ft4", "mfsk-core/internal-testing"]
 # No `internal-testing`: everything it calls is public.
 jtty-bench = ["mfsk-core/jtty", "mfsk-core/jtty-stats"]
 ft4-bench = ["ft4"]
+# The FT4 cells flow in the FT4 receiver (`apps::ft4_rx::decode_slot_cells`; `docs/notes/FT4_CELLS_DESIGN.md` section 14).
+ft4-cells = ["ft4"]
 
 [dependencies]
 log = "0.4"

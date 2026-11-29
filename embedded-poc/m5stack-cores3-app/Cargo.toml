@@ -284,6 +284,8 @@ jtty = ["embedded-shared/jtty-bench"]
 jtty-rx = ["mfsk-core/jtty"]
 # The FT4 receiver and its WAV demo bin.
 ft4 = ["embedded-shared/ft4"]
+# The FT4 receiver on the cells flow (`mfsk_core::ft4::cells`): rows made during capture, the search, two cores (FT4_CELLS_DESIGN.md section 14).
+ft4-cells-flow = ["ft4", "embedded-shared/ft4-cells"]
 # Bakes one FT4 slot (180 KB) so the FT4 receiver has something to
 # decode with no radio attached. On by default with `ft4`, unlike
 # `fst4-replay`: FT4 activity is thin enough that a receiver on a real

@@ -509,6 +509,8 @@ fn slot_loop() -> ! {
         }
 
         let done = accum.push(&block);
+        // the cells flow (`ft4-cells-flow`) has no early basebands: its rows are made in `push`
+        #[cfg(not(feature = "ft4-cells-flow"))]
         if let Some(carriers) = accum.take_provisional() {
             early = rx::EarlyBasebands::start(accum.half_stream(), &carriers);
         }
@@ -517,6 +519,13 @@ fn slot_loop() -> ! {
         };
 
         let seq = SLOT_SEQ.fetch_add(1, Ordering::AcqRel) + 1;
+        #[cfg(feature = "ft4-cells-flow")]
+        let o = {
+            let _ = &mut early;
+            let mut slot = slot;
+            rx::decode_slot_cells(&mut slot, BUDGET_MS)
+        };
+        #[cfg(not(feature = "ft4-cells-flow"))]
         let o = rx::decode_slot_with(&slot, BUDGET_MS, early.take());
         log::info!(
             "ft4_app: slot {seq} grid={} — {} of {} candidates tried, {} decodes in {} ms of \
