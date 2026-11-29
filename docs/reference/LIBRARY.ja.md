@@ -2863,6 +2863,27 @@ FT8 には `ft8::list_decode`（a7 / a8 リストデコーダ。全戦略の最�
 持たない受信機のための cold スロット位相取得。より長い録音から 5 s 間隔の
 ±2.5 s 窓 3 つを取り、`circular_dt_medoid` で 1 つにまとめる; #356）もある。
 
+### FT4 cells フロー (`mfsk_core::ft4::cells`)
+
+`fixed-point` + `ft8` + FFT バックエンドが必要 (FT8 cells の framer と demux、sc16 FFT を使う)。**P0 向けのオプションで、WSJT-X
+との相違** (`docs/notes/FT4_CELLS_DESIGN.md`、`PROFILES.md`): 候補は `getcandidates4` + `ft4_downsample` + `sync4d` ではなく、
+half-dB の行スペクトルの 2 次元探索 (4 つの Costas ブロック、搬送波 x 開始行) から得る。各候補は音声の直接 DFT で精密化し、
+シンボルスペクトルも直接 DFT で取る。その後はデコーダ自身のラダー (LLR、BP、OSD) で、SNR は本家と同じもの (復号した搬送波での
+`getcandidates4.f90` のスコア)。候補ごとのベースバンドを賄えないボード向け。
+
+* `decode_slot(audio_12k, &Ft4CellsOptions)` — 1 スロット全体 (サンプル 0 = スロット開始): ストア、探索、各候補、メッセージごとに
+  1 復号。`snr_profile(audio)` はその SNR の元 (`engine::ft4_coarse::Ft4SnrProfile`。`ft4_coarse_sync_from_savg` がスコアを付ける
+  のと同じもの)。
+* `Ft4Cells` (ストア: 576 サンプルの 1152 点パワースペクトルを 288 サンプルごとに 1 行、104 Hz から 10.42 Hz のビン 285 個、各 1
+  バイト)、`Ft4CellsProducer::{new, advance, finish, restart, store}` (音声が届くたびに行を作る。全スロットで作った行とビット単位
+  で同一)、`ft4_gain_shift_for_peak`、`search(&Ft4Cells, n) -> Vec<Ft4CellsCand>` (`ready(filled)` は、候補をスロット終了前に
+  復号できるか)、`Ft4CellsWorker::decode_candidate(audio, &cand, Option<&Ft4SnrProfile>)`、`refine`、`direct_cs`。
+* `Ft4CellsOptions::p0()`: 30 候補、`nsync > 11` (本家経路のゲートは `> 8`。ここでは探索がスコアに関係なく上位を返すので、
+  `> 8` ではノイズのみ 1 000 スロットで幻が 4 件出た)、3 開始 x 3 搬送波。`#[non_exhaustive]`。
+* 測定 (ホスト): WSJT-X の FT4 サンプルで `jt9` の 14 件中 9 件、幻なし、SNR は `jt9` と 0.6 dB 以内 (減算なし。本家経路は 3 ラウンド
+  の減算で 14)。合成した混雑スロット 10 個で 150 局中 135 局。ノイズのみ 1 000 スロットで復号なし。**既知の損失**: 20 dB 強い局から
+  100-200 Hz 離れた弱い局 (設計ノート §7)。ボードでは未実行。
+
 ---
 
 ## 7. Feature フラグ

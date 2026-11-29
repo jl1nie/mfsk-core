@@ -101,3 +101,36 @@ Predictions written before the run: half-dB byte rows change the decodes by +-1;
 | both | 138 / 139 | 186 / 212 | 178 / 225 | 0 |
 
 The f32 recurrence is identical, as predicted. The bytes lose 2 / 1 on n30 (the prediction said +-1: off by one at top 12), under 1 %: the library stores bytes. An integer search on the bytes gives the same candidates by construction (the cells are multiples of 0.5 dB, a four-tone mean a multiple of 0.125, and the f32 sums are exact far below 2^24); the library's test checks it. Not tested here: the carrier phase reference in f32 (the probe still forms it in f64 against the global sample index; the library has to reduce the phase before it goes to f32).
+
+## 9. F1: the library flow (`mfsk_core::ft4::cells`, 2026-11-29)
+
+What was built, against the plan's table: `Ft4Cells` (the store: a row every 288 samples, 285 bins of 10.42 Hz from 104 Hz, half-dB
+bytes, 71.5 kB for a 6.05 s slot), `Ft4CellsProducer` (two rows a transform with the FT8 cells' `Framer` / `demux_pair` / `HalfDb`,
+visible to the crate now; gain to a peak of 4 096 before the `1/128` of the FFT), `engine::dsp::fft_mixed_1152_sc16` (128 x 9 on
+the 2560 / 3840 pattern; the board's esp-dsp twin is not written yet), `search` (the probe's statistic in integers, four times the
+tone minus the four tones' sum, 0.5 dB units), `Ft4CellsWorker` (`refine` + `direct_cs` in f32 with a phasor recurrence, the carrier
+phase reduced to a turn in f64 first; the gate `nsync > 11`; then `engine::pipeline::decode_cs_ladder`), `Ft4CellsOptions::p0()`,
+`decode_slot`.
+
+Two changes from the plan, both found while building it:
+
+* **The ladder could not be called as planned**: `process_candidate_precomputed` takes a baseband (`cd0`), and the ladder was a
+  closure inside `process_candidate_basic_impl` reading `cd0` only for the SNR. It is now its own function (`decode_cs_ladder`,
+  `LadderCtx`), moved unchanged (the owner chose this over a copy); the merge gate passed 1 523 / 0 after the move.
+* **The SNR is upstream's, not the cells'**: a first estimate from the symbol spectra (the decoded tone against the other three, the
+  GFSK leakage taken out: noiseless 3.5 dB without the correction, 0.371 % of the tone's power) was within 1 dB on synthesised
+  stations but **1-6 dB from `jt9` on the WSJT-X sample, and +23 dB on its +16 dB station**. It was dropped. The flow reads
+  `getcandidates4.f90`'s smoothed, baseline-divided spectrum at the decoded carrier (`engine::ft4_coarse::Ft4SnrProfile`, split
+  out of `ft4_coarse_sync_from_savg`, bit for bit) and applies the faithful `ft4_snr_db`: **within 0.6 dB of `jt9` on all nine
+  shared decodes** (16.0 / 15.5, 5 / 5.2, -1 / -1.6, -4 / -3.6, -7 / -7.2, -7 / -7.0, -10 / -10.0, -10 / -9.5, -11 / -11.0) and
+  within about 1 dB of the truth on synthesised stations from -15 to +40 dB. A board needs the periodogram too (`Ft4SavgBuilder`
+  during capture, as the current FT4 receiver already runs).
+
+Tests (`tests/ft4_cells.rs`, in `pre-push-check.sh`'s fixed-point line; 4.5 s): the store's geometry, the producer streamed in
+256-sample blocks equal to the whole slot (and after `restart`), the search on five synthesised stations, the preset, **the
+WSJT-X sample against `jt9` (9 / 14, `max_extra: 0`, SNR within 2 dB)**, ten synthesised busy slots (135 / 150, nothing outside the
+slots), the SNR of a -12 dB station (within 1.5 dB, ten draws), **the noise-only guard (1 000 slots, 0 decodes; the same slots at
+the faithful gate `> 8` decode 4, so the guard can fail)**.
+
+Not done: the board (F2: the esp-dsp 1152 twin, the per-candidate cost), the strong-neighbour loss (F4), an early decode during
+capture (`ready` exists; nothing drives it on the host).

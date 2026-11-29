@@ -18,6 +18,7 @@ pub mod dotprod;
 pub mod downsample;
 pub mod envelope;
 pub mod fft_15;
+pub mod fft_mixed_1152_sc16;
 pub mod fft_mixed_2304;
 pub mod fft_mixed_2560_sc16;
 pub mod fft_mixed_3840;

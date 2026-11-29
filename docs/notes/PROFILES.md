@@ -36,6 +36,7 @@ Every one of these is a knob that already exists, or would be one. A profile is 
 | AP | off / blind CQ + QSO context (host f32 only: **not in the fixed-point board build**) |
 | threading | one core / two (round and OSD pass dealt out) / rayon |
 | modes | the ten modes of `CLAUDE.md` section 1; MSK144 and JTTY sit outside the `Protocol` trait |
+| FT4 flow | faithful (`Decoder<Ft4>`: `getcandidates4`, a baseband and `sync4d` per candidate) / **FT4 cells flow** (`ft4::cells`, `fixed-point`: half-dB rows from a producer, a direct DFT per candidate, the faithful ladder and SNR; host-measured, not on a board) |
 
 ## 3. The assignment
 

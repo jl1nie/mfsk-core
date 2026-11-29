@@ -433,6 +433,21 @@ mod rustfft_backend_i16 {
         }
     }
 
+    /// The 1152-pt FFT of the FT4 cells' rows (`ft4::cells`): 128 x 9, the radix-2 sc16 kernel and a total gain of `1/128`.
+    /// The generic fallback below would scale by `1/1152`.
+    struct MixedRadix1152Sc16Adapter {
+        plan: crate::engine::dsp::fft_mixed_1152_sc16::Plan1152Sc16,
+    }
+
+    impl Fft16 for MixedRadix1152Sc16Adapter {
+        fn process(&self, buf: &mut [Complex<i16>]) {
+            self.plan.process(buf);
+        }
+        fn len(&self) -> usize {
+            1152
+        }
+    }
+
     impl FftPlanner16 for RustFftPlanner16 {
         fn plan_forward(&mut self, len: usize) -> Box<dyn Fft16> {
             if len == 3840 {
@@ -445,13 +460,18 @@ mod rustfft_backend_i16 {
                     plan: crate::engine::dsp::fft_mixed_2560_sc16::Plan2560Sc16::new(),
                 });
             }
+            if len == 1152 {
+                return Box::new(MixedRadix1152Sc16Adapter {
+                    plan: crate::engine::dsp::fft_mixed_1152_sc16::Plan1152Sc16::new(),
+                });
+            }
             Box::new(RustFft16Adapter {
                 inner: self.inner.plan_fft_forward(len),
             })
         }
         fn plan_inverse(&mut self, len: usize) -> Box<dyn Fft16> {
             assert!(
-                len != 3840 && len != 2560,
+                len != 3840 && len != 2560 && len != 1152,
                 "inverse 3840- and 2560-pt sc16 FFTs not implemented \
                  (FT8 spectrogram path is forward only)"
             );

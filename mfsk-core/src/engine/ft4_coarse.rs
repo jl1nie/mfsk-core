@@ -414,6 +414,87 @@ pub fn ft4_coarse_sync(
     ft4_coarse_sync_from_savg(&savg, freq_min, freq_max, sync_min, freq_hint, max_cand)
 }
 
+/// The whole-slot spectrum `getcandidates4.f90` scores candidates on: `savg` smoothed over 15 bins and divided by its baseline
+/// (`ft4_baseline.f90`), over the bins of `[freq_min, freq_max]` (within upstream's hard 200-4 910 Hz). A peak's value is the
+/// candidate's `score`, from which FT4's SNR is taken ([`ft4_coarse_sync_from_savg`]; `pipeline::ft4_snr_db`). Split out of
+/// that function so a decoder whose candidates come from elsewhere (the FT4 cells flow) reads the same score, and so the same SNR,
+/// at the frequency it decoded ([`score_at`](Self::score_at)).
+#[derive(Clone, Debug)]
+pub struct Ft4SnrProfile {
+    savsm: Vec<f32>,
+    nfa: usize,
+    nfb: usize,
+}
+
+impl Ft4SnrProfile {
+    /// `None` when the band holds no bin. `savg` must be `NH1` long (the whole slot's periodogram, averaged:
+    /// [`Ft4SavgBuilder::finish`]).
+    pub fn new(savg: &[f32], freq_min: f32, freq_max: f32) -> Option<Self> {
+        assert_eq!(savg.len(), NH1, "savg must be NH1 bins");
+
+        // 15-bin boxcar smooth (`getcandidates4.f90:39-42`: `savsm(i) =
+        // sum(savg(i-7:i+7))/15` for 1-indexed `i` in `[8, NH1-7]`; the
+        // 0-indexed equivalent valid range is `[7, NH1-8]`).
+        let mut savsm = vec![0.0f32; NH1];
+        if NH1 > 14 {
+            for i in 7..=(NH1 - 8) {
+                savsm[i] = savg[i - 7..=i + 7].iter().sum::<f32>() / 15.0;
+            }
+        }
+
+        // `nfa`/`nfb`: caller's [freq_min, freq_max] intersected with
+        // WSJT-X's own hard 200-4910 Hz bounds (`getcandidates4.f90:44-47`).
+        // Clamped to [8, NH1-9] so the smoothing/peak-search neighbour
+        // indices (`i-1`, `i+1`) are always in the smoothed range above.
+        let nfa = ((freq_min / DF_HZ).round().max(0.0) as usize)
+            .max((FREQ_HARD_MIN_HZ / DF_HZ).round() as usize)
+            .max(8);
+        let nfb = ((freq_max / DF_HZ).round().max(0.0) as usize)
+            .min((FREQ_HARD_MAX_HZ / DF_HZ).round() as usize)
+            .min(NH1.saturating_sub(9));
+        if nfb <= nfa {
+            return None;
+        }
+
+        // Baseline fit (`ft4_baseline.f90`, ported at
+        // `engine::baseline::fit_baseline`) operates on the raw (unsmoothed)
+        // `savg`, same as WSJT-X's `call ft4_baseline(savg,nfa,nfb,sbase)`.
+        // `fit_baseline` returns dB (its own documented contract); convert
+        // back to linear power to match `ft4_baseline.f90:46`'s
+        // `sbase(i)=10**(sbase(i)/10.0)` before dividing `savsm` by it
+        // (`getcandidates4.f90:50`).
+        let sbase_db = fit_baseline(savg, nfa, nfb);
+        for (k, i) in (nfa..=nfb).enumerate() {
+            let sbase_lin = 10f32.powf(sbase_db[k] / 10.0);
+            savsm[i] = if sbase_lin > f32::EPSILON {
+                savsm[i] / sbase_lin
+            } else {
+                0.0
+            };
+        }
+        Some(Self { savsm, nfa, nfb })
+    }
+
+    /// The score of the peak nearest a signal whose tone 0 is at `carrier_hz`: the largest smoothed, baseline-divided bin within
+    /// two bins (10.4 Hz) of where `getcandidates4.f90` puts that signal's peak (`fpeak = carrier`, its `f_offset` undone), with
+    /// the same parabolic interpolation; 0 outside the band.
+    pub fn score_at(&self, carrier_hz: f32) -> f32 {
+        let c = ((carrier_hz - F_OFFSET_HZ) / DF_HZ).round() as i64;
+        let lo = (c - 2).max(self.nfa as i64 + 1);
+        let hi = (c + 2).min(self.nfb as i64 - 1);
+        if lo > hi {
+            return 0.0;
+        }
+        let mut best = lo as usize;
+        for i in lo as usize..=hi as usize {
+            if self.savsm[i] > self.savsm[best] {
+                best = i;
+            }
+        }
+        parabolic_peak(self.savsm[best - 1], self.savsm[best], self.savsm[best + 1]).1
+    }
+}
+
 /// [`ft4_coarse_sync`]'s second half: everything after the
 /// periodogram.
 ///
@@ -433,48 +514,10 @@ pub fn ft4_coarse_sync_from_savg(
     freq_hint: Option<f32>,
     max_cand: usize,
 ) -> Vec<SyncCandidate> {
-    assert_eq!(savg.len(), NH1, "savg must be NH1 bins");
-
-    // 15-bin boxcar smooth (`getcandidates4.f90:39-42`: `savsm(i) =
-    // sum(savg(i-7:i+7))/15` for 1-indexed `i` in `[8, NH1-7]`; the
-    // 0-indexed equivalent valid range is `[7, NH1-8]`).
-    let mut savsm = vec![0.0f32; NH1];
-    if NH1 > 14 {
-        for i in 7..=(NH1 - 8) {
-            savsm[i] = savg[i - 7..=i + 7].iter().sum::<f32>() / 15.0;
-        }
-    }
-
-    // `nfa`/`nfb`: caller's [freq_min, freq_max] intersected with
-    // WSJT-X's own hard 200-4910 Hz bounds (`getcandidates4.f90:44-47`).
-    // Clamped to [8, NH1-9] so the smoothing/peak-search neighbour
-    // indices (`i-1`, `i+1`) are always in the smoothed range above.
-    let nfa = ((freq_min / DF_HZ).round().max(0.0) as usize)
-        .max((FREQ_HARD_MIN_HZ / DF_HZ).round() as usize)
-        .max(8);
-    let nfb = ((freq_max / DF_HZ).round().max(0.0) as usize)
-        .min((FREQ_HARD_MAX_HZ / DF_HZ).round() as usize)
-        .min(NH1.saturating_sub(9));
-    if nfb <= nfa {
+    let Some(profile) = Ft4SnrProfile::new(savg, freq_min, freq_max) else {
         return Vec::new();
-    }
-
-    // Baseline fit (`ft4_baseline.f90`, ported at
-    // `engine::baseline::fit_baseline`) operates on the raw (unsmoothed)
-    // `savg`, same as WSJT-X's `call ft4_baseline(savg,nfa,nfb,sbase)`.
-    // `fit_baseline` returns dB (its own documented contract); convert
-    // back to linear power to match `ft4_baseline.f90:46`'s
-    // `sbase(i)=10**(sbase(i)/10.0)` before dividing `savsm` by it
-    // (`getcandidates4.f90:50`).
-    let sbase_db = fit_baseline(savg, nfa, nfb);
-    for (k, i) in (nfa..=nfb).enumerate() {
-        let sbase_lin = 10f32.powf(sbase_db[k] / 10.0);
-        savsm[i] = if sbase_lin > f32::EPSILON {
-            savsm[i] / sbase_lin
-        } else {
-            0.0
-        };
-    }
+    };
+    let (savsm, nfa, nfb) = (&profile.savsm, profile.nfa, profile.nfb);
 
     // Local-max peak detection with parabolic sub-bin interpolation
     // (`getcandidates4.f90:54-68`).

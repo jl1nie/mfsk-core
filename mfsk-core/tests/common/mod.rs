@@ -18,6 +18,9 @@ pub mod ft4_rx_mirror;
 // rather than duplicated per file — see its own module doc for why.
 #[allow(dead_code)]
 pub mod ft8_qso3;
+// The WSJT-X FT4 sample's `jt9` reference, shared by the FT4 decoders' tests.
+#[allow(dead_code)]
+pub mod ft4_golden;
 // uvpacket is an experimental example, not a feature of this crate —
 // its Eb/N0 helpers are gated so the shared scaffolding stays usable
 // without it.

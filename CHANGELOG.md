@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### FT4 cells flow in the library (`ft4::cells`, a P0 option; `fixed-point`)
+
+- **What**: FT4's candidates from a 2-D search of half-dB row spectra (made during capture, `Ft4CellsProducer`), refined and their symbol spectra taken by a direct DFT of the audio, then the decoder's own ladder: no DDC and no `Δt` search per candidate, the ~130 of a candidate's 150 ms on a CoreS3. A WSJT-X divergence, off unless chosen.
+- **Why the pieces**: the ladder is the faithful one, moved out of `engine::pipeline` unchanged (`decode_cs_ladder`, merge gate 1 523 / 0); the SNR is the faithful one too (`getcandidates4.f90`'s score at the decoded carrier: `Ft4SnrProfile`, split out of `ft4_coarse_sync_from_savg`); a 1152-point sc16 FFT (128 x 9) on the 2560 / 3840 pattern.
+- **Measured (host)**: the WSJT-X FT4 sample 9 of `jt9`'s 14, no phantom, SNR within 0.6 dB of `jt9`; 135 of 150 stations on ten synthesised busy slots; 0 decodes in 1 000 noise-only slots with its gate `nsync > 11` (4 at the faithful `> 8`). Known loss: a weak station 100-200 Hz from one 20 dB louder. Not yet run on a board. `docs/notes/FT4_CELLS_DESIGN.md` sections 7-9.
+
 ### FT8 decode call: 6.3 kB less stack on its deepest chain (no arithmetic changed)
 
 - **The decode and late tasks' stacks are in PSRAM now** (embedded, `ft8-cells-flow`; `board::spawn_named_psram`, 48 and 40 kB): **+55 kB of internal DRAM** (free at the late slot's end 31.5-35.8 -> 87.0 kB with the SIM feed; 63.5 kB in the USB host mode on battery, against 7.7 kB before: with a radio the late path (SIC + AP) now fits, estimated about 53 kB over the 15.8 kB floor). Window path +6 % after the slot's end (420 -> 446 ms), SIC +2 %, same 12 decodes, same message set; the JTTY receiver's PSRAM stack cost +4-5 %. Design note section 36j.

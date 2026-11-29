@@ -3031,6 +3031,27 @@ of every strategy — [§3.4](#34-decoder-strategies)) and `ft8::acquire`
 clock, three ±2.5 s windows of a longer capture 5 s apart, reduced with
 `circular_dt_medoid`; #356).
 
+### FT4 cells flow (`mfsk_core::ft4::cells`)
+
+`fixed-point` + `ft8` + an FFT backend (it uses the FT8 cells' framer and demux and the sc16 FFT). **A P0 option and a WSJT-X
+divergence** (`docs/notes/FT4_CELLS_DESIGN.md`, `PROFILES.md`): the candidates come from a 2-D search of half-dB row spectra (the
+four Costas blocks, carrier x start row) instead of `getcandidates4` + `ft4_downsample` + `sync4d`; each is refined and its
+symbol spectra taken by a direct DFT of the audio; what follows is the decoder's own ladder (LLR, BP, OSD), the SNR is the
+faithful one (`getcandidates4.f90`'s score at the decoded carrier). For a board that cannot afford a baseband per candidate.
+
+* `decode_slot(audio_12k, &Ft4CellsOptions)` — a whole slot (sample 0 = the slot's start): the store, the search, each candidate,
+  one decode per message. `snr_profile(audio)` is the SNR source it builds (`engine::ft4_coarse::Ft4SnrProfile`, also what
+  `ft4_coarse_sync_from_savg` scores on).
+* `Ft4Cells` (the store: a row every 288 samples of the 1152-point power spectrum of 576 samples, 285 bins of 10.42 Hz from 104 Hz,
+  a byte each), `Ft4CellsProducer::{new, advance, finish, restart, store}` (the rows as audio arrives, bit for bit the whole slot's),
+  `ft4_gain_shift_for_peak`, `search(&Ft4Cells, n) -> Vec<Ft4CellsCand>` (`ready(filled)` says whether a candidate can be decoded
+  before the slot ends), `Ft4CellsWorker::decode_candidate(audio, &cand, Option<&Ft4SnrProfile>)`, `refine`, `direct_cs`.
+* `Ft4CellsOptions::p0()`: 30 candidates, `nsync > 11` (the faithful path's gate is `> 8`: here the search returns its best
+  positions whatever their score, and at `> 8` 1 000 noise-only slots decoded 4 phantoms), 3 starts x 3 carriers. `#[non_exhaustive]`.
+* Measured (host): the WSJT-X FT4 sample 9 of `jt9`'s 14 with no phantom and the SNR within 0.6 dB of `jt9`'s (no subtraction:
+  the faithful path reaches 14 with three rounds); 135 of 150 stations on ten synthesised busy slots; no decode in 1 000
+  noise-only slots. **Known loss**: a weak station 100-200 Hz from one 20 dB louder (design note section 7). Not run on a board.
+
 ---
 
 ## 7. Feature flags

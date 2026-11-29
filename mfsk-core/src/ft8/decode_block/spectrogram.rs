@@ -375,7 +375,7 @@ pub(super) fn compute_spectrogram_bins<S: AudioSample>(
 /// The slot-wide gain of the fixed-point spectrogram: the left shift that brings the slot's peak to
 /// `2 x NFFT` (see [`compute_spectrogram_bins_src`]).
 #[cfg(feature = "fixed-point")]
-pub(super) type Gain = u32;
+pub(crate) type Gain = u32;
 
 /// Scan the slot (the first `NMAX` samples) for its peak and return the shift. One pass over the source.
 #[cfg(feature = "fixed-point")]
@@ -430,7 +430,7 @@ pub(super) fn hann_q15(n: usize) -> Vec<i16> {
 pub(super) struct LinearShift;
 #[cfg(feature = "fixed-point")]
 #[derive(Clone, Copy)]
-pub(super) struct HalfDb;
+pub(crate) struct HalfDb;
 
 #[cfg(feature = "fixed-point")]
 impl core::ops::Shr<LinearShift> for u32 {
@@ -529,7 +529,7 @@ pub(super) fn compute_half_db_bytes_into<A: PcmSource>(
 
 /// What the demux writes a cell as: a `u16` (the shipped spectrogram: `min(u16::MAX)`) or a byte (the half-dB cells, at most 193).
 #[cfg(feature = "fixed-point")]
-pub(super) trait CellOut: Copy {
+pub(crate) trait CellOut: Copy {
     const ZERO: Self;
     fn pack(v: u32) -> Self;
 }
@@ -564,20 +564,20 @@ pub(super) struct ByteCells {
 /// How the audio of one or two frames becomes the FFT input: pre-scaled by `shift`, weighted by the Q15 Hann (8 kHz) and brought to 12 kHz's level (`input_gain`), the second frame in
 /// the imaginary part (the two-for-one transform). Taken out of [`spectrogram_cells_into`] so that [`CellsProducer`](super::CellsProducer) frames its audio with the same code.
 #[cfg(feature = "fixed-point")]
-pub(super) struct Framer<'a> {
-    pub(super) flen: usize,
-    pub(super) shift: Gain,
-    pub(super) win_q15: &'a [i16],
-    pub(super) hann: bool,
-    pub(super) gain_num: i32,
-    pub(super) gain_den: i32,
+pub(crate) struct Framer<'a> {
+    pub(crate) flen: usize,
+    pub(crate) shift: Gain,
+    pub(crate) win_q15: &'a [i16],
+    pub(crate) hann: bool,
+    pub(crate) gain_num: i32,
+    pub(crate) gain_den: i32,
 }
 
 #[cfg(feature = "fixed-point")]
 impl Framer<'_> {
     /// `buf` (the FFT size) from the frame `fa` (`flen` samples) and, if there is one, `fb`; the rest of `buf` is zero.
     #[inline(always)]
-    pub(super) fn pack(&self, buf: &mut [Complex<i16>], fa: &[i16], fb: Option<&[i16]>) {
+    pub(crate) fn pack(&self, buf: &mut [Complex<i16>], fa: &[i16], fb: Option<&[i16]>) {
         let scale = |raw: i16, k: usize| {
             let v = (raw as i32) << self.shift;
             let v = if self.hann {
@@ -609,7 +609,7 @@ impl Framer<'_> {
 /// ([`CellsProducer`](super::CellsProducer)) runs the very same code: the cells are bit for bit the whole-slot demux's.
 #[cfg(feature = "fixed-point")]
 #[inline(always)]
-pub(super) fn demux_pair<C: Copy, T: CellOut>(
+pub(crate) fn demux_pair<C: Copy, T: CellOut>(
     buf: &[Complex<i16>],
     nfft: usize,
     lo: usize,

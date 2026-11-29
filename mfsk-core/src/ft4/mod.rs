@@ -56,6 +56,13 @@ use crate::msg::Wsjt77Message;
 // `ddc` is the FIR/mixer alternative to `decode`'s `downsample_cached`
 // front end (see its module doc): pure filtering, no transform, so it
 // carries none of the FFT gating the rest of this module does.
+// The cells flow (a P0 option, `docs/notes/FT4_CELLS_DESIGN.md`): the FT8 cells' framer and demux, and the fixed-point FFT.
+#[cfg(all(
+    feature = "fixed-point",
+    feature = "ft8",
+    any(feature = "fft-rustfft", feature = "fft-extern")
+))]
+pub mod cells;
 pub mod ddc;
 #[cfg(any(feature = "fft-rustfft", feature = "fft-extern"))]
 pub mod decode;
