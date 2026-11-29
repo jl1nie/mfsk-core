@@ -532,3 +532,319 @@ fn ft4_truth_against_coarse_and_refined() {
         shown += 1;
     }
 }
+
+// ───────────────────────── end to end: cells search + direct DFT against the baseband path ─────────────────────────
+
+const COSTAS: [(usize, [usize; 4]); 4] = [
+    (0, [0, 1, 3, 2]),
+    (33, [1, 0, 2, 3]),
+    (66, [2, 3, 1, 0]),
+    (99, [3, 2, 0, 1]),
+];
+/// Start rows searched: the symbol-0 window starts `r0 * hop` samples in; true starts lie in about 0.08..1.08 s, so samples -1152..20160.
+fn r0_range(hop: usize) -> (i64, i64) {
+    (-1152 / hop as i64, 20_160 / hop as i64)
+}
+
+/// The cells' 2-D search: for every carrier bin `b` (tone 0) and start row `r0`, the four Costas blocks' score on the dB rows: for each of the 16 sync symbols the sync tone's level minus the mean of the four.
+/// Returns the best `n` positions `(b, r0, score)`, suppressing those within 3 bins and 8 rows of a better one.
+fn cells_search(db: &[Vec<f32>], n: usize, hop: usize) -> Vec<(usize, i64, f32)> {
+    let rps = NSPS / hop;
+    let (r0_min, r0_max) = r0_range(hop);
+    let n_bins = db[0].len();
+    let mut all: Vec<(usize, i64, f32)> = Vec::new();
+    for b in 8..n_bins - 7 {
+        for r0 in r0_min..=r0_max {
+            let mut s = 0.0f32;
+            for (start, pat) in COSTAS {
+                for (i, &tone) in pat.iter().enumerate() {
+                    let r = r0 + (rps * (start + i)) as i64;
+                    if r < 0 || r as usize >= db.len() {
+                        continue;
+                    }
+                    let row = &db[r as usize];
+                    let mean = (row[b] + row[b + 2] + row[b + 4] + row[b + 6]) * 0.25;
+                    s += row[b + 2 * tone] - mean;
+                }
+            }
+            all.push((b, r0, s));
+        }
+    }
+    all.sort_by(|a, b| b.2.total_cmp(&a.2));
+    let mut out: Vec<(usize, i64, f32)> = Vec::new();
+    for c in all {
+        if out
+            .iter()
+            .all(|o| (o.0 as i64 - c.0 as i64).abs() > 3 || (o.1 - c.1).abs() > 8)
+        {
+            out.push(c);
+            if out.len() == n {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Direct DFT of one symbol at one tone, with the baseband path's phase reference.
+fn dft_one(audio: &[i16], start: i64, f: f64, t: usize) -> Complex<f64> {
+    if start < 0 || start as usize + NSPS > audio.len() {
+        return Complex::new(0.0, 0.0);
+    }
+    let df = 12_000.0f64 / NSPS as f64;
+    let w = -2.0 * std::f64::consts::PI * (f + t as f64 * df) / 12_000.0;
+    let (mut re, mut im) = (0.0f64, 0.0f64);
+    for n in 0..NSPS {
+        let ph = w * n as f64;
+        let x = f64::from(audio[start as usize + n]);
+        re += x * ph.cos();
+        im += x * ph.sin();
+    }
+    Complex::new(re, im)
+}
+
+/// How much of the four tones' power the sync symbols' own tones hold, at start `s0` and carrier `f`: the refinement's score.
+fn sync_energy(audio: &[i16], s0: i64, f: f64) -> f64 {
+    let (mut on, mut all) = (0.0f64, 0.0f64);
+    for (start, pat) in COSTAS {
+        for (i, &tone) in pat.iter().enumerate() {
+            let st = s0 + ((start + i) * NSPS) as i64;
+            for t in 0..4 {
+                let p = dft_one(audio, st, f, t).norm_sqr();
+                all += p;
+                if t == tone {
+                    on += p;
+                }
+            }
+        }
+    }
+    on / all.max(1e-9)
+}
+
+/// The cells' position refined by direct DFT: a grid of starts (`+-72` samples, `step`) and carriers (`+-5.2` Hz, 2.6 Hz) around it; the best by [`sync_energy`].
+fn refine(audio: &[i16], b: usize, r0: i64, step: i64, hop: usize, nf: i32) -> (i64, f64) {
+    let (sc, fc) = (r0 * hop as i64, b as f64 * f64::from(BIN_HZ));
+    let half = hop as i64 / 2;
+    let mut best = (f64::MIN, sc, fc);
+    let mut ds = -half;
+    while ds <= half {
+        for k in -nf..=nf {
+            let f = fc + 2.6 * f64::from(k);
+            let e = sync_energy(audio, sc + ds, f);
+            if e > best.0 {
+                best = (e, sc + ds, f);
+            }
+        }
+        ds += step;
+    }
+    (best.1, best.2)
+}
+
+/// [`full_ladder`], but returning the message it decoded.
+fn ladder_message(cs: &[Complex<f32>], nsync: u32) -> Option<String> {
+    use mfsk_core::engine::llr::compute_llr_partial;
+    let fec = <Ft4 as Protocol>::Fec::default();
+    let verify_info =
+        Some(<<Ft4 as Protocol>::Msg as MessageCodec>::verify_info as fn(&[u8]) -> bool);
+    let llrs = [
+        compute_llr_fast::<Ft4, f32>(cs).llra,
+        compute_llr_partial::<Ft4, f32, f32>(cs, 2),
+        compute_llr_partial::<Ft4, f32, f32>(
+            cs,
+            <Ft4 as mfsk_core::ModulationParams>::LLR_NSYM_MAX as usize,
+        ),
+    ];
+    let text = |info: &[u8]| {
+        let mut m77 = [0u8; 77];
+        m77.copy_from_slice(&info[..77]);
+        unpack77(&m77)
+    };
+    let bp = FecOpts {
+        bp_max_iter: BP_MAX_ITER,
+        osd_depth: 0,
+        ap_mask: None,
+        verify_info,
+        ..FecOpts::default()
+    };
+    for llr in &llrs {
+        if let Some(mut r) = fec.decode_soft(llr, &bp) {
+            descramble_info::<Ft4>(&mut r.info);
+            if let Some(m) = text(&r.info) {
+                return Some(m);
+            }
+        }
+    }
+    let (attempt_min, depth3_min) = osd_escalation_gates::<Ft4>();
+    if nsync >= attempt_min {
+        let depth: u8 = if nsync >= depth3_min { 3 } else { 2 };
+        let osd = FecOpts {
+            bp_max_iter: BP_MAX_ITER,
+            osd_depth: u32::from(depth),
+            ap_mask: None,
+            verify_info,
+            ..FecOpts::default()
+        };
+        let max_err = DecodeStrictness::Normal.osd_max_errors(depth);
+        for llr in &llrs {
+            if let Some(mut r) = fec.decode_soft(llr, &osd)
+                && r.hard_errors < max_err
+            {
+                descramble_info::<Ft4>(&mut r.info);
+                if let Some(m) = text(&r.info) {
+                    return Some(m);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The current path on the top `n` coarse candidates: DDC, Δt search, `symbol_spectra`, the ladder. Messages decoded.
+fn baseband_messages(audio: &[i16], n: usize) -> Vec<String> {
+    let cands = ft4_coarse_sync(audio, 100.0, 3000.0, SYNC_MIN, None, n);
+    let cache = build_fft_cache(audio, &FT4_DOWNSAMPLE);
+    let ds_rate = 12_000.0 / <Ft4 as mfsk_core::SyncFrontEnd>::NDOWN as f32;
+    let mut out = Vec::new();
+    for c in &cands {
+        let mut cd0 = downsample_cached(&cache, c.freq_hz, &FT4_DOWNSAMPLE);
+        let sum2: f32 = cd0.iter().map(|z| z.norm_sqr()).sum::<f32>() / cd0.len() as f32;
+        if sum2 > f32::EPSILON {
+            let inv = 1.0 / sum2.sqrt();
+            cd0.iter_mut().for_each(|z| *z *= inv);
+        }
+        let s2 = ft4_sync_search::<Ft4>(&cd0, c);
+        let shifted = freq_shift_cd0(&cd0, s2.freq_hz - c.freq_hz, ds_rate);
+        let cs = symbol_spectra::<Ft4>(&shifted, s2.i0);
+        let nsync = sync_quality::<Ft4>(&cs);
+        if nsync > SYNC_Q_MIN
+            && let Some(m) = ladder_message(&cs, nsync)
+        {
+            out.push(m);
+        }
+    }
+    out
+}
+
+/// The cells path on its top `n` positions: refine by direct DFT, the direct `cs`, the same ladder.
+fn cells_messages(
+    audio: &[i16],
+    db: &[Vec<f32>],
+    n: usize,
+    step: i64,
+    hop: usize,
+    nf: i32,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for (b, r0, _) in cells_search(db, n, hop) {
+        let (s0, f) = refine(audio, b, r0, step, hop, nf);
+        let cs = direct_cs(audio, s0, f as f32);
+        let nsync = sync_quality::<Ft4>(&cs);
+        if nsync > SYNC_Q_MIN
+            && let Some(m) = ladder_message(&cs, nsync)
+        {
+            out.push(m);
+        }
+    }
+    out
+}
+
+/// One slot's decodes at one candidate count: (baseband path, cells path, their CPU ms).
+type PathResult = (
+    std::collections::BTreeSet<String>,
+    std::collections::BTreeSet<String>,
+    f64,
+    f64,
+);
+
+#[test]
+#[ignore = "needs the ft4_mult corpus (a few minutes); run with --ignored --nocapture"]
+fn ft4_cells_end_to_end_against_the_baseband_path() {
+    use std::collections::BTreeSet;
+    use std::time::Instant;
+    let dir = common::sweep_dir("MFSK_FT4_MULT_DIR", "ft4_mult");
+    let man = std::fs::read_to_string(dir.join("manifest.tsv")).unwrap();
+    let mut truth: std::collections::BTreeMap<String, BTreeSet<String>> = Default::default();
+    for l in man.lines().skip(1) {
+        let f: Vec<&str> = l.split('\t').collect();
+        truth
+            .entry(f[0].to_string())
+            .or_default()
+            .insert(f[4].to_string());
+    }
+    let files_per_n: usize = std::env::var("FT4_E2E_FILES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(10);
+    let ns = [12usize, 30];
+    let env = |k: &str, d: i64| {
+        std::env::var(k)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(d)
+    };
+    let (hop, step, nf) = (
+        env("FT4_E2E_HOP", 144) as usize,
+        env("FT4_E2E_STEP", 36),
+        env("FT4_E2E_NF", 2) as i32,
+    );
+    eprintln!(
+        "cells: {} rows a symbol (hop {hop}), refinement starts every {step} samples over +-{} and {} carriers",
+        NSPS / hop,
+        hop / 2,
+        2 * nf + 1
+    );
+    eprintln!(
+        "per row: truth messages | decoded by (baseband path, cells search + direct DFT) at the top 12 and 30 candidates | decodes not in the truth | CPU ms summed"
+    );
+    for n in [10, 20, 30] {
+        let files: Vec<String> = (1..=files_per_n)
+            .map(|i| format!("ft4_mult_n{n}_{i:03}.wav"))
+            .collect();
+        let res: Vec<_> = files
+            .par_iter()
+            .map(|w| {
+                let audio = load_wav_i16_opt(dir.join(w))?;
+                let want = truth.get(w)?.clone();
+                let db: Vec<Vec<f32>> = rows(&audio, hop, 300)
+                    .into_iter()
+                    .map(|r| r.into_iter().map(|p| 10.0 * (p + 1e-3).log10()).collect())
+                    .collect();
+                let mut cell = Vec::new();
+                for &k in &ns {
+                    let t0 = Instant::now();
+                    let b: BTreeSet<String> = baseband_messages(&audio, k).into_iter().collect();
+                    let tb = t0.elapsed().as_secs_f64() * 1000.0;
+                    let t0 = Instant::now();
+                    let c: BTreeSet<String> = cells_messages(&audio, &db, k, step, hop, nf)
+                        .into_iter()
+                        .collect();
+                    let tc = t0.elapsed().as_secs_f64() * 1000.0;
+                    cell.push((b, c, tb, tc));
+                }
+                Some((want, cell))
+            })
+            .collect();
+        let res: Vec<_> = res.into_iter().flatten().collect();
+        let total: usize = res.iter().map(|r| r.0.len()).sum();
+        for (ki, &k) in ns.iter().enumerate() {
+            let hit = |sel: fn(&PathResult) -> &BTreeSet<String>| -> (usize, usize) {
+                let h: usize = res
+                    .iter()
+                    .map(|r| sel(&r.1[ki]).intersection(&r.0).count())
+                    .sum();
+                let x: usize = res
+                    .iter()
+                    .map(|r| sel(&r.1[ki]).difference(&r.0).count())
+                    .sum();
+                (h, x)
+            };
+            let (bh, bx) = hit(|c| &c.0);
+            let (ch, cx) = hit(|c| &c.1);
+            let tb: f64 = res.iter().map(|r| r.1[ki].2).sum();
+            let tc: f64 = res.iter().map(|r| r.1[ki].3).sum();
+            eprintln!(
+                "n{n:<3} top {k:<3} truth {total:>4} | baseband {bh:>4} cells {ch:>4} | not in truth {bx} / {cx} | CPU ms {tb:>7.0} / {tc:>7.0}"
+            );
+        }
+    }
+}

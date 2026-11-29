@@ -20,6 +20,19 @@ All on the 560 weak-signal files of `ft4_sweep` (4 channels x 7 SNRs x 20; the g
 | E3 | `llra` fed from magnitudes read from cells (rows `hop` samples apart, nearest row, nearest bin of 10.4 Hz, 0.5 dB) at the baseband path's own position and carrier | rows per symbol: 1 -> **0**, 2 -> 65 (of 79), 4 -> 65, 8 -> 74, 16 -> 76; with OSD 104 / 104 / 108 / 121 (of 129). Quantising to 0.5 dB costs nothing measurable (62 float, 65 quantised). **Time resolution of the rows is what matters.** |
 | E4 | **no baseband at all**: `cs` read straight from the audio by a complex DFT of each symbol at the four tone frequencies (phase reference as the baseband path: carrier against the global index, tones against the index in the symbol), at the baseband path's own `i0` and carrier | the whole ladder (a, b, c, BP then OSD): **231 of 237 (97.5 %)**; rung a 74 / 119 (of 79 / 129). The coherent rungs are kept. |
 | E5 | what `ft4_coarse_sync` returns (`ft4_truth_against_coarse_and_refined`, truth from `ft4_mult/manifest.tsv`) | **`dt_sec` is always 0.000**: the coarse search gives carriers only; the time of every candidate is found by the Δt search (`ft4_sync_search`, window -344..1012 samples at 666.7 Hz, independent of any dt guess). The refined carrier is within +-4 Hz of the coarse one on a single signal, up to 16 Hz in a crowded slot. |
+| E6 | **end to end** (`ft4_cells_end_to_end_against_the_baseband_path`): `ft4_mult` n10 / n20 / n30, 50 slots each (truth 478 / 929 / 1313 messages, none decoded that is not in the truth by either path). The cells path: the 2-D search on the dB rows (the four Costas blocks, `sync tone - mean of the four`), then **direct-DFT refinement** over a grid of starts x carriers by the sync symbols' on-tone share, then the direct `cs` and the unchanged ladder. The baseband path: `ft4_coarse_sync` -> DDC -> Δt search -> `symbol_spectra` -> the same ladder. Decodes at the top 12 / top 30 candidates, baseband against cells: see the table below. |
+
+| cells made as | refinement hypotheses | n10 @12 / @30 | n20 @12 / @30 | n30 @12 / @30 |
+|---|---|---|---|---|
+| (baseband path) | - | 356 / 356 | 484 / 541 | 474 / 602 |
+| 4 rows a symbol, 5 starts x 5 carriers | 45 | 354 / 362 | 469 / 562 | 465 / 633 |
+| 4 rows a symbol, 3 x 3 | 9 | 347 / 357 | 473 / 559 | 459 / 611 |
+| 4 rows a symbol, 3 x 1 (no carrier search) | 3 | 324 / 329 | 450 / 503 | 436 / 543 |
+| 2 rows a symbol, 5 x 5 (+-144 samples) | 25 | 349 / 357 | 471 / 552 | 456 / 614 |
+| **2 rows a symbol, 3 x 3** | 9 | 339 / 346 | 457 / 531 | 445 / 588 |
+
+What it says: the cells path reaches **94-102 % of the baseband path at the same candidate count** (the carrier part of the refinement is needed: without it 90 %), and, the point of the whole exercise, **the cells path at 30 candidates against the baseband path at the 12 that fit the budget today: n20 +16 %
+(559 against 484), n30 +29-34 % (588-633 against 474)**; with 10 stations a slot both are saturated at about 356 (the rest are below the sensitivity edge). No false decode in either path in any of the 8 configurations.
 
 ## 3. What follows
 
@@ -30,10 +43,10 @@ All on the 560 weak-signal files of `ft4_sweep` (4 channels x 7 SNRs x 20; the g
 
 ## 4. Proposal: cells for the search, a direct DFT for the symbols, the existing ladder after
 
-1. **Producer** (core 1, while the slot is captured): a row of 1152-point power spectra (576 samples zero-padded: 10.4167 Hz bins, a tone every second bin) every 144 samples (12 ms, 4 rows a symbol), stored as half-dB bytes: 7.5 s -> 625 rows of
-   269 bins (100-2900 Hz) = **168 kB, PSRAM**. About 83 rows a second; 1152 = 128 x 9 needs a mixed-radix plan (`fft_mixed_2304` exists; a 1152 one is 2304's half).
+1. **Producer** (core 1, while the slot is captured): a row of 1152-point power spectra (576 samples zero-padded: 10.4167 Hz bins, a tone every second bin) every **288 samples (24 ms, 2 rows a symbol)** (E6: 4 rows a symbol is worth 2-3 points more, for twice the store), stored as half-dB bytes: 7.5 s -> 312 rows of
+   269 bins (100-2900 Hz) = **84 kB, PSRAM** (168 kB at 4 rows a symbol). About 42 rows a second; 1152 = 128 x 9 needs a mixed-radix plan (`fft_mixed_2304` exists; a 1152 one is 2304's half).
 2. **Search** on the store (carrier x row, the four Costas blocks of `FT4_SYNC_BLOCKS`, the ft8_lib-style statistic as FT8's `coarse_sync_gated_cells`): candidates with position +-6 ms and carrier +-5 Hz, scored in one pass; replaces `ft4_coarse_sync` + the Δt search.
-3. **Per candidate**: a small local refinement by direct DFT of the sync symbols only (a few positions x a few carriers; 16 symbols x 1 tone x 576 samples each, about 9 k multiply-adds a hypothesis), then the direct complex `cs` (E4), then **the unchanged ladder**
+3. **Per candidate**: a small local refinement by direct DFT of the sync symbols only (**3 starts (+-144 samples) x 3 carriers (+-2.6 Hz): 9 hypotheses**, E6; 16 symbols x 1 tone x 576 samples each, about 9 k multiply-adds a hypothesis), then the direct complex `cs` (E4), then **the unchanged ladder**
    (rungs a, b, c, OSD) and message check. No DDC, no 92 160-point FFT per slot (that FFT and `fft_mixed_5120` leave the FT4 path).
 4. Estimated per-candidate cost 10 ms (ladder) + a few ms of DFT, against 150 ms: **30 or more candidates in the same 1225 ms**, and room for subtraction (`ft4/subtract.rs` exists) and a late path on core 1 as FT8 has. These are estimates from E4's operation count and the
    board's existing 10 ms ladder, not measurements.
@@ -42,15 +55,14 @@ Nothing here changes what FT4 decodes per candidate (E4); what changes is how ma
 
 ## 5. What is not known (the gates before any board work)
 
-* **G1, the cells' search quality**: does the 2-D search on 4 rows a symbol find the stations the coarse + Δt search finds (candidate recall within +-6 ms / +-5 Hz of the truth, on `ft4_mult` n10 / n20 / n30), and what is its phantom rate? *Not measured.* If it does not, rows
-  per symbol (E3) or the statistic change; the design stands or falls here.
-* **G2, the local refinement**: from the cells' position (+-6 ms), does a handful of direct-DFT hypotheses reach E4's 231? E4 used the baseband path's own `i0`; the refinement is untested. *Not measured.*
-* **G3, the direct DFT's cost on the board**, and whether tone phasors made per candidate (arbitrary carrier) or an int16 dot product (`dsps_dotprod_s16`, the PIE) is the way. *Not measured.*
+* **G1 and G2, the cells' search and the local refinement: passed on the host (E6)**, on synthetic mixtures: end to end the cells path decodes 94-102 % of what the baseband path does at the same candidate count, with no false decode. Not yet shown: a real busy-band recording (none is vendored beyond one),
+  noise-only slots (the cells search's phantom candidates cost ladder time even when they decode nothing: count them), and slots with a strong adjacent station (the baseband path's DDC band-limit has no counterpart in the direct DFT; the 6 decodes E4 lost may be that).
+* **G3, the cost on the board of the refinement and the direct DFT** (the host's CPU ms in `ft4_cells_probe.rs` are of a naive `f64` sin / cos DFT and say nothing about the board; the baseband path there is an optimised FFT). The cheapest passing refinement, 9 hypotheses over 16 sync symbols' on-tone DFTs (about 9 k multiply-adds each) plus the full 237 k: roughly 0.65 M complex multiply-adds a candidate, *an operation count, not a time*; the direct DFT's cost on the board, and whether tone phasors made per candidate (arbitrary carrier) or an int16 dot product (`dsps_dotprod_s16`, the PIE) is the way. *Not measured.*
 * **G4, internal DRAM and the producer's load** next to the FT8 path's (the FT4 and FT8 receivers are separate modes, one image: no simultaneous load, but the stacks and the PSRAM cache sharing, `ESP32S3_TWO_CORE_BEHAVIOUR.md`, apply).
 * The 6 decodes E4 lost (237 -> 231) are not examined: a DDC band-limit that the direct DFT lacks (a neighbour at 40 Hz leaks into the tone bins) is the likely reading, not a measurement.
 * A real busy-band FT4 recording corpus is not vendored (one recording, `golden/ft4`); E2 is on synthetic mixtures with the manifest's SNRs, so the 80 % is that mixture's, not a band's.
 
 ## 6. Order of work
 
-G1 and G2 on the host first (library prototype `ft4_cells_search` + a refinement, measured against `ft4_mult` and `ft4_sweep` with the harness of `ft4_cells_probe.rs`; **a go / no-go before any board code**), then G3 as a bench on the board (`ft4-cells-bench`, in the style of
+G1 and G2 on the host are done (E6: **go**, on synthetic mixtures). Next: the noise-only and adjacent-station checks above (host), a library implementation of the search and the refinement (`ft4_cells_search`, no_std, over the same `HalfDbCells`-style store), then G3 as a bench on the board (`ft4-cells-bench`, in the style of
 `ft8-cells-bench`), then the app's FT4 receiver. Each step's prediction goes in the commit before the run (`AGENT_WORKFLOW.md`).
