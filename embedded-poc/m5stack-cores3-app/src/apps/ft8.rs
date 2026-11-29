@@ -177,10 +177,10 @@ impl Receiver for Ft8Controller {
 /// is new, not the placement.
 fn spawn_decode(body: impl FnOnce() + Send + 'static) {
     // the cells flow's task runs the OSD pass and the Activator on top of the decode: 32 KB left 2.8 KB at its lowest (2026-11-28); at 40 KB it kept 12 456 B free over 18-40 slots
-    // (28.5 KB used, 2026-11-29). 36 KB, because with WiFi up the largest internal block is 73 728 B and this task and the late task's 32 KB (`cells_sic::spawn`) both come out of it: 40 + 48 did not
+    // (28.5 KB used, 2026-11-29); **30 KB since the call's stack came down 6.3 kB** (`process_one_candidate_inner` 13.3 -> 9.8 kB, `try_fallback` 5.1 -> 2.3 kB: 22.0 KB used, 8.0 KB free, the frames' chain agrees with the measurement; section 36g). It was 36 KB, because with WiFi up the largest internal block is 73 728 B and this task and the late task's 32 KB (`cells_sic::spawn`) both come out of it: 40 + 48 did not
     // fit and the late task never started (os error 12, 2026-11-29)
     #[cfg(feature = "ft8-cells-flow")]
-    const DECODE_STACK: usize = 36 * 1024;
+    const DECODE_STACK: usize = 30 * 1024;
     #[cfg(not(feature = "ft8-cells-flow"))]
     const DECODE_STACK: usize = 32 * 1024;
     let spawned = crate::board::spawn_named_tuned(

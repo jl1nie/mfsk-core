@@ -5,7 +5,7 @@
 //!
 //! **Memory**: a second store (172 KB) and the slot's audio (240 KB) are handed over with the job and handed back when it is done ([`LateDone`]), so a slot costs no allocation after the first; the
 //! subtraction's own memory ([`SicStorage`], 32 KB ring and the signals' states) is made once. A slot whose predecessor's late path is still running is not given one ([`LATE_BUSY`]): the window path
-//! never waits for it. Task: core 1, priority 4 (below `uac_reader` 8 and the decode task 6), a 32 KB stack (48 KB until 2026-11-29: it kept 22 468 B free, 26.7 KB used, and with WiFi up a 48 KB block was not left after the decode task's: see `apps/ft8.rs::spawn_decode`).
+//! never waits for it. Task: core 1, priority 4 (below `uac_reader` 8 and the decode task 6), a 28 KB stack (32 KB until the decode call's frames came down 6.3 kB, section 36g; 26 KB was tried: its lowest free was 4.4 KB over 7 late slots, the tail decodes the cores share vary from slot to slot in depth (22.2 KB used at most, against the 20.5 KB the first measurement saw), so 28 KB for a 6.4 KB margin; 48 KB until 2026-11-29: it kept 22 468 B free, 26.7 KB used, and with WiFi up a 48 KB block was not left after the decode task's: see `apps/ft8.rs::spawn_decode`).
 //!
 //! **What is not known yet**: what this does to the window path on core 0 (the esp-dsp FFT scratch is behind a spin lock both use: `docs/notes/ESP32S3_TWO_CORE_BEHAVIOUR.md`); read the `longest job`
 //! of the `CELLS slot` line with the late path running against without it.
@@ -182,7 +182,7 @@ fn spawn(
 ) {
     let spawned = crate::board::spawn_named_tuned(
         c"sic",
-        32 * 1024,
+        28 * 1024,
         Some(4),
         Some(esp_idf_svc::hal::cpu::Core::Core1),
         move || body(rx, back, ap, tail, go),
