@@ -150,3 +150,8 @@ of eight kinds (clean, errors within and past the bound, valid erasures with err
 (an out-of-range erasure on an error-free word: the C refuses, the port returned the word); after, 0. Run against **beta6's** `decode_rs.c` the same input does not come back at all: an out-of-range position
 on a damaged word is an out-of-bounds index there, which is what the check is for. JT65 tier A+B unchanged.
 
+## A4: JT65 VHF `OOO` (`decoder_callbacks.f90`) — not applicable, nothing ported
+
+beta11 appends ` OOO` to a decoded JT65 message only when `bVHF && nflip == -1 && sync >= minsync`. This crate's JT65 is HF only (`jt65/hint.rs`: "`nflip` is 1. HF JT65 has one sync pattern"; `jt65/averaging.rs`:
+the `nflip` sync-type test is not ported; no JT65B/C, no `bVHF`), so the condition cannot be true. (`msg/jt72.rs`'s `OOO` is the unpacker's `c3 == "OOO "` free-text form, a different thing.) No code, no test.
+
