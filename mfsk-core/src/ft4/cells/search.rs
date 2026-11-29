@@ -34,6 +34,15 @@ pub struct Ft4CellsCand {
 }
 
 impl Ft4CellsCand {
+    /// A candidate made by hand (a board bench replaying the host's search, a test).
+    pub const fn new(carrier_bin: usize, row0: i64, score: i32) -> Self {
+        Self {
+            carrier_bin,
+            row0,
+            score,
+        }
+    }
+
     /// The carrier, Hz.
     pub fn freq_hz(&self) -> f32 {
         self.carrier_bin as f32 * super::BIN_HZ

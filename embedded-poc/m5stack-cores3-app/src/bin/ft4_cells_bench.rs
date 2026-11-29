@@ -1,0 +1,123 @@
+//! FT4 cells flow, one candidate's cost on the CoreS3 (plan F2, gate G3 of `docs/notes/FT4_CELLS_DESIGN.md`): `refine`, `direct_cs`
+//! and the ladder (`Ft4CellsWorker::decode_candidate`, whose time less the first two is the ladder's) for each of the 30
+//! candidates the host's search gives on `ft4_golden_audio.bin`, and whether each decodes what the host decodes. The search and the
+//! producer are not on the board yet (no esp-dsp 1152-point FFT): the candidates are the host's, baked below
+//! (`tests/ft4_cells.rs::ft4_cells_bench_candidates`).
+//!
+//! Run on a PSRAM stack, as the app's decode task is (`board::spawn_named_psram`), with the audio copied to RAM, as a slot is.
+//! One pass, one core. Logs only through `embedded-poc/scripts/capture.sh`.
+//!
+//! **Predictions, written before the first run** (2026-11-29): a direct DFT step (one sample of one tone: a complex phasor update
+//! and a real-times-complex accumulate, ~10 FP operations) ~50 ns at 240 MHz, so `direct_cs` (103 x 4 x 576 = 237 k steps) 6-12 ms,
+//! `refine` (9 hypotheses x 16 x 4 x 576 = 332 k) 8-17 ms, the ladder ~10 ms (the board's FT4 receiver: symbol spectra + LLR + BP
+//! 9.9 ms, of which BP 6.6), so **25-40 ms a candidate**, 30 candidates 0.75-1.2 s on one core against the 1 225 ms budget.
+//! Stop rule: 25 % off the prediction means the design is reconsidered before any more board work.
+//!
+//! Build: `cargo build --release --bin ft4-cells-bench`.
+
+use mfsk_core::ft4::cells::{Ft4CellsCand, Ft4CellsOptions, Ft4CellsWorker, direct_cs, refine};
+use mfsk_core::msg::wsjt77::unpack77;
+
+const GOLDEN_AUDIO: &[u8] = include_bytes!("../../../assets/ft4_golden_audio.bin");
+
+/// `(carrier bin, row0, score, what the host decodes or "")`: the host's top 30 on `ft4_golden_audio.bin`.
+const CANDS: [(usize, i64, i32, &str); 30] = [
+    (110, 32, 2133, "KB0VHA KA1YQC R 539 MA"),
+    (222, 30, 1635, "WD9IGY KX1X 73"),
+    (198, 33, 1610, "VE3LON K7RL R 549 WA"),
+    (262, 10, 1441, "K4SQC VE3RX RR73"),
+    (157, 14, 1378, "CQ RU N9OY EN43"),
+    (288, 21, 1326, "CQ RU WS4WW FM17"),
+    (270, 6, 1290, "CQ RU W1QA FN32"),
+    (54, 18, 1282, "CQ RU AB5XS EM12"),
+    (246, 10, 1040, "NI6G W7DRW 569 AZ"),
+    (28, 12, 958, "N1TRK N4FKH 569 VA"),
+    (41, 3, 890, "N1TRK KB7RUQ RR73"),
+    (50, 8, 880, ""),
+    (222, 20, 826, ""),
+    (183, 29, 810, "K1JT WB4HXE 559 GA"),
+    (110, 6, 768, ""),
+    (199, 21, 678, ""),
+    (69, 25, 666, ""),
+    (155, 41, 661, ""),
+    (270, 15, 631, ""),
+    (198, 3, 626, ""),
+    (157, 4, 618, ""),
+    (261, 68, 602, ""),
+    (54, 66, 601, ""),
+    (270, -4, 591, ""),
+    (216, 25, 581, ""),
+    (286, 47, 575, ""),
+    (232, 6, 562, ""),
+    (153, 7, 560, ""),
+    (39, 55, 517, ""),
+    (205, 37, 514, ""),
+];
+
+fn now_us() -> i64 {
+    // SAFETY: no arguments.
+    unsafe { esp_idf_svc::sys::esp_timer_get_time() }
+}
+
+fn bench() {
+    mfsk_core_m5stack_cores3_app::board::log_stack_place("ft4-cells-bench");
+    let audio: Vec<i16> = GOLDEN_AUDIO
+        .chunks_exact(2)
+        .map(|b| i16::from_le_bytes([b[0], b[1]]))
+        .collect();
+    let opts = Ft4CellsOptions::p0();
+    let mut worker = Ft4CellsWorker::new(&opts);
+    let (mut t_ref, mut t_dft, mut t_all, mut worst) = (0i64, 0i64, 0i64, 0i64);
+    let (mut same, mut decoded) = (0usize, 0usize);
+    for (i, &(b, r0, sc, want)) in CANDS.iter().enumerate() {
+        let c = Ft4CellsCand::new(b, r0, sc);
+        let t0 = now_us();
+        let (s0, f, _) = refine(&audio, &c, &opts);
+        let t1 = now_us();
+        let cs = direct_cs(&audio, s0, f);
+        let t2 = now_us();
+        core::hint::black_box(&cs);
+        let r = worker.decode_candidate(&audio, &c, None);
+        let t3 = now_us();
+        let got = r.map(|r| unpack77(r.message77()).unwrap_or_default()).unwrap_or_default();
+        let (refine_us, dft_us, all_us) = (t1 - t0, t2 - t1, t3 - t2);
+        let ladder_us = all_us - refine_us - dft_us;
+        t_ref += refine_us;
+        t_dft += dft_us;
+        t_all += all_us;
+        worst = worst.max(all_us);
+        same += usize::from(got == want);
+        decoded += usize::from(!got.is_empty());
+        log::info!(
+            "cand {i:>2}: refine {:>6.2} ms, direct_cs {:>6.2} ms, ladder {:>6.2} ms, candidate {:>6.2} ms | {} {}",
+            refine_us as f64 / 1e3,
+            dft_us as f64 / 1e3,
+            ladder_us as f64 / 1e3,
+            all_us as f64 / 1e3,
+            if got == want { "same as host" } else { "DIFFERS from host" },
+            if got.is_empty() { "-" } else { got.as_str() }
+        );
+    }
+    let n = CANDS.len() as f64;
+    log::info!(
+        "ft4-cells-bench: 30 candidates, one core: mean refine {:.2} ms, direct_cs {:.2} ms, ladder {:.2} ms, candidate {:.2} ms (worst {:.2}); all 30 {:.0} ms; {decoded} decoded, {same} of 30 as the host",
+        t_ref as f64 / n / 1e3,
+        t_dft as f64 / n / 1e3,
+        (t_all - t_ref - t_dft) as f64 / n / 1e3,
+        t_all as f64 / n / 1e3,
+        worst as f64 / 1e3,
+        t_all as f64 / 1e3
+    );
+    log::info!("ft4-cells-bench: done");
+}
+
+fn main() {
+    esp_idf_svc::sys::link_patches();
+    esp_idf_svc::log::EspLogger::initialize_default();
+    let h = mfsk_core_m5stack_cores3_app::board::spawn_named_psram(c"ft4cb", 48 * 1024, Some(5), None, bench)
+        .expect("ft4-cells-bench: spawn");
+    let _ = h.join();
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
+}

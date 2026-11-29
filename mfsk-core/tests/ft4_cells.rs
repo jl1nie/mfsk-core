@@ -447,3 +447,36 @@ fn ft4_cells_snr_of_a_synthesised_station() {
         );
     }
 }
+
+/// The board bench's input (`m5stack-cores3-app/src/bin/ft4_cells_bench.rs`): the top 30 candidates of `ft4_golden_audio.bin` as a
+/// Rust table, and what the host decodes from each (the bench checks it decodes the same).
+#[test]
+#[ignore = "generator: run with --ignored --nocapture and paste the table into the bench"]
+fn ft4_cells_bench_candidates() {
+    let raw = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../embedded-poc/assets/ft4_golden_audio.bin"
+    ))
+    .unwrap();
+    let audio: Vec<i16> = raw
+        .chunks_exact(2)
+        .map(|b| i16::from_le_bytes([b[0], b[1]]))
+        .collect();
+    let cells = whole_slot_store(&audio);
+    let opts = Ft4CellsOptions::p0();
+    let mut w = mfsk_core::ft4::cells::Ft4CellsWorker::new(&opts);
+    println!("const CANDS: [(usize, i64, i32); 30] = [");
+    for c in search(&cells, 30) {
+        let m = w
+            .decode_candidate(&audio, &c, None)
+            .map(|r| unpack77(r.message77()).unwrap_or_default());
+        println!(
+            "    ({}, {}, {}), // {}",
+            c.carrier_bin,
+            c.row0,
+            c.score,
+            m.unwrap_or_else(|| "-".into())
+        );
+    }
+    println!("];");
+}

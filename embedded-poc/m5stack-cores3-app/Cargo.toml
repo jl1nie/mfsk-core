@@ -149,6 +149,13 @@ name = "ft4-bench"
 path = "src/bin/ft4_bench.rs"
 harness = false
 
+# FT4 cells flow: one candidate's cost (plan F2, gate G3). Build: `cargo build --release --bin ft4-cells-bench`.
+[[bin]]
+name = "ft4-cells-bench"
+path = "src/bin/ft4_cells_bench.rs"
+harness = false
+required-features = ["ft4"]
+
 # esp-dsp dot-product microbenchmark — checks whether PIE
 # (`dsps_dotprod_f32_aes3`) is worth the alignment/layout work that
 # `PolyphaseResampler::dot` and `fst4_sync_search` would need, before
