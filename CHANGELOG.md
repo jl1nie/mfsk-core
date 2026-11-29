@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Reed-Solomon: an erasure outside the codeword is refused (WSJT-X v3.3.0-beta11 `8bda56e12`; #767 B4; host)
+
+- **What**: `Rs63_12::decode_native_erasures` and `decode_jt65_erasures` return `None` for an erasure position `>= 63`, before the syndromes (the second dropped it silently; the first accepted an error-free word). No JT65 caller passes one.
+- **Measured**: against beta11's own `decode_rs_int` on 800 records: 100 differed, 0 now (`tests/rs_erasure_oracle.rs`). `docs/notes/WSJTX_BETA11_PORT.md`.
+
 ### JT9: half-symbols as `count/3456`, and the Low sidelobes window (WSJT-X v3.3.0-beta11 `0e8d977d8`, `1124765a3`; #767 A1; host)
 
 - **What**: a buffer shorter than 60 s is scored over `count/3456` half-symbols (beta6: `(count-2048)/3456`); new `Jt9Extras::low_sidelobes` / `DecodeRequest::low_sidelobes` (Nuttall window on the scored spectra, `jt9 -l`; off by default).

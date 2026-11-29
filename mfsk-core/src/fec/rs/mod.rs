@@ -186,16 +186,21 @@ impl Rs63_12 {
     /// per-symbol confidence information.
     ///
     /// Ported from Phil Karn's `decode_rs.c` with the `no_eras > 0`
-    /// branch active. Duplicate or out-of-range entries in
-    /// `eras_pos` will produce `None` from the Chien search.
+    /// branch active, and its argument checks as WSJT-X v3.3.0-beta11 has them
+    /// (`lib/ftrsd/decode_rs.c`, `8bda56e12`): more erasures than roots, or a
+    /// position outside `0..NN`, is `None` **before** the syndromes are looked at
+    /// (so an out-of-range erasure on an error-free word is refused too; beta6
+    /// returned the word). Duplicates are not refused (upstream does not either):
+    /// they fail later, in the Berlekamp-Massey / Chien stages, as before.
     pub fn decode_native_erasures(
         &self,
         data: &[u8; Self::N_SYMBOLS],
         eras_pos: &[u32],
     ) -> Option<([u8; Self::K_SYMBOLS], u32)> {
         let no_eras = eras_pos.len();
-        if no_eras > Self::NROOTS {
-            return None; // more erasures than parity — uncorrectable a priori
+        // `decode_rs.c` (beta11): `no_eras > nroots` and an erasure outside `0..NN` return -1, before the syndromes
+        if no_eras > Self::NROOTS || eras_pos.iter().any(|&p| p as usize >= Self::NN) {
+            return None;
         }
         let mut recd = *data;
 
@@ -482,9 +487,12 @@ impl Rs63_12 {
         // The WSJT-X ↔ native index relation is `native = NN − 1 − wsjt`
         // on both halves of the codeword (verified against the loops
         // above). Translate the caller's erasure positions.
+        // A position outside the codeword is a refusal, as in `decode_native_erasures` (it was dropped silently before beta11's check).
+        if eras_pos_wsjt.iter().any(|&p| p as usize >= Self::NN) {
+            return None;
+        }
         let eras_native: Vec<u32> = eras_pos_wsjt
             .iter()
-            .filter(|&&p| (p as usize) < Self::NN)
             .map(|&p| (Self::NN as u32 - 1) - p)
             .collect();
         let (info_native, nerr) = self.decode_native_erasures(&recd, &eras_native)?;

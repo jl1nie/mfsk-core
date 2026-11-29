@@ -137,3 +137,16 @@ gives 181 either way). Cut at 20, 25, 35, 40, 45, 52, 55 and 58 s: the same too.
 (full band `-d 3 -l`, `-d 1 -l`, the 30 s cut with and without `-l`); with the old formula its 30 s row fails (`G7CNF` missing: 1461.02 Hz is 1.02 Hz from 1460), and without the API it does not compile.
 Tier A + B green; the FFI / Kotlin / Swift bindings do not expose JT9's extras, so nothing there.
 
+## B4: Reed-Solomon refuses invalid erasure lists (`8bda56e12`, `039429674`; ported)
+
+**Upstream** (`lib/ftrsd/decode_rs.c`): `decode_rs_int` returns `-1` for `nroots` outside `0..=51`, `no_eras` outside `0..=nroots`, a null `eras_pos` with `no_eras > 0`, or an erasure position outside `0..NN`,
+**before** the syndromes; valid input is unchanged. beta6 read `eras_pos` unchecked.
+
+**Ported.** `fec/rs/mod.rs::decode_native_erasures` returns `None` for a position `>= NN` before the syndromes (it only refused `no_eras > NROOTS`); `decode_jt65_erasures` refuses such a position too, where it dropped it
+silently (every caller passes `0..63`: nothing changes in JT65). The other conditions cannot occur through this API (`nroots` is the constant 51; a slice is not null; `u32` is not negative).
+
+**Against beta11's own C** (`scripts/rs/build_oracle.sh`, `decode_rs.c` / `encode_rs.c` / `init_rs.c` from `git archive`, the int build): `tests/rs_erasure_oracle.rs` with `tests/fixtures/rs_erasures/{in,out}.bin`, 800 records
+of eight kinds (clean, errors within and past the bound, valid erasures with errors, out-of-range positions on clean and on damaged words, 45-63 erasures, duplicates). **Before the change 100 of 800 differ**
+(an out-of-range erasure on an error-free word: the C refuses, the port returned the word); after, 0. Run against **beta6's** `decode_rs.c` the same input does not come back at all: an out-of-range position
+on a damaged word is an out-of-bounds index there, which is what the check is for. JT65 tier A+B unchanged.
+
