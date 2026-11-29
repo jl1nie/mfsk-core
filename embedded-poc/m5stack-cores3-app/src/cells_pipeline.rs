@@ -11,7 +11,7 @@
 //! **What this step does not do** (plan step 3 / 4): no QSO machine (the `Activator` and its queue come next), no cold acquisition and no grid trim (the sink's slot grid is used as it is),
 //! no FT8 A/B knobs. After the slot's end only the candidates the partial search found and did not decode (their rows had not arrived) are decoded, no second search: host, 60 slots, 1 019 decodes
 //! of the complete flow, 1 014 here (`icap-early` with `NO_FULL=1`: 6 lost, 1 gained) for 470 ms less on the board.
-//! The decode window (`CellsOptions::p0_window()`: 30 candidates, `d` floor 16, `CELLS_GATE_OSD`, seeds `AD`, OSD capped at 6, one core) is the library's.
+//! The decode window (`CellsOptions::p0_window()`: 24 candidates (30 in the library; section 36d), `d` floor 16, `CELLS_GATE_OSD`, seeds `AD`, OSD capped at 6, one core) is the library's.
 
 use std::collections::VecDeque;
 
@@ -26,6 +26,9 @@ use mfsk_core::ft8::decode_block::{
     CellsOptions, CellsPart, CellsProducer, CellsWorker, Found, Ft8BpScratch, Ft8Rate, GatedSearch,
     ApContext, HalfDbCells, OsdOptions, SnrBaseline,
 };
+
+/// Candidates the window path decodes (the late path decodes 30).
+const WINDOW_CANDIDATES: usize = 24;
 
 /// Samples of a slot at 8 kHz.
 const SLOT_8K: usize = 120_000;
@@ -187,7 +190,9 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
     let chunk_q = pipeline::create_chunk_queue(4);
     source_spawn(chunk_q);
 
-    let options = CellsOptions::p0_window();
+    // 24 candidates, not the library's 30: on 60 real slots the window path loses 2.3 % of its decodes (975 of jt9's 998) and the final list (window + late path, which keeps 30) loses none (1 210 of 1 458
+    // either way); the tail after the slot's end has 5 candidates fewer (design note sections 36d). The late path (`p0_late`) is unchanged.
+    let options = CellsOptions::p0_window().with_max_cand(WINDOW_CANDIDATES);
     let search = GatedSearch::new(200.0, 3000.0, 1.3, options.max_cand);
     let rate = Ft8Rate::Hz8000;
     let depth = options.depth();

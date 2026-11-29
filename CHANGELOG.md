@@ -5,7 +5,8 @@
 ### CoreS3: the cells flow's work after the slot end runs on both cores (embedded; `ft8-cells-flow`)
 
 - **What**: the candidates still undecoded at the slot's end and the OSD attempts are split between core 0 and core 1 (the late task, otherwise idle then). **Window path after the end: 722 -> 501 ms** (sim feed in step with the clock, WiFi up); same decodes (the set of messages identical over the run), no panic. `docs/notes/FT8_WINDOW_AND_COARSE_DESIGN.md` section 36b.
-- **Open**: 501 ms is not under the 0.5 s reply deadline; USB host + the late path do not fit internal DRAM yet (section 36).
+- **Window path at 24 candidates (library: 30; the late path keeps 30)**: 501 -> **439 ms after the end**, under the 0.5 s reply deadline. On 60 real slots the window path loses 2.3 % of its decodes and the final list (window + late path) none (1 210 of jt9's 1 458 at any cap). Section 36e.
+- **Open**: USB host + the late path do not fit internal DRAM yet (section 36).
 
 ### CoreS3: the cells flow's late path (SIC, partner AP) now starts with WiFi up (embedded; `ft8-cells-flow`)
 

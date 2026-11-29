@@ -151,3 +151,61 @@ fn cells_window_with_fewer_candidates() {
         );
     }
 }
+
+/// The late path (`p0_late`: 30 candidates, two SIC passes) over the same slot, 8 kHz as the board's.
+fn late(audio: &[i16]) -> Vec<String> {
+    use mfsk_core::ft8::decode_block::decode_block_cells_with;
+    let a = resample_to_8k(audio, 12_000);
+    decode_block_cells_with(
+        &a,
+        Ft8Rate::Hz8000,
+        &GatedSearch::new(200.0, 3000.0, 1.3, 30),
+        &CellsOptions::p0_late(),
+    )
+    .expect("8 kHz")
+    .iter()
+    .filter_map(|r| unpack77(r.message77()))
+    .map(|m| norm(&m))
+    .collect()
+}
+
+/// What the app ends up with for a slot: the window path's decodes (cut to `cap` candidates) **and** the late path's. Does a cut to the window path cost the final list anything?
+#[test]
+#[ignore = "tier C: real recordings; run with --ignored --nocapture"]
+fn final_decodes_with_a_capped_window() {
+    let slots = slots();
+    assert!(!slots.is_empty(), "no recordings found");
+    let late_sets: Vec<BTreeSet<String>> = slots
+        .iter()
+        .map(|s| late(&s.1).into_iter().collect())
+        .collect();
+    let refs: usize = slots.iter().map(|s| s.2.len()).sum();
+    let late_hits: usize = slots
+        .iter()
+        .zip(&late_sets)
+        .map(|(s, l)| l.intersection(&s.2).count())
+        .sum();
+    let late_total: usize = late_sets.iter().map(|l| l.len()).sum();
+    eprintln!(
+        "{} slots, jt9: {refs}; the late path alone (30 candidates, 2 SIC passes): {late_total} decodes, {late_hits} in jt9's",
+        slots.len()
+    );
+    eprintln!(
+        "{:<8} {:>14} {:>16} {:>18} {:>10}",
+        "window", "window alone", "window + late", "against late alone", "extras"
+    );
+    for &cap in CAPS {
+        let (mut w_hits, mut u_hits, mut u_extras) = (0usize, 0usize, 0usize);
+        for ((_, audio, reference), l) in slots.iter().zip(&late_sets) {
+            let w: BTreeSet<String> = window(audio, cap).into_iter().collect();
+            w_hits += w.intersection(reference).count();
+            let u: BTreeSet<String> = w.union(l).cloned().collect();
+            u_hits += u.intersection(reference).count();
+            u_extras += u.difference(reference).count();
+        }
+        eprintln!(
+            "{cap:<8} {w_hits:>14} {u_hits:>16} {:>+18} {u_extras:>10}",
+            u_hits as i64 - late_hits as i64
+        );
+    }
+}
