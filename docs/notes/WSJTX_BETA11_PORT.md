@@ -155,3 +155,21 @@ on a damaged word is an out-of-bounds index there, which is what the check is fo
 beta11 appends ` OOO` to a decoded JT65 message only when `bVHF && nflip == -1 && sync >= minsync`. This crate's JT65 is HF only (`jt65/hint.rs`: "`nflip` is 1. HF JT65 has one sync pattern"; `jt65/averaging.rs`:
 the `nflip` sync-type test is not ported; no JT65B/C, no `bVHF`), so the condition cannot be true. (`msg/jt72.rs`'s `OOO` is the unpacker's `c3 == "OOO "` free-text form, a different thing.) No code, no test.
 
+## A3 step 0: does beta11's JTTY search change results? Yes (measured 2026-11-29; not ported yet)
+
+**Built** with `JTTY_TARGETS="sjtty rjtty" JTTY_TAG=<tag> scripts/build_jttysim.sh ../WSJT-X <dir>` (the script now takes `JTTY_TARGETS`: our two oracle drivers are written against rc1's modules and do not build on a later tag;
+`scripts/jttysim/CMakeLists.txt` takes `lib/crc{10,13,14}.cpp` only where they exist: beta11 has the CRC in Fortran).
+
+**On the vendored recordings** (the real sample, the 15 `sim/` and mix recordings, `rjtty 4.6 1 384 1500 <ftol>` at ftol 50 and 1000): beta6 and beta11 print the same messages, frequencies, DTs, SNRs, sync and error counts in 30 of 30 runs; in
+5 only the debug `ichan` column (and in one row `ipass`) differs: those recordings are at -8 dB, nowhere near the edge. (rc1 against beta11 differs in every SNR column by about 20 dB: that is beta1-beta6's change, not this one.)
+
+**At the sensitivity edge it changes recall** (`scripts/jttysim/boundary_sweep.sh`: `CQ K1ABC CQ`, -16 dB, 10 noise realisations at each of 17 carriers from 1100 to 1900 Hz, near the old channel edges 1200 / 1500 / 1800 Hz):
+
+| `rjtty` | ftol 50 | ftol 1000 |
+|---|---|---|
+| beta6 | 52 / 170 | 74 / 170 |
+| beta11 | 73 / 170 | 85 / 170 |
+
+The gain is at carriers away from the 1350 / 1650 Hz channel centres (1100: 0 -> 2, 1190: 0 -> 4, 1802: 0 -> 4, 1900: 0 -> 7 of 10 at ftol 50), which is what the fixed tiling is for. So A3 is a decode change and gets ported: its own plan, after reading all of
+`jtty_mdecode.f90` (this audit read selected hunks only). The port (`jtty/rx.rs`) has the rc1 channels; its numbers on these recordings have not been measured here.
+

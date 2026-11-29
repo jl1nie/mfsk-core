@@ -38,10 +38,18 @@ include (CMake/Sources.cmake)   # wsjt_FSRCS, wsjt_CSRCS, ...
 # The Reed-Solomon (ka9q) and Q65/QRA C sources are irrelevant to JTTY and
 # some need extra include paths; leave them out.
 list (REMOVE_ITEM wsjt_CSRCS ${ka9q_CSRCS} lib/ftrsd/ftrsdap.c lib/wrapkarn.c)
-add_library (wsjt_cxx STATIC ${wsjt_CSRCS} lib/crc10.cpp lib/crc13.cpp lib/crc14.cpp)
+# lib/crc{10,13,14}.cpp are in rc1; later tags (v3.3.0-beta11) have the CRC in Fortran (lib/crc.f90, in wsjt_FSRCS) and no such files
+set (crc_cpp)
+foreach (f lib/crc10.cpp lib/crc13.cpp lib/crc14.cpp)
+  if (EXISTS ${CMAKE_SOURCE_DIR}/${f})
+    list (APPEND crc_cpp ${f})
+  endif ()
+endforeach ()
+add_library (wsjt_cxx STATIC ${wsjt_CSRCS} ${crc_cpp})
 target_include_directories (wsjt_cxx PRIVATE ${Boost_INCLUDE_DIRS} ${CMAKE_SOURCE_DIR}/lib)
-set_source_files_properties (lib/crc10.cpp lib/crc13.cpp lib/crc14.cpp
-  PROPERTIES COMPILE_FLAGS -fpermissive)
+if (crc_cpp)
+  set_source_files_properties (${crc_cpp} PROPERTIES COMPILE_FLAGS -fpermissive)
+endif ()
 
 set (MODDIR ${CMAKE_BINARY_DIR}/fortran_modules)
 file (MAKE_DIRECTORY ${MODDIR})

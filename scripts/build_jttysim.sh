@@ -68,9 +68,12 @@ fi
 cmake -S "$SRC" -B "$BUILD" -DCMAKE_BUILD_TYPE=Release \
       -DJTTYSIM_DIR="$SCRIPT_DIR/jttysim" > "$OUT_DIR/configure.log" 2>&1 \
   || { echo "cmake configure failed; see $OUT_DIR/configure.log" >&2; tail -20 "$OUT_DIR/configure.log" >&2; exit 1; }
-cmake --build "$BUILD" --target sjtty rjtty jtty_ladder_oracle jtty_pack_oracle -j"$(nproc)" \
+# JTTY_TARGETS: our two oracle drivers are written against rc1's modules; for a later tag build just the upstream tools (JTTY_TARGETS="sjtty rjtty")
+TARGETS="${JTTY_TARGETS:-sjtty rjtty jtty_ladder_oracle jtty_pack_oracle}"
+# shellcheck disable=SC2086
+cmake --build "$BUILD" --target $TARGETS -j"$(nproc)" \
       > "$OUT_DIR/build.log" 2>&1 \
   || { echo "build failed; see $OUT_DIR/build.log" >&2; grep -n -i error "$OUT_DIR/build.log" | head -20 >&2; exit 1; }
 
 echo "Built from $TAG ($COMMIT):"
-ls -1 "$BUILD/sjtty" "$BUILD/rjtty" "$BUILD/jtty_ladder_oracle" "$BUILD/jtty_pack_oracle"
+for t in $TARGETS; do ls -1 "$BUILD/$t"; done
