@@ -8,7 +8,7 @@
 //! did the whole emit in one go (985 ms) and would have dropped audio on a radio. The next slot's audio is kept in a second buffer while the first slot's jobs finish (the producer's store is the first
 //! slot's until its [`Job::Finalize`]).
 //!
-//! **What this step does not do** (plan step 3 / 4): no QSO machine (the `Activator` and its queue come next), no cold acquisition and no grid trim (the sink's slot grid is used as it is),
+//! The QSO machine is `qso_activator::QsoStep` (the `Activator` and the heard queue, which the late path in `cells_sic` also feeds). **What it does not do**: no cold acquisition and no grid trim (the sink's slot grid is used as it is),
 //! no FT8 A/B knobs. After the slot's end only the candidates the partial search found and did not decode (their rows had not arrived) are decoded, no second search: host, 60 slots, 1 019 decodes
 //! of the complete flow, 1 014 here (`icap-early` with `NO_FULL=1`: 6 lost, 1 gained) for 470 ms less on the board.
 //! The decode window (`CellsOptions::p0_window()`: 24 candidates (30 in the library; section 36d), `d` floor 16, `CELLS_GATE_OSD`, seeds `AD`, OSD capped at 6, one core) is the library's.

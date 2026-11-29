@@ -33,10 +33,10 @@ Every one of these is a knob that already exists, or would be one. A profile is 
 | OSD | off / **faithful** (`osd174_91`, ten runs a candidate) / **embedded** (`osd174_91_into`, bit-equal, caller's memory) x seeds (`OsdSeeds::Faithful`, `AD`) x timing (`OsdMode::Inline`, `Defer` + `osd_pass(k)`) |
 | OSD parallelism | one worker / two workers (`take_osd_attempts`, `rank_osd_attempts`, `run_osd_attempt`) / **a thread pool: not built** |
 | SIC | none / `sic_passes` N passes / `sic_passes_osd` (the OSD's decodes subtracted for the next pass) / the faithful pipeline's own SIC strategy (non-default, `CLAUDE.md` section 4) |
-| AP | off / blind CQ + QSO context (host f32 only: **not in the fixed-point board build**) |
+| AP | off / blind CQ + QSO context (the faithful ladder, host f32) / the cells flows' own: FT8's partner AP from the QSO stage (`ApContext`, on core 1 in the CoreS3 app), FT4's blind CQ and `MyCall ??? ???` (`Ft4CellsWorker::set_ap`) |
 | threading | one core / two (round and OSD pass dealt out) / rayon |
 | modes | the ten modes of `CLAUDE.md` section 1; MSK144 and JTTY sit outside the `Protocol` trait |
-| FT4 flow | faithful (`Decoder<Ft4>`: `getcandidates4`, a baseband and `sync4d` per candidate) / **FT4 cells flow** (`ft4::cells`, `fixed-point`: half-dB rows from a producer, a direct DFT per candidate, the faithful ladder and SNR; host-measured, not on a board) |
+| FT4 flow | faithful (`Decoder<Ft4>`: `getcandidates4`, a baseband and `sync4d` per candidate) / **FT4 cells flow** (`ft4::cells`, `fixed-point`: half-dB rows from a producer, a direct DFT per candidate, the faithful ladder and SNR; in the CoreS3 FT4 receiver behind `ft4-cells-flow`, section 10) |
 
 ## 3. The assignment
 
@@ -46,13 +46,13 @@ Every one of these is a knob that already exists, or would be one. A profile is 
 |---|---|---|---|---|---|
 | flow | cells flow (built, S3) | cells flow, fewer candidates (built; to measure on LX6) | faithful pipeline as the default; cells flow as the low-latency option (built on the host; **cells flow needs `fixed-point` and has never been the Linux target: decision D1**) | as P1 | faithful pipeline; cells flow not needed |
 | numeric / FFT | `fixed-point`, esp-dsp | same | f32, rustfft scalar (armv7: to verify) | f32, rustfft NEON | same |
-| candidates | 30 (15 when the budget is short) | 15 | WSJT-X's | WSJT-X's | WSJT-X's, deeper depth available |
+| candidates | FT8: 24 in the window path, 30 in the late path; FT4: 30 (section 10) | 15 | WSJT-X's | WSJT-X's | WSJT-X's, deeper depth available |
 | pre-BP gate | `CELLS_GATE` / `_OSD` (built, S3) | `CELLS_GATE` | not used (the faithful pipeline has no gate) | not used | not used |
 | OSD flavour | embedded, seeds `AD` (built, S3) | embedded, seeds `AD`, K small or off | faithful `osd174_91` (built) | faithful | faithful |
 | OSD timing | deferred, capped K (**K = 6 on one core is the default**; two cores are optional, for latency margin and not for recall; built, S3) | deferred, K = 2-4 or off | inline (the WSJT-X order; built) | inline | inline |
 | OSD parallelism | one / two workers (built, S3) | one | one worker or a pool (**to build**) | a pool (**to build**) | a pool |
-| SIC | none in the window; after it `sic_passes_osd` (built, S3) if PSRAM holds a second cell store and the previous audio (344 KB + 240 KB, plan section 14: **not decided**) | none | the faithful SIC strategy, or `sic_passes_osd` over the cells flow (built on the host) | same, more passes | same |
-| AP | off (not in the board build) | off | on (built) | on | on, with QSO context |
+| SIC | FT8: none in the window, `sic_passes_osd` in the late path on core 1 (S3); FT4: off (measured: no gain inside the budget, section 10) | none | the faithful SIC strategy, or `sic_passes_osd` over the cells flow (built on the host) | same, more passes | same |
+| AP | FT8: the partner's, on core 1; FT4: blind CQ + MyCall (section 10) | off | on (built) | on | on, with QSO context |
 | threads | 1 or 2 (round and OSD pass dealt out; built, S3) | 1 | 1-2 | 4 (rayon: to build for the cells flow, built for the faithful pipeline) | all |
 | modes | FT8, FT4, JTTY (WSPR bench only) | FT8 | FT8, FT4, WSPR, JT65 | + FST4, Q65 | all, including MSK144 in real time and the long-period modes |
 | role | operator terminal with a reply deadline | simple monitor / demo | receiver, logger, auto-QSO host | receiver, small skimmer | multi-band skimmer (`apps/skimmer`), operator console |
@@ -157,35 +157,52 @@ host instructions at 30 candidates, OSD off) and decodes more (974 against 822 o
 
 New open decisions: **D6** the inventory of step 3 (what the old flow's pieces are still used by); **D7** whether the classic ESP32 / Core2 app moves to the cells flow in the same change or keeps the old flow until D5 is answered.
 
-## 10. P0 configuration, decided 2026-11-27
+## 10. P0 as built and measured: the FT8 and FT4 cells flows on the CoreS3 (2026-11-30)
 
-**The window path** (decodes available before the reply deadline, boundary + 0.5 s) and **the late path** (decodes after it, fed to the auto-QSO). All of it is an option over the WSJT-X reference, off by default in the library, marked and tracked in Issue #766.
+Both are options over the WSJT-X reference, off by default in the library and behind a Cargo feature in the app (`ft8-cells-flow`,
+`ft4-cells-flow`), marked and tracked in Issue #766 (FT8). Every figure is from the app on the board with the SIM feed (a recording through
+the real sink at real time, WiFi up) unless it says host; the design note section is the source.
 
-| | window path | late path |
+| | FT8 cells (`ft8-cells-flow`) | FT4 cells (`ft4-cells-flow`) |
 |---|---|---|
-| flow | cells flow, 8 kHz, `fixed-point`, producer during capture, emit at pair 87 (0.81 s before the boundary); **replaces the old S3 flow wholesale** (section 9) | the same cells, a second store for the SIC |
-| candidates | 30 | the first pass's, then the SIC's near-signal candidates |
-| variant `d` floor | 16 (`CELLS_D_MIN_SCORE`, Issue #765) | the same |
-| pre-BP gate | `CELLS_GATE_OSD` | the same |
-| OSD | `osd174_91_into`, seeds `AD`, deferred, **K = 6**, ranked by `OsdRank`, one core | OSD in every SIC round, K = 6 (`sic_passes_osd`) |
-| SIC | none | 2 passes (3 passes: +1 decode on `qso3_busy`, 2 s more); the OSD's decodes subtracted for the next pass |
-| cores | one (the second is an option for latency margin: round x1.5, OSD pass x1.5, band x1.1 on the S3) | core 1, a task below `uac_reader` and the USB host in priority |
-| AP | none (not in the board build) | none |
-| ends | about boundary + 0.31-0.42 s on one core (qso3_busy / qso1 / qso2 computed from bench stages, not measured in the app) | about boundary + 4-5 s (`ft8-sic-bench` 4.94 s with the OSD on `qso3_busy`) |
+| slot / reply deadline | 15 s / the boundary + 0.5 s | 7.5 s / 1 025 ms after the capture closes (`BUDGET_MS`) |
+| front end, during capture | 8 kHz, half-dB byte cells (`CellsProducer`), emit at row pair 87 (14.08 s) | 12 kHz, half-dB byte rows of a 1 152-point FFT of 576 samples (`Ft4CellsProducer`) |
+| search | 2-D over the cells; **24** candidates in the window path, 30 in the late path (36d-36e) | the four Costas blocks over carrier x start row, top **30** (FT4 sections 9, 13) |
+| refinement, symbol spectra | from the cells | from the 16 sync symbols' phases; a direct DFT of the audio per candidate (FT4 sections 11-12) |
+| gate, ladder | `d` floor 16, `CELLS_GATE_OSD`, the faithful LLR and BP | `nsync > 11`, the faithful ladder (`decode_cs_ladder`) and SNR |
+| OSD | embedded (`osd174_91_into`), seeds `AD`, deferred, capped **K = 6** | the faithful ladder's (`DecodeDepth::FULL`), inline |
+| SIC | none in the window; the **late path** on core 1: 2 passes, the OSD capped at 6 in each, its decodes subtracted (`p0_late`) | **off** (`MFSK_FT4_SIC=1` builds it): near stations in fixed point, 50 ms a station; on the replay 1-2 fit and add nothing (FT4 section 17) |
+| AP | the partner's from the QSO stage, on core 1 at the reply-deadline slots (FT8 section 35) | blind `CQ ??? ???` and `MyCall ??? ???`, undecodable bits dropped (FT4 section 16) |
+| cores | the window path's tail and OSD on both (36b); the late path on core 1 | the candidates dealt over both (cursor in internal DRAM: FT4 section 15) |
+| stacks (PSRAM) | decode 48 kB, late 40 kB (36j) | slot 22 kB, worker 18 kB, from the OSD-depth-3 chain (FT4 section 18) |
+| after the end | **439-446 ms** (36e, 36j) | **604 ms** median, 980 at most (FT4 section 18) |
+| decodes | ~12 a slot on `qso3_busy`, the late path +2 at 3.9-4.0 s | 14 a slot on the WSJT-X sample (jt9's 14: 11 of them + the 3 above 2 700 Hz) |
+| internal DRAM, USB host on battery, no radio | 63.5 kB free, largest block 26.6 kB (36j) | **not measured since the stacks moved to PSRAM** (27.7-43.9 kB before, FT4 section 14) |
+| not shown | a radio (a device's attach ~21 kB), a band busier than one looped slot | a radio, the USB host mode with this build, a busy band (no FT4 recording of one exists) |
 
-**Why K = 6 and not more.** On the 60 real slots the OSD adds 50 decodes to the 974 of the BP alone (1 024 with every attempt run); K = 6 takes 33 of them (1 007), K = 8 38, K = 10 44, K = 14 47 (1 021): **K = 14 is +14 decodes (1.4 %) over K = 6** and +1 on `qso3_busy` on the board. What a second core buys is latency (the K = 6 pass ends about 0.11 s after the boundary instead of 0.42 s), not recall. The recall is in the SIC: 3 passes with the OSD at K = 6 find 1 183 against 1 007 (+17 %). The pre-BP gate costs no decode with the capped OSD (host, 4 780 slots: 7 347 / 1 007 with and without it at K = 6, 7 393 / 1 021 at K = 14) and takes 16 % off the BP passes.
+**What the two share and where they differ.** Both make their spectra during capture, search byte cells, and run the faithful ladder on
+the few candidates the search returns; both keep hot arrays in internal DRAM and compute stacks in PSRAM, and both deal work to two cores
+through an index in internal memory. They differ where the protocols do: FT8's 160 ms symbols at BT 2 leave a magnitude cell enough, so its
+candidates decode from the store; FT4's 48 ms symbols at BT 1 need coherent multi-symbol LLRs, so each candidate is refined and its
+spectra taken from the audio (FT4 section 8): an FT4 candidate is 16.4 ms on one core (FT4 section 12), most of it the refinement and
+the DFT. FT4's SIC is a second pass of such candidates plus a subtraction over the audio, inside a 1 s budget; FT8's runs in the late path,
+seconds after its window, inside a 15 s slot.
 
-**Against ft8dec** (60 real slots, jt9's 1 338 references, host; no SIC in the first two blocks): ft8dec 30 candidates, OSD off 822, OSD on 836; 300 candidates, OSD off 958, OSD on 989. **Cells, 30 candidates: OSD off 974, K = 6 1 007, K = 14 1 021.** With the SIC: ft8dec 30 candidates 1 036 / 1 053 (2 / 3 passes), its default (300 candidates, 3 passes) 1 204; cells with the OSD at K = 6 in every round 1 171 / 1 183, with the OSD at once 1 192 / 1 206.
-Phantoms (decodes not in the reference): ft8dec 15-19 (1 pass, 30 candidates), cells 24-34 (K = 6: 34): the OSD adds about 10 and not all are false, as jt9 does not decode everything real.
+**FT8's decisions of 2026-11-27, kept.** (The window path was then estimated at the boundary + 0.31-0.42 s on one core from bench
+stages; the app measured 378-380 ms with `wav_sim`, 439-446 ms with the real sink, above.) *K = 6*: on the 60 real slots the OSD adds 50 decodes to the BP's 974 (1 024 with every attempt);
+K = 6 takes 33 (1 007), K = 14 47 (1 021): +1.4 % for K = 14, and a second core buys latency (the K = 6 pass 0.11 s after the boundary
+instead of 0.42 s), not recall. The recall is in the SIC: 3 passes with the OSD at K = 6 find 1 183 (+17 %). The pre-BP gate costs no decode
+with the capped OSD (4 780 slots: 7 347 / 1 007 with and without it at K = 6) and takes 16 % off the BP passes. *Against ft8dec* (60 real
+slots, jt9's 1 338 references, host): ft8dec 30 candidates 822 / 836 (OSD off / on), 300 candidates 958 / 989; cells 30 candidates 974,
+K = 6 1 007, K = 14 1 021; with the SIC ft8dec 1 036 / 1 053 (2 / 3 passes, 30 candidates) and 1 204 (its default), cells 1 171 / 1 183 (K = 6
+in every round), 1 192 / 1 206 (the OSD at once). Phantoms: ft8dec 15-19, cells 24-34 (the OSD adds about 10, not all false). *The late
+path into the QSO machine*: `Activator::decide` takes every message to this station heard since its last call, late ones included, and
+picks the partner's by exchange stage; a late decode is answered one own period later. *D8*: the heard queue is a `heapless` MPMC queue in
+`mfsk-app-shared`; producers push without blocking; the QSO task drains it at the reply deadline, drops duplicates by the 77 bits and
+anything older than `PENDING_TTL` (2 own periods); a full queue drops the oldest.
 
-**The late path into the QSO machine.** `activator.rs`'s `Activator::decide(period, heard)` is called once per own transmit period at the reply deadline with *every message addressed to this station decoded since the last call, late ones included* (its own doc: "a caller repeats, so a decode that missed its deadline is still worth answering from"); the partner's message is picked by exchange stage, not by arrival. A late decode therefore enters the queue like any other and is answered **one own period later** (about 30 s with every other slot). Nothing about the machine changes for it.
-**But the app does not use `Activator` yet**: `decode_pipeline.rs` calls `QsoManager::process_message` (`qso.rs`, the Phase 4 dry-run machine, TX unwired) for each result inline, with no queue, no `Heard`, no `decide` at the deadline. So the first work item is wiring (below).
-
-**Work, in order** (the first two are step 1 of section 9):
-1. **Wire `Activator` into the decode path**: a queue of `Heard` between the decode task(s) and the decision point; `decide` at the reply deadline once per own period; replace `QsoManager` there.
-2. **The cells flow in the app** (producer, emit, search, stage 3, the deferred OSD pass), then the parity check and the deletion of the old S3 flow.
-3. **The late path**: a task on core 1 below `uac_reader` that runs `sic_passes_osd` over the slot's cells and audio (a second cell store 172 KB and the previous slot's audio 240 KB held, `SicStorage` in PSRAM: the PSRAM left after replacing the 351 KB spectrogram by the 172 KB store is ample) and enqueues each decode not already queued (the 77 bits), dropping any older than `PENDING_TTL` (2 own periods); the queue safe for two producers.
-4. **Measure in the app**, not in the benches: the end-to-end latency of the window path under WiFi and the USB host, the internal DRAM left (the K = 6 flow's extra over the old one, the SIC's scratch), and what the SIC on core 1 does to the producer on core 0 (the esp-dsp FFT scratch is behind a spin lock: **untested contention**), the board time of the pre-BP gate together with the capped OSD (the host shows no loss; the board has not run the combination).
-
-**Decisions closed by this section**: D4 (the late SIC stays in P0), the K of the window path (6), the core count (one by default). **Open**: D1-D3, D5-D7 of section 7-9, and ~~D8~~ **decided 2026-11-27**: the queue is a **`heapless` MPMC queue in `mfsk-app-shared`** (host-testable); producers (the window task on core 0, the late SIC on core 1) push without blocking; **the QSO task owns `decide`'s clock**: at the reply deadline it drains the queue, drops duplicates by the 77 bits and anything older than `PENDING_TTL` (2 own periods), and passes the slice to `Activator::decide`. A full queue drops the oldest (a late decode is the least valuable).
-
+**Status of the 2026-11-27 work list.** Done: the `Activator` wired to the cells flow (`qso_activator::QsoStep`, `push_heard` from the late
+path); the cells flow in the app (producer, emit, search, the window over two cores, the capped OSD pass); the late path (started first,
+stacks in PSRAM, section 36). **Open**: parity against the old S3 flow and its deletion (section 9: `ft8-cells-flow` is still a feature,
+the old flow the default); a radio for both flows (the attach's internal DRAM, the real emit time, transmit); for FT4, the USB host mode with
+this build and a busy-band recording for its SIC. Decisions closed: D4 (FT8's late SIC stays in P0), K = 6, D8. Open: D1-D3, D5-D7.
