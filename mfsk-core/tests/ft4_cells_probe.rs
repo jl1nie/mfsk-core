@@ -700,7 +700,8 @@ fn ladder_message(cs: &[Complex<f32>], nsync: u32) -> Option<String> {
 }
 
 /// The current path on the top `n` coarse candidates: DDC, Δt search, `symbol_spectra`, the ladder. Messages decoded.
-fn baseband_messages(audio: &[i16], n: usize) -> Vec<String> {
+fn baseband_messages(audio: &[i16], n: usize) -> (Vec<String>, usize) {
+    let mut entered = 0usize;
     let cands = ft4_coarse_sync(audio, 100.0, 3000.0, SYNC_MIN, None, n);
     let cache = build_fft_cache(audio, &FT4_DOWNSAMPLE);
     let ds_rate = 12_000.0 / <Ft4 as mfsk_core::SyncFrontEnd>::NDOWN as f32;
@@ -716,13 +717,14 @@ fn baseband_messages(audio: &[i16], n: usize) -> Vec<String> {
         let shifted = freq_shift_cd0(&cd0, s2.freq_hz - c.freq_hz, ds_rate);
         let cs = symbol_spectra::<Ft4>(&shifted, s2.i0);
         let nsync = sync_quality::<Ft4>(&cs);
-        if nsync > SYNC_Q_MIN
-            && let Some(m) = ladder_message(&cs, nsync)
-        {
-            out.push(m);
+        if nsync > SYNC_Q_MIN {
+            entered += 1;
+            if let Some(m) = ladder_message(&cs, nsync) {
+                out.push(m);
+            }
         }
     }
-    out
+    (out, entered)
 }
 
 /// The cells path on its top `n` positions: refine by direct DFT, the direct `cs`, the same ladder.
@@ -733,19 +735,26 @@ fn cells_messages(
     step: i64,
     hop: usize,
     nf: i32,
-) -> Vec<String> {
+) -> (Vec<String>, usize) {
     let mut out = Vec::new();
+    let mut entered = 0usize;
+    // `FT4_CELLS_GATE=N`: the cells path's own `nsync > N` (the baseband path keeps `SYNC_Q_MIN`, its candidates having passed `sync_min` already)
+    let gate: u32 = std::env::var("FT4_CELLS_GATE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(SYNC_Q_MIN);
     for (b, r0, _) in cells_search(db, n, hop) {
         let (s0, f) = refine(audio, b, r0, step, hop, nf);
         let cs = direct_cs(audio, s0, f as f32);
         let nsync = sync_quality::<Ft4>(&cs);
-        if nsync > SYNC_Q_MIN
-            && let Some(m) = ladder_message(&cs, nsync)
-        {
-            out.push(m);
+        if nsync > gate {
+            entered += 1;
+            if let Some(m) = ladder_message(&cs, nsync) {
+                out.push(m);
+            }
         }
     }
-    out
+    (out, entered)
 }
 
 /// One slot's decodes at one candidate count: (baseband path, cells path, their CPU ms).
@@ -812,10 +821,11 @@ fn ft4_cells_end_to_end_against_the_baseband_path() {
                 let mut cell = Vec::new();
                 for &k in &ns {
                     let t0 = Instant::now();
-                    let b: BTreeSet<String> = baseband_messages(&audio, k).into_iter().collect();
+                    let b: BTreeSet<String> = baseband_messages(&audio, k).0.into_iter().collect();
                     let tb = t0.elapsed().as_secs_f64() * 1000.0;
                     let t0 = Instant::now();
                     let c: BTreeSet<String> = cells_messages(&audio, &db, k, step, hop, nf)
+                        .0
                         .into_iter()
                         .collect();
                     let tc = t0.elapsed().as_secs_f64() * 1000.0;
@@ -846,5 +856,345 @@ fn ft4_cells_end_to_end_against_the_baseband_path() {
                 "n{n:<3} top {k:<3} truth {total:>4} | baseband {bh:>4} cells {ch:>4} | not in truth {bx} / {cx} | CPU ms {tb:>7.0} / {tc:>7.0}"
             );
         }
+    }
+}
+
+/// Slots of white Gaussian noise, no signal: how many candidates each path sends into the ladder (`nsync > SYNC_Q_MIN`: the cost of a phantom candidate is the ladder's time) and what it decodes (anything is a phantom).
+#[test]
+#[ignore = "tier C: noise-only slots, a minute or two; run with --ignored --nocapture"]
+fn ft4_cells_noise_only_phantoms() {
+    use common::channel::AwgnChannel;
+    let (hop, step, nf) = (288usize, 144i64, 1i32);
+    let slots: u64 = std::env::var("FT4_NOISE_SLOTS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(100);
+    for &n in &[12usize, 30] {
+        let res: Vec<(usize, usize, usize, usize)> = (0..slots)
+            .into_par_iter()
+            .map(|seed| {
+                let mut f = vec![0.0f32; 72_576];
+                AwgnChannel::new(1000.0, seed).apply(&mut f);
+                let audio: Vec<i16> = f
+                    .iter()
+                    .map(|&x| x.round().clamp(-32768.0, 32767.0) as i16)
+                    .collect();
+                let db: Vec<Vec<f32>> = rows(&audio, hop, 300)
+                    .into_iter()
+                    .map(|r| r.into_iter().map(|p| 10.0 * (p + 1e-3).log10()).collect())
+                    .collect();
+                let (bm, be) = baseband_messages(&audio, n);
+                let (cm, ce) = cells_messages(&audio, &db, n, step, hop, nf);
+                for m in &cm {
+                    eprintln!("phantom (cells, slot {seed}, top {n}): {m}");
+                }
+                (be, bm.len(), ce, cm.len())
+            })
+            .collect();
+        let sum = |i: usize| -> usize { res.iter().map(|r| [r.0, r.1, r.2, r.3][i]).sum() };
+        eprintln!(
+            "noise only, {slots} slots, top {n}: candidates into the ladder per slot: baseband {:.2} / cells {:.2}; decoded (all phantoms): baseband {} / cells {}",
+            sum(0) as f64 / slots as f64,
+            sum(2) as f64 / slots as f64,
+            sum(1),
+            sum(3)
+        );
+    }
+}
+
+/// A weak target at 1500 Hz and a neighbour 20 dB louder `delta` Hz above, in AWGN: the baseband path's DDC band-limits the neighbour away, the direct DFT does not.
+#[test]
+#[ignore = "tier C: a few minutes; run with --ignored --nocapture"]
+fn ft4_cells_strong_adjacent_station() {
+    use common::channel::AwgnChannel;
+    use mfsk_core::Mode;
+    use mfsk_core::encoder::{TxAudio, encode};
+    let (hop, step, nf) = (288usize, 144i64, 1i32);
+    let trials: u64 = std::env::var("FT4_ADJ_TRIALS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(20);
+    let (target, neigh) = ("CQ JL1NIE PM95", "CQ K1ABC FN42");
+    let tx_t = encode(Mode::Ft4, target).unwrap();
+    let tx_n = encode(Mode::Ft4, neigh).unwrap();
+    let start = tx_t.tx_buffer_start(12_000);
+    let snr_db = std::env::var("FT4_ADJ_SNR")
+        .ok()
+        .and_then(|v| v.parse::<f32>().ok())
+        .unwrap_or(-12.0);
+    // SNR in 2500 Hz: Ps = A^2/2, N0 = sigma^2 / 6000 per Hz
+    let amp_t = 1000.0f32;
+    let sigma = (amp_t * amp_t / 2.0 * 6000.0 / 2500.0 / 10f32.powf(snr_db / 10.0)).sqrt();
+    for delta in [0.0f32, 25.0, 40.0, 60.0, 100.0, 200.0] {
+        let res: Vec<[usize; 5]> = (0..trials)
+            .into_par_iter()
+            .map(|seed| {
+                let mut f = vec![0.0f32; 72_576];
+                let shift = (seed as usize % 7) * 200;
+                let t = tx_t.synthesize(&TxAudio::new(12_000, 1500.0).amplitude(amp_t));
+                for (i, x) in t.iter().enumerate() {
+                    f[start + shift + i] += x;
+                }
+                if delta > 0.0 {
+                    let nz = tx_n
+                        .synthesize(&TxAudio::new(12_000, 1500.0 + delta).amplitude(amp_t * 10.0));
+                    for (i, x) in nz.iter().enumerate() {
+                        f[start + shift / 2 + i] += x;
+                    }
+                }
+                AwgnChannel::new(sigma, seed).apply(&mut f);
+                let audio: Vec<i16> = f
+                    .iter()
+                    .map(|&x| x.round().clamp(-32768.0, 32767.0) as i16)
+                    .collect();
+                let db: Vec<Vec<f32>> = rows(&audio, hop, 300)
+                    .into_iter()
+                    .map(|r| r.into_iter().map(|p| 10.0 * (p + 1e-3).log10()).collect())
+                    .collect();
+                let (bm, _) = baseband_messages(&audio, 30);
+                let (cm, _) = cells_messages(&audio, &db, 30, step, hop, nf);
+                let has = |v: &[String], m: &str| v.iter().any(|x| x == m) as usize;
+                let phantom = |v: &[String]| {
+                    v.iter()
+                        .filter(|x| x.as_str() != target && x.as_str() != neigh)
+                        .count()
+                };
+                [
+                    has(&bm, target),
+                    has(&cm, target),
+                    has(&bm, neigh),
+                    has(&cm, neigh),
+                    phantom(&bm) + phantom(&cm),
+                ]
+            })
+            .collect();
+        let sum = |i: usize| -> usize { res.iter().map(|r| r[i]).sum() };
+        eprintln!(
+            "adjacent +{delta:>5.0} Hz, target {snr_db} dB, neighbour +20 dB louder, {trials} trials: weak target decoded baseband {} / cells {}; strong neighbour baseband {} / cells {}; phantoms {}",
+            sum(0),
+            sum(1),
+            sum(2),
+            sum(3),
+            sum(4)
+        );
+    }
+}
+
+/// The cells search's score (`cells_search`'s third field: the sum over the 16 sync symbols of tone minus the mean of the four tones, in dB) of the candidates that decode a true message against those of noise-only slots: where a floor can go so that the ladder is not fed noise.
+#[test]
+#[ignore = "needs the ft4_mult corpus; run with --ignored --nocapture"]
+fn ft4_cells_score_gate() {
+    use common::channel::AwgnChannel;
+    use std::collections::BTreeSet;
+    let (hop, step, nf) = (288usize, 144i64, 1i32);
+    let mk_db = |audio: &[i16]| -> Vec<Vec<f32>> {
+        rows(audio, hop, 300)
+            .into_iter()
+            .map(|r| r.into_iter().map(|p| 10.0 * (p + 1e-3).log10()).collect())
+            .collect()
+    };
+    // noise: the 30 best scores of each of 100 slots
+    let mut noise: Vec<f32> = (0..100u64)
+        .into_par_iter()
+        .flat_map(|seed| {
+            let mut f = vec![0.0f32; 72_576];
+            AwgnChannel::new(1000.0, seed).apply(&mut f);
+            let audio: Vec<i16> = f
+                .iter()
+                .map(|&x| x.round().clamp(-32768.0, 32767.0) as i16)
+                .collect();
+            cells_search(&mk_db(&audio), 30, hop)
+                .into_iter()
+                .map(|c| c.2)
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    noise.sort_by(|a, b| a.total_cmp(b));
+    let q = |v: &[f32], p: f64| v[((v.len() - 1) as f64 * p) as usize];
+    eprintln!(
+        "noise-only, top-30 scores of 100 slots ({}): median {:.1}, 90% {:.1}, 99% {:.1}, 99.9% {:.1}, max {:.1}",
+        noise.len(),
+        q(&noise, 0.5),
+        q(&noise, 0.9),
+        q(&noise, 0.99),
+        q(&noise, 0.999),
+        noise[noise.len() - 1]
+    );
+    let top1: Vec<f32> = {
+        let mut v: Vec<f32> = (0..100u64)
+            .into_par_iter()
+            .map(|seed| {
+                let mut f = vec![0.0f32; 72_576];
+                AwgnChannel::new(1000.0, seed).apply(&mut f);
+                let audio: Vec<i16> = f
+                    .iter()
+                    .map(|&x| x.round().clamp(-32768.0, 32767.0) as i16)
+                    .collect();
+                cells_search(&mk_db(&audio), 1, hop)[0].2
+            })
+            .collect();
+        v.sort_by(|a, b| a.total_cmp(b));
+        v
+    };
+    eprintln!(
+        "noise-only, the best score of each slot: median {:.1}, max {:.1}",
+        q(&top1, 0.5),
+        top1[top1.len() - 1]
+    );
+    // signals: the scores of the candidates (top 30) that decode a message of the truth
+    let dir = common::sweep_dir("MFSK_FT4_MULT_DIR", "ft4_mult");
+    let man = std::fs::read_to_string(dir.join("manifest.tsv")).unwrap();
+    let mut truth: std::collections::BTreeMap<String, BTreeSet<String>> = Default::default();
+    for l in man.lines().skip(1) {
+        let f: Vec<&str> = l.split('\t').collect();
+        truth
+            .entry(f[0].to_string())
+            .or_default()
+            .insert(f[4].to_string());
+    }
+    let mut hit: Vec<f32> = Vec::new();
+    let mut miss_best: Vec<f32> = Vec::new();
+    for n in [10, 20, 30] {
+        let r: Vec<(Vec<f32>, Vec<f32>)> = (1..=10)
+            .collect::<Vec<_>>()
+            .par_iter()
+            .filter_map(|i| {
+                let w = format!("ft4_mult_n{n}_{i:03}.wav");
+                let audio = load_wav_i16_opt(dir.join(&w))?;
+                let want = truth.get(&w)?.clone();
+                let db = mk_db(&audio);
+                let (mut h, mut m) = (Vec::new(), Vec::new());
+                for (b, r0, sc) in cells_search(&db, 30, hop) {
+                    let (s0, f) = refine(&audio, b, r0, step, hop, nf);
+                    let cs = direct_cs(&audio, s0, f as f32);
+                    let nsync = sync_quality::<Ft4>(&cs);
+                    let ok = nsync > SYNC_Q_MIN
+                        && ladder_message(&cs, nsync).is_some_and(|x| want.contains(&x));
+                    if ok { h.push(sc) } else { m.push(sc) }
+                }
+                Some((h, m))
+            })
+            .collect();
+        for (h, m) in r {
+            hit.extend(h);
+            miss_best.extend(m);
+        }
+    }
+    hit.sort_by(|a, b| a.total_cmp(b));
+    miss_best.sort_by(|a, b| a.total_cmp(b));
+    eprintln!(
+        "decoding candidates ({}): min {:.1}, 1% {:.1}, 5% {:.1}, 10% {:.1}, median {:.1}",
+        hit.len(),
+        hit[0],
+        q(&hit, 0.01),
+        q(&hit, 0.05),
+        q(&hit, 0.10),
+        q(&hit, 0.5)
+    );
+    eprintln!(
+        "top-30 candidates that did not decode a true message ({}): median {:.1}, 90% {:.1}",
+        miss_best.len(),
+        q(&miss_best, 0.5),
+        q(&miss_best, 0.9)
+    );
+    for floor in [10.0f32, 15.0, 20.0, 25.0, 30.0] {
+        eprintln!(
+            "floor {floor:>4.0}: noise candidates kept {:.3} per slot, decoding candidates kept {:.1} %",
+            noise.iter().filter(|&&x| x >= floor).count() as f64 / 100.0,
+            100.0 * hit.iter().filter(|&&x| x >= floor).count() as f64 / hit.len() as f64
+        );
+    }
+}
+
+/// `sync_quality` (hard-decision matches of the 16 sync symbols, `> SYNC_Q_MIN` feeds the ladder) after the refinement: noise-only slots against the candidates that decode a true message.
+#[test]
+#[ignore = "needs the ft4_mult corpus; run with --ignored --nocapture"]
+fn ft4_cells_nsync_gate() {
+    use common::channel::AwgnChannel;
+    use std::collections::BTreeSet;
+    let (hop, step, nf) = (288usize, 144i64, 1i32);
+    let mk_db = |audio: &[i16]| -> Vec<Vec<f32>> {
+        rows(audio, hop, 300)
+            .into_iter()
+            .map(|r| r.into_iter().map(|p| 10.0 * (p + 1e-3).log10()).collect())
+            .collect()
+    };
+    let hist = |v: &[u32]| -> String {
+        (0..=16u32)
+            .map(|k| format!("{k}:{}", v.iter().filter(|&&x| x == k).count()))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let noise: Vec<u32> = (0..100u64)
+        .into_par_iter()
+        .flat_map(|seed| {
+            let mut f = vec![0.0f32; 72_576];
+            AwgnChannel::new(1000.0, seed).apply(&mut f);
+            let audio: Vec<i16> = f
+                .iter()
+                .map(|&x| x.round().clamp(-32768.0, 32767.0) as i16)
+                .collect();
+            let db = mk_db(&audio);
+            cells_search(&db, 30, hop)
+                .into_iter()
+                .map(|(b, r0, _)| {
+                    let (s0, fq) = refine(&audio, b, r0, step, hop, nf);
+                    sync_quality::<Ft4>(&direct_cs(&audio, s0, fq as f32))
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    eprintln!(
+        "nsync, noise-only, top 30 of 100 slots ({} candidates): {}",
+        noise.len(),
+        hist(&noise)
+    );
+    let dir = common::sweep_dir("MFSK_FT4_MULT_DIR", "ft4_mult");
+    let man = std::fs::read_to_string(dir.join("manifest.tsv")).unwrap();
+    let mut truth: std::collections::BTreeMap<String, BTreeSet<String>> = Default::default();
+    for l in man.lines().skip(1) {
+        let f: Vec<&str> = l.split('\t').collect();
+        truth
+            .entry(f[0].to_string())
+            .or_default()
+            .insert(f[4].to_string());
+    }
+    let mut hit: Vec<u32> = Vec::new();
+    for n in [10, 20, 30] {
+        let r: Vec<Vec<u32>> = (1..=10)
+            .collect::<Vec<_>>()
+            .par_iter()
+            .filter_map(|i| {
+                let w = format!("ft4_mult_n{n}_{i:03}.wav");
+                let audio = load_wav_i16_opt(dir.join(&w))?;
+                let want = truth.get(&w)?.clone();
+                let db = mk_db(&audio);
+                let mut h = Vec::new();
+                for (b, r0, _) in cells_search(&db, 30, hop) {
+                    let (s0, f) = refine(&audio, b, r0, step, hop, nf);
+                    let cs = direct_cs(&audio, s0, f as f32);
+                    let nsync = sync_quality::<Ft4>(&cs);
+                    if nsync > SYNC_Q_MIN
+                        && ladder_message(&cs, nsync).is_some_and(|x| want.contains(&x))
+                    {
+                        h.push(nsync);
+                    }
+                }
+                Some(h)
+            })
+            .collect();
+        hit.extend(r.into_iter().flatten());
+    }
+    eprintln!(
+        "nsync, candidates that decode a true message ({}): {}",
+        hit.len(),
+        hist(&hit)
+    );
+    for g in [8u32, 9, 10, 11, 12] {
+        eprintln!(
+            "gate nsync > {g:>2}: noise entries {:.2} per slot, decoding candidates kept {:.1} %",
+            noise.iter().filter(|&&x| x > g).count() as f64 / 100.0,
+            100.0 * hit.iter().filter(|&&x| x > g).count() as f64 / hit.len() as f64
+        );
     }
 }

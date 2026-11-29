@@ -66,3 +66,22 @@ Nothing here changes what FT4 decodes per candidate (E4); what changes is how ma
 
 G1 and G2 on the host are done (E6: **go**, on synthetic mixtures). Next: the noise-only and adjacent-station checks above (host), a library implementation of the search and the refinement (`ft4_cells_search`, no_std, over the same `HalfDbCells`-style store), then G3 as a bench on the board (`ft4-cells-bench`, in the style of
 `ft8-cells-bench`), then the app's FT4 receiver. Each step's prediction goes in the commit before the run (`AGENT_WORKFLOW.md`).
+
+## 7. The noise-only and adjacent-station checks (2026-11-29, host; `ft4_cells_probe.rs`: `ft4_cells_noise_only_phantoms`, `ft4_cells_score_gate`, `ft4_cells_nsync_gate`, `ft4_cells_strong_adjacent_station`)
+
+Predictions written before the runs: the cells path sends more candidates into the ladder on noise than the baseband path (it returns its top n, whatever the score), and decodes nothing; a neighbour 20 dB louder at 25-40 Hz costs the direct DFT more than the baseband path. **The first was half wrong (it decodes phantoms), the second came out at 100 Hz, not 25-40 Hz.**
+
+* **Noise only (white Gaussian, 72 576 samples a slot): the cells path decodes phantoms; the baseband path does not.** With the ladder's own gate (`nsync > 8`) the cells path sends **6.45 (top 12) / 13.4 (top 30) candidates a slot into the ladder** against the baseband path's 0.03 (its `sync_min` 1.2 has already thrown the noise out), and **3-4 phantom messages in 1 000 slots** (`MF1OQD 5J7WFW/R DF66`, `7C8HDT 1W6EKX HD71`: a CRC that passes by chance); the baseband path 0 of 1 000. Principle 5: this is a precision bug before it is a design.
+* **The search score is not the floor** (the sum of tone-minus-mean dB over the 16 sync symbols): noise's top-30 scores run 56 (median) to 85 (max), the candidates that decode a true message from 61.7 (5 % at 77.6, median 139). A floor at 85 would lose 8-10 % of the decodes. Not used.
+* **`nsync` after the refinement is**: noise-only histogram peaks at 8-9 of 16 (a chance match is 1 in 4, and the search and the nine hypotheses pick the best), the decoding candidates peak at 16.
+
+  | gate | noise entries a slot (top 30) | decoding candidates kept |
+  |---|---|---|
+  | `> 8` (the ladder's) | 13.26 | 100 % |
+  | `> 10` | 2.09 | 97.3 % |
+  | `> 11` | 0.49 | 95.0 % |
+  | `> 12` | 0.14 | 90.7 % |
+
+  Phantoms over 1 000 noise slots (top 12 / top 30): `> 8` 3 / 4, `> 10` 0 / 1, **`> 11` 0 / 0, and 0 / 0 again over 10 000 slots (a ladder entry 0.34 / 0.52 a slot, the baseband path's 0.04)**. A gate of `nsync > 11` on the cells path is what the corpus supports; the 5 % it costs is of the corpus's decodes (mostly strong), the weak ones sit lower, **not measured**: the recall at the sensitivity edge with this gate is the next number to take (`ft4_cells_end_to_end_against_the_baseband_path` with `FT4_CELLS_GATE=11`).
+* **A strong adjacent station** (target `CQ JL1NIE PM95` at 1500 Hz, -12 dB in 2 500 Hz; neighbour `CQ K1ABC FN42` 20 dB louder, `delta` Hz above; 40 trials, AWGN, gate `> 11`, top 30): both paths decode the target 40 / 40 with no neighbour and **neither decodes it at 25, 40 or 60 Hz** (0 / 0: the neighbour covers it); at **100 Hz the baseband path decodes it 40 / 40 and the cells path 19 / 40, at 200 Hz 40 and 36**. The neighbour itself 40 / 40 on both. No phantom. **So the baseband path's DDC band-limit does buy something at 100-200 Hz** (the likely reading, not measured: the direct DFT's rectangular window leaks the loud neighbour into the target's tone bins, and the cells' rows have the same leakage). It is a loss against the baseband path, not a gain over the current board path; where it matters is the busy band the cells path is for.
+* **Not yet shown** (the next measurements, one at a time): which stage loses the target at 100 Hz (the search not finding it, or the refinement / direct `cs`), and whether a tapered window in the producer or a neighbour-aware refinement closes it; the recall at the sensitivity edge with the `> 11` gate.
