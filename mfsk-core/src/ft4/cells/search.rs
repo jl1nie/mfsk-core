@@ -14,8 +14,8 @@ pub(super) const COSTAS: [(usize, [usize; 4]); 4] = [
     (99, [3, 2, 0, 1]),
 ];
 
-/// Start rows searched: symbol 0's frame starts `r0 * HOP` samples into the slot; true starts lie in about 0.08 .. 1.08 s
-/// (`DT` -0.42 .. +0.58), so samples -1 152 .. 20 160.
+/// Start rows searched: symbol 0's frame starts `r0 * HOP` samples into the slot, from -1 152 to 20 160 samples (-0.10 .. 1.68 s,
+/// `DT` -0.60 .. +1.18; the probe's range, `ft4_cells_probe.rs`).
 const R0_MIN: i64 = -1152 / HOP as i64;
 const R0_MAX: i64 = 20_160 / HOP as i64;
 

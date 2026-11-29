@@ -278,8 +278,8 @@ fn ft4_cells_measure() {
 /// SNR within 2 dB of `jt9`'s (read off `getcandidates4.f90`'s score, as the faithful path does). The floor, **9 of 14**, is the
 /// flow's, one pass and no subtraction: it misses `AC6BW KR9A R 559 WI` (-15 dB), `CQ RU W0FRC DM79` (-15), `W7BOB KJ7G RR73`
 /// (-17), `NZ7P WA7JAY 589 CA` (-13) and `W9JA PY2APK RRR` (-9 dB, 42 Hz from `CQ RU AB5XS EM12` at -7: the strong-neighbour
-/// case of the design note's section 7). The faithful path reaches 14 with three rounds of subtraction. Decodes above 2 700 Hz
-/// (the file holds five signals there, outside `jt9 -H 2700`) are left out of the comparison.
+/// case of the design note's section 7). The faithful path reaches 14 with three rounds of subtraction. Above 2 700 Hz (the file
+/// holds five signals there, outside `jt9 -H 2700`) the three it decodes are allowed by name; any other decode there counts.
 #[test]
 fn ft4_cells_wsjtx_recording_against_jt9() {
     use common::ft4_golden::FT4_FULL_REFERENCE;
@@ -293,9 +293,15 @@ fn ft4_cells_wsjtx_recording_against_jt9() {
     let mut audio = vec![0i16; 90_000];
     let n = raw.len().min(audio.len());
     audio[..n].copy_from_slice(&raw[..n]);
+    // above 2 700 Hz only these three may decode: signals of the file outside `jt9 -H 2700` (upstream `lib/ft4/messages.txt`,
+    // the 000045 slot of `File 2`); anything else there is a phantom and fails below
+    const ABOVE_BAND: [&str; 3] = ["K4SQC VE3RX RR73", "CQ RU W1QA FN32", "CQ RU WS4WW FM17"];
     let out: Vec<_> = decode_slot(&audio, &Ft4CellsOptions::p0())
         .into_iter()
-        .filter(|r| r.freq_hz <= 2700.0)
+        .filter(|r| {
+            !(r.freq_hz > 2700.0
+                && ABOVE_BAND.contains(&unpack77(r.message77()).unwrap_or_default().as_str()))
+        })
         .collect();
     assert_golden(
         &out,
@@ -320,8 +326,8 @@ fn ft4_cells_wsjtx_recording_against_jt9() {
 }
 
 /// Ten synthesised busy slots, fifteen stations each (300-2 700 Hz at least 80 Hz apart, -16 to 0 dB, DT -0.1 .. +0.25 s),
-/// deterministic: the recall floor below is the flow's measured count, and no decode may be a message the slot does not hold.
-/// Fails if the search, the refinement, the direct DFT or the gate loses stations, or the flow invents one.
+/// deterministic: the stations missed are a recorded set ([`BUSY_MISSED`]), and no decode may be a message the slot does not
+/// hold. Fails if the search, the refinement, the direct DFT or the gate loses or gains a station, or the flow invents one.
 #[test]
 fn ft4_cells_busy_synthesised_slots() {
     use rayon::prelude::*;
@@ -329,7 +335,7 @@ fn ft4_cells_busy_synthesised_slots() {
         "K1ABC", "W9XYZ", "N2DEF", "KA1GHI", "WB4JKL", "AA5MNO", "KD6PQR", "W7STU", "N8VWX",
         "K0YZA", "VE3BCD", "JA1EFG", "DL2HIJ", "G4KLM", "F5NOP",
     ];
-    let res: Vec<(usize, usize, Vec<String>)> = (0..10u64)
+    let res: Vec<(usize, usize, Vec<String>, Vec<(u64, String)>)> = (0..10u64)
         .into_par_iter()
         .map(|slot| {
             let mut lcg = slot
@@ -372,26 +378,55 @@ fn ft4_cells_busy_synthesised_slots() {
             let audio = mixture(&st, sigma, 1000 + slot);
             let got = texts(&audio, &Ft4CellsOptions::p0());
             let hit = got.iter().filter(|t| msgs.contains(t)).count();
+            let missed: Vec<(u64, String)> = msgs
+                .iter()
+                .filter(|m| !got.contains(m))
+                .map(|m| (slot, m.clone()))
+                .collect();
             let extra: Vec<String> = got.iter().filter(|t| !msgs.contains(t)).cloned().collect();
-            (hit, msgs.len(), extra)
+            (hit, msgs.len(), extra, missed)
         })
         .collect();
     let hits: usize = res.iter().map(|r| r.0).sum();
     let total: usize = res.iter().map(|r| r.1).sum();
     let extra: Vec<String> = res.iter().flat_map(|r| r.2.clone()).collect();
+    let mut missed: Vec<(u64, String)> = res.iter().flat_map(|r| r.3.clone()).collect();
+    missed.sort();
     eprintln!(
         "busy synthesised slots: {hits} of {total} decoded, {} not in the slots",
         extra.len()
     );
     assert!(extra.is_empty(), "decodes the slots do not hold: {extra:?}");
-    assert!(
-        hits >= BUSY_FLOOR,
-        "{hits} of {total} decoded, the floor is {BUSY_FLOOR}"
+    // the set, not a count: a station lost while another is gained elsewhere would leave a count unchanged
+    let want: Vec<(u64, String)> = BUSY_MISSED
+        .iter()
+        .map(|&(s, m)| (s, m.to_string()))
+        .collect();
+    assert_eq!(
+        missed, want,
+        "the stations missed changed ({hits} of {total} decoded)"
     );
 }
 
-/// The measured count of [`ft4_cells_busy_synthesised_slots`]: 135 of 150 (2026-11-29, the first run of the library flow).
-const BUSY_FLOOR: usize = 135;
+/// The stations [`ft4_cells_busy_synthesised_slots`] does not decode, `(slot, message)`: 15 of 150 (2026-11-29, the first run
+/// of the library flow). A decode gained is a change to record here, as a decode lost is.
+const BUSY_MISSED: [(u64, &str); 15] = [
+    (0, "CQ AA5MNO PM95"),
+    (0, "CQ G4KLM EM12"),
+    (0, "CQ K1ABC FN42"),
+    (0, "CQ WB4JKL EM12"),
+    (1, "CQ AA5MNO EM12"),
+    (1, "CQ K0YZA PM95"),
+    (1, "CQ VE3BCD FN42"),
+    (2, "CQ JA1EFG FN42"),
+    (2, "CQ K0YZA EM12"),
+    (3, "CQ F5NOP PM95"),
+    (5, "CQ W7STU PM95"),
+    (5, "CQ WB4JKL PM95"),
+    (7, "CQ K0YZA PM95"),
+    (7, "CQ KA1GHI PM95"),
+    (9, "CQ VE3BCD EM12"),
+];
 
 /// A single station at -12 dB in ten noise draws: decoded every time, its SNR within 1.5 dB of the truth (the faithful path's
 /// SNR formula on `getcandidates4.f90`'s score). Fails if the profile is read at the wrong frequency or from the wrong slot.

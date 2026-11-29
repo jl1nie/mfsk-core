@@ -128,9 +128,8 @@ Two changes from the plan, both found while building it:
 
 Tests (`tests/ft4_cells.rs`, in `pre-push-check.sh`'s fixed-point line; 4.5 s): the store's geometry, the producer streamed in
 256-sample blocks equal to the whole slot (and after `restart`), the search on five synthesised stations, the preset, **the
-WSJT-X sample against `jt9` (9 / 14, `max_extra: 0`, SNR within 2 dB)**, ten synthesised busy slots (135 / 150, nothing outside the
-slots), the SNR of a -12 dB station (within 1.5 dB, ten draws), **the noise-only guard (1 000 slots, 0 decodes; the same slots at
+WSJT-X sample against `jt9` (9 / 14, `max_extra: 0`, SNR within 2 dB; above 2 700 Hz only the three of upstream's `messages.txt` it decodes are allowed, by name)**, ten synthesised busy slots (135 / 150, **the 15 missed a recorded set**, not a count, nothing outside the slots), the SNR of a -12 dB station (within 1.5 dB, ten draws), **the noise-only guard (1 000 slots, 0 decodes; the same slots at
 the faithful gate `> 8` decode 4, so the guard can fail)**.
 
-Not done: the board (F2: the esp-dsp 1152 twin, the per-candidate cost), the strong-neighbour loss (F4), an early decode during
+Not done: the board (F2: the esp-dsp 1152 twin, the per-candidate cost; **the search holds every position, 279 x 75 x 24 B = 500 kB with the sort's scratch: on the board it has to keep only a top-n**, reviewer 2026-11-29), the strong-neighbour loss (F4), an early decode during
 capture (`ready` exists; nothing drives it on the host).

@@ -140,7 +140,8 @@ impl Ft4CellsWorker {
     /// Refine `cand` on the slot's `audio` (sample 0 = the slot's start), take its symbol spectra, and run the decoder's ladder if
     /// `nsync > opts.nsync_gate`. The result's `freq_hz` is the refined carrier, `dt_sec` the refined start less the FT4 offset, and
     /// `snr_db` WSJT-X's (`ft4_decode.f90`: from `getcandidates4.f90`'s score, read off `snr` at the refined carrier); `NaN` without
-    /// a profile.
+    /// a profile. `sync_score` is the refinement's energy ratio (0..1: the sync tones' share of the four tones' power over the 16
+    /// sync symbols), not the faithful path's coherent sync score.
     pub fn decode_candidate(
         &mut self,
         audio: &[i16],
@@ -161,6 +162,7 @@ impl Ft4CellsWorker {
         let ctx = LadderCtx {
             depth: self.opts.depth,
             strictness: DecodeStrictness::Normal,
+            // no earlier decodes: the OSD's skip of a candidate within 20 Hz of one is a multi-pass rule, and this is one pass
             known: &[],
             cand_freq_hz: f,
             ap: &[],
