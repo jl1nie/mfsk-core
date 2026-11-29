@@ -128,6 +128,19 @@ pub(super) const PASS_ID_OSD_ZSAVE2_A: u8 = 19;
 /// sync/LLR/BP/OSD sensitivity problem — mfsk-core's own OSD
 /// implementation was already capable of the decode the whole time;
 /// this one-line gate was refusing to even try.
+/// The full f32 LLR set made for the fallback when its caller had none: boxed and made out of line, so that [`try_fallback`]'s frame does not carry a 2.8 kB `LlrSet<f32>` it does
+/// not use when the caller passes one (the cells flow always does: 5.1 kB before, `.stack_sizes`, 2026-11-29).
+#[inline(never)]
+fn full_llr_f32(
+    cs_scratch: &[[Cmplx<f32>; 8]; 79],
+    pass: super::PassCtx,
+) -> alloc::boxed::Box<super::super::llr::LlrSet<f32>> {
+    alloc::boxed::Box::new(super::super::llr::compute_llr_metric(
+        cs_scratch,
+        pass.squared(),
+    ))
+}
+
 pub(super) fn try_fallback(
     cs_scratch: &[[Cmplx<f32>; 8]; 79],
     precomputed_llr: Option<&super::super::llr::LlrSet<f32>>,
@@ -158,7 +171,7 @@ pub(super) fn try_fallback(
     let llr_full_f32: &super::super::llr::LlrSet<f32> = match precomputed_llr {
         Some(llr) => llr,
         None => {
-            owned_llr_storage = super::super::llr::compute_llr_metric(cs_scratch, pass.squared());
+            owned_llr_storage = full_llr_f32(cs_scratch, pass);
             &owned_llr_storage
         }
     };

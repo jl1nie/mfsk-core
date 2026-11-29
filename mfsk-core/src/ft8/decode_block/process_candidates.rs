@@ -2128,6 +2128,78 @@ fn wsjtx_quirky(message: &Wsjt77Fields) -> bool {
     }
 }
 
+/// The f32 LLRs the OSD fallback reads (`try_fallback`): Step 1's own arrays, borrowed, or a set made for it. The made set is boxed and made in a function of its own
+/// ([`prefetch_full`], [`prefetch_ad_f32`]): kept as a value in `process_one_candidate_inner` it, and the temporaries that build it, are 2.8 kB each of that function's
+/// frame, a frame that is 13.3 kB on the CoreS3 (`.stack_sizes`, 2026-11-29) and sits under `try_fallback`'s on every candidate's deepest call.
+#[cfg(any(feature = "fft-rustfft", feature = "osd"))]
+enum Prefetched<'a> {
+    Borrowed(&'a super::super::llr::LlrSet<f32>),
+    Owned(alloc::boxed::Box<super::super::llr::LlrSet<f32>>),
+}
+
+#[cfg(any(feature = "fft-rustfft", feature = "osd"))]
+impl Prefetched<'_> {
+    fn get(&self) -> &super::super::llr::LlrSet<f32> {
+        match self {
+            Self::Borrowed(r) => r,
+            Self::Owned(b) => b,
+        }
+    }
+}
+
+/// The full four-variant f32 set for the OSD when its seeds are not just `a` and `d`: Steps 1-2's arrays when they are f32 (a build without `fixed-point`), a fresh `compute_llr_metric` otherwise.
+#[cfg(any(feature = "fft-rustfft", feature = "osd"))]
+#[inline(never)]
+#[allow(unused_variables)]
+fn prefetch_full(
+    cs_scratch: &[[Cmplx<f32>; 8]; 79],
+    pass: super::PassCtx,
+    a: &super::super::llr::LlrSet<LlrT>,
+    llrb: Option<[LlrT; LDPC_N]>,
+    llrc: Option<[LlrT; LDPC_N]>,
+) -> alloc::boxed::Box<super::super::llr::LlrSet<f32>> {
+    #[cfg(not(feature = "fixed-point"))]
+    {
+        match (llrb, llrc) {
+            (Some(llrb), Some(llrc)) => alloc::boxed::Box::new(super::super::llr::LlrSet {
+                llra: a.llra,
+                llrb,
+                llrc,
+                llrd: a.llrd,
+            }),
+            // Defensive fallback — shouldn't happen when `depth.osd`, but a fresh compute is still correct if it ever does.
+            _ => alloc::boxed::Box::new(super::super::llr::compute_llr_metric(
+                cs_scratch,
+                pass.squared(),
+            )),
+        }
+    }
+    #[cfg(feature = "fixed-point")]
+    {
+        // The `llrb` / `llrc` of Steps 1-2 are not the f32 `LlrSet` the OSD needs here: recompute.
+        alloc::boxed::Box::new(super::super::llr::compute_llr_metric(
+            cs_scratch,
+            pass.squared(),
+        ))
+    }
+}
+
+/// The one-symbol f32 set, for a build whose BP scalar is not f32 (`fixed-point-llr`).
+#[cfg(all(
+    any(feature = "fft-rustfft", feature = "osd"),
+    feature = "fixed-point-llr"
+))]
+#[inline(never)]
+fn prefetch_ad_f32(
+    cs_scratch: &[[Cmplx<f32>; 8]; 79],
+    pass: super::PassCtx,
+) -> alloc::boxed::Box<super::super::llr::LlrSet<f32>> {
+    alloc::boxed::Box::new(super::super::llr::compute_llr_fast_metric::<f32>(
+        cs_scratch,
+        pass.squared(),
+    ))
+}
+
 /// Per-candidate decode core — runs the LLR-staircase, OSD fallback,
 /// and AP iaptype loop on a *fully-filled* `cs_scratch`. Shared
 /// between the embedded `process_candidates_with` driver (above) and
@@ -2257,7 +2329,12 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
     // read back under `fft-rustfft` (that assembly is gated on it);
     // `fft-extern`/no_std builds compute and discard it — see the
     // function's own `#[allow(unused_assignments)]`.
+    // Only the build without `fixed-point` reads `llrb_arr` / `llrc_arr` back (`prefetch_full`); with it the OSD's LLRs are made again, so the array stays in its block and the
+    // function's frame has no slot for it (0.7 kB each of the 11 kB on the CoreS3).
+    #[cfg(not(feature = "fixed-point"))]
     let mut llrb_arr: Option<[LlrT; LDPC_N]> = None;
+    #[cfg(feature = "fixed-point")]
+    let llrb_arr: Option<[LlrT; LDPC_N]> = None;
     if accepted.is_none() && run_b {
         let arr: [LlrT; LDPC_N] =
             super::super::llr::compute_llr_partial_metric::<LlrT>(cs_scratch, 2, pass.squared());
@@ -2267,7 +2344,10 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
         {
             accepted = Some((bp, 1));
         }
-        llrb_arr = Some(arr);
+        #[cfg(not(feature = "fixed-point"))]
+        {
+            llrb_arr = Some(arr);
+        }
     }
     // Variant c: lazy nsym=3 (the expensive one). Gated to
     // `LlrEffort::Full` — `LlrEffort::Minimal` skips it as the
@@ -2275,7 +2355,10 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
     // busy-band reference WAVs (see `LlrEffort`'s doc comment). Same
     // `Option`-hoist (and `fft-rustfft`-only readback) as `llrb_arr`
     // above, for the same reason.
+    #[cfg(not(feature = "fixed-point"))]
     let mut llrc_arr: Option<[LlrT; LDPC_N]> = None;
+    #[cfg(feature = "fixed-point")]
+    let llrc_arr: Option<[LlrT; LDPC_N]> = None;
     if accepted.is_none() && run_c {
         let arr: [LlrT; LDPC_N] =
             super::super::llr::compute_llr_partial_metric::<LlrT>(cs_scratch, 3, pass.squared());
@@ -2285,7 +2368,10 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
         {
             accepted = Some((bp, 2));
         }
-        llrc_arr = Some(arr);
+        #[cfg(not(feature = "fixed-point"))]
+        {
+            llrc_arr = Some(arr);
+        }
     }
     // Variant e (`ft8b.f90` pass 5): per bit, the raw nsym 1/2/3 metric of
     // largest magnitude. Same gate as variant c — it is only worth its
@@ -2336,65 +2422,36 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
     // `osd_npre1_pass` directly, bypassing this recompute entirely)
     // couldn't see.
     #[cfg(any(feature = "fft-rustfft", feature = "osd"))]
-    let prefetched_llr: Option<super::super::llr::LlrSet<f32>> =
-        if pass.osd_mode == super::types::OsdMode::Defer {
-            // queued, not run: the OSD's inputs are made when the attempt is run again (`OsdMode::Only`)
-            None
-        } else if accepted.is_none()
-            && depth.osd
-            && q > 6
-            && pass.osd_seeds == super::types::OsdSeeds::AD
+    let prefetched_llr: Option<Prefetched<'_>> = if pass.osd_mode == super::types::OsdMode::Defer {
+        // queued, not run: the OSD's inputs are made when the attempt is run again (`OsdMode::Only`)
+        None
+    } else if accepted.is_none()
+        && depth.osd
+        && q > 6
+        && pass.osd_seeds == super::types::OsdSeeds::AD
+    {
+        // Only variants a and d are tried: the one-symbol LLRs Step 1 made (`llr_a_fast`), which are `compute_llr_metric`'s `llra` and `llrd`
+        // (test `the_ad_llrs_are_the_full_ones`), so nothing is recomputed. `llrb` / `llrc` of this set are zero and not read.
+        // **Borrowed, not copied**: the copy was a second `LlrSet<f32>` (2.8 kB) in this function's frame (13.3 kB on the CoreS3, `.stack_sizes`).
+        #[cfg(not(feature = "fixed-point-llr"))]
         {
-            // Only variants a and d are tried: the one-symbol LLRs Step 1 made (`llr_a_fast`), which are `compute_llr_metric`'s `llra` and `llrd`
-            // (test `the_ad_llrs_are_the_full_ones`), so nothing is recomputed. `llrb` / `llrc` of this set are zero and not read.
-            #[cfg(not(feature = "fixed-point-llr"))]
-            {
-                Some(super::super::llr::LlrSet {
-                    llra: llr_a_fast.llra,
-                    llrb: llr_a_fast.llrb,
-                    llrc: llr_a_fast.llrc,
-                    llrd: llr_a_fast.llrd,
-                })
-            }
-            #[cfg(feature = "fixed-point-llr")]
-            {
-                Some(super::super::llr::compute_llr_fast_metric::<f32>(
-                    cs_scratch,
-                    pass.squared(),
-                ))
-            }
-        } else if accepted.is_none() && depth.osd && q > 6 {
-            #[cfg(not(feature = "fixed-point"))]
-            {
-                match (llrb_arr, llrc_arr) {
-                    (Some(llrb), Some(llrc)) => Some(super::super::llr::LlrSet {
-                        llra: llr_a_fast.llra,
-                        llrb,
-                        llrc,
-                        llrd: llr_a_fast.llrd,
-                    }),
-                    // Defensive fallback — shouldn't happen when
-                    // `depth.osd` (see reasoning above), but a fresh
-                    // compute is still correct if it ever does.
-                    _ => Some(super::super::llr::compute_llr_metric(
-                        cs_scratch,
-                        pass.squared(),
-                    )),
-                }
-            }
-            #[cfg(feature = "fixed-point")]
-            {
-                // Steps 1-2's llrb_arr/llrc_arr are Q11i16 here, not
-                // directly reusable as the f32 LlrSet OSD needs —
-                // still must recompute.
-                Some(super::super::llr::compute_llr_metric(
-                    cs_scratch,
-                    pass.squared(),
-                ))
-            }
-        } else {
-            None
-        };
+            Some(Prefetched::Borrowed(&llr_a_fast))
+        }
+        #[cfg(feature = "fixed-point-llr")]
+        {
+            Some(Prefetched::Owned(prefetch_ad_f32(cs_scratch, pass)))
+        }
+    } else if accepted.is_none() && depth.osd && q > 6 {
+        Some(Prefetched::Owned(prefetch_full(
+            cs_scratch,
+            pass,
+            &llr_a_fast,
+            llrb_arr,
+            llrc_arr,
+        )))
+    } else {
+        None
+    };
     #[cfg(not(any(feature = "fft-rustfft", feature = "osd")))]
     let prefetched_llr: Option<super::super::llr::LlrSet<f32>> = None;
 
@@ -2432,7 +2489,7 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
         }
         accepted = super::osd_strategy::try_fallback(
             cs_scratch,
-            prefetched_llr.as_ref(),
+            prefetched_llr.as_ref().map(Prefetched::get),
             depth,
             q,
             strictness,
@@ -2484,8 +2541,14 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
         // compute fresh. The unwrap_or_else only fires when the
         // pre-compute gate was `false` (BpAll with no OSD) but AP
         // still ran somehow — defensive, but not the dominant path.
-        let llr_full_f32: super::super::llr::LlrSet<f32> = prefetched_llr
-            .unwrap_or_else(|| super::super::llr::compute_llr_metric(cs_scratch, pass.squared()));
+        let owned_full_llr;
+        let llr_full_f32: &super::super::llr::LlrSet<f32> = match prefetched_llr.as_ref() {
+            Some(p) => p.get(),
+            None => {
+                owned_full_llr = super::super::llr::compute_llr_metric(cs_scratch, pass.squared());
+                &owned_full_llr
+            }
+        };
         let llr_variants: [&[f32; LDPC_N]; 4] = [
             &llr_full_f32.llra,
             &llr_full_f32.llrb,

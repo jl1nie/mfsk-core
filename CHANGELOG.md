@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### FT8 decode call: 6.3 kB less stack on its deepest chain (no arithmetic changed)
+
+- **What**: `process_one_candidate_inner` 13.3 -> 9.8 kB and `try_fallback` 5.1 -> 2.3 kB of stack frame (the OSD's prefetched LLR set is borrowed, not copied; sets that must be made are boxed out of line; two arrays only the non-`fixed-point` build reads back stay in their blocks). On the CoreS3 the decode and late tasks' lowest free stack rose by 6.6 and 6.3 kB with the same decodes. Section 36g of `FT8_WINDOW_AND_COARSE_DESIGN.md`.
+
 ### The decoded list marks a late decode with a trailing `+` (embedded UI, all receivers; `DecodedRow::late`)
 
 - **What**: a decode that comes after its slot was published (the cells flow's late path, a few seconds after the window path's rows) ends in `+`, in the column after the longest message so the marks line up. Before, it was appended to the list with the slot's highlight and nothing to tell it from the rows already there. The window path's rows have no mark. Host test `a_late_row_ends_in_a_plus_in_a_fixed_column`.
