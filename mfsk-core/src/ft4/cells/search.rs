@@ -109,9 +109,13 @@ fn best_positions(cells: &Ft4Cells, keep: usize) -> Vec<Ft4CellsCand> {
     use core::cmp::Reverse;
     // the heap's top is the worst kept: the lowest score, and among equal scores the latest in the scan
     let mut heap: BinaryHeap<(Reverse<i32>, u32)> = BinaryHeap::with_capacity(keep + 1);
-    let mut order = 0u32;
-    for b in CARRIER_BIN_MIN..=CARRIER_BIN_MAX {
-        for r0 in R0_MIN..=R0_MAX {
+    let rows_n = (R0_MAX - R0_MIN + 1) as u32;
+    // rows outer, carriers inner: a start row's 16 sync rows are read along their bytes, not hopped between for each carrier (the store
+    // is in PSRAM on a board). The key's `order` is the carrier-then-row scan's whichever way the loops run, and a bounded heap on a
+    // total order keeps the same set whatever order it is fed in
+    for r0 in R0_MIN..=R0_MAX {
+        for b in CARRIER_BIN_MIN..=CARRIER_BIN_MAX {
+            let order = (b - CARRIER_BIN_MIN) as u32 * rows_n + (r0 - R0_MIN) as u32;
             let s = score_at(cells, b, r0);
             if heap.len() < keep {
                 heap.push((Reverse(s), order));
@@ -121,7 +125,6 @@ fn best_positions(cells: &Ft4Cells, keep: usize) -> Vec<Ft4CellsCand> {
                 heap.pop();
                 heap.push((Reverse(s), order));
             }
-            order += 1;
         }
     }
     let rows = (R0_MAX - R0_MIN + 1) as u32;

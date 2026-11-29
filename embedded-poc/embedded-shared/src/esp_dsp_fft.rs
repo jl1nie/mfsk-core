@@ -1607,18 +1607,32 @@ struct MixedRadix1152Sc16Fft {
 struct Aligned1152([Complex<i16>; mfsk_core::engine::dsp::fft_mixed_1152_sc16::N]);
 
 impl MixedRadix1152Sc16Fft {
+    /// The rows (4.6 kB) and the twiddles (9.2 kB) in internal DRAM when it has them, else on the heap (PSRAM on this board: each
+    /// is over `SPIRAM_MALLOC_ALWAYSINTERNAL`). The FT4 cells' bench measured the transform at 1.9 ms with both in PSRAM.
     fn new() -> Self {
         const N: usize = mfsk_core::engine::dsp::fft_mixed_1152_sc16::N;
-        let rows: Box<Aligned1152> = unsafe {
-            let layout = alloc::alloc::Layout::new::<Aligned1152>();
-            let ptr = alloc::alloc::alloc_zeroed(layout) as *mut Aligned1152;
-            if ptr.is_null() {
+        const MALLOC_CAP_INTERNAL_8BIT: u32 = (1 << 11) | (1 << 2);
+        // SAFETY: a zeroed allocation of the type's size and alignment, internal if possible; `Box` frees it through the global
+        // allocator, which on this target is the IDF heap's `free` (valid for a `heap_caps_*` block)
+        unsafe fn internal_box<T>() -> Box<T> {
+            let layout = alloc::alloc::Layout::new::<T>();
+            let p = unsafe {
+                esp_idf_svc::sys::heap_caps_aligned_calloc(layout.align().max(16), 1, layout.size(), MALLOC_CAP_INTERNAL_8BIT)
+            } as *mut T;
+            if !p.is_null() {
+                return unsafe { Box::from_raw(p) };
+            }
+            let p = unsafe { alloc::alloc::alloc_zeroed(layout) } as *mut T;
+            if p.is_null() {
                 alloc::alloc::handle_alloc_error(layout);
             }
-            Box::from_raw(ptr)
-        };
+            unsafe { Box::from_raw(p) }
+        }
+        let rows: Box<Aligned1152> = unsafe { internal_box::<Aligned1152>() };
+        let mut twiddles: Box<[Complex32; N]> = unsafe { internal_box::<[Complex32; N]>() };
+        twiddles.copy_from_slice(&mfsk_core::engine::dsp::fft_mixed_1152_sc16::build_twiddles()[..]);
         Self {
-            twiddles: mfsk_core::engine::dsp::fft_mixed_1152_sc16::build_twiddles(),
+            twiddles,
             rows: core::cell::UnsafeCell::new(rows),
             fallback: core::cell::UnsafeCell::new(alloc::vec![Complex32::new(0.0, 0.0); N]),
         }

@@ -46,11 +46,27 @@ impl Ft4CellsProducer {
     /// A producer for a slot of `n_samples` with the gain `shift` ([`ft4_gain_shift_for_peak`] of the slot's peak, or of the
     /// first second's: a row's bytes depend on it).
     pub fn new(n_samples: usize, shift: u32) -> Self {
-        let mut planner = crate::engine::fft::default_planner_16();
+        Self::with_fft(
+            n_samples,
+            shift,
+            crate::engine::fft::default_planner_16().plan_forward(NFFT),
+        )
+    }
+
+    /// [`new`](Self::new) with the caller's 1152-point transform (a board comparing its FFT with another, a test).
+    ///
+    /// # Panics
+    /// If `fft` is not 1152 points.
+    pub fn with_fft(n_samples: usize, shift: u32, fft: Box<dyn Fft16>) -> Self {
+        assert_eq!(
+            fft.len(),
+            NFFT,
+            "Ft4CellsProducer::with_fft: a {NFFT}-point transform"
+        );
         Self {
             shift,
             store: Ft4Cells::new(n_samples),
-            fft: planner.plan_forward(NFFT),
+            fft,
             buf: vec![Complex::new(0i16, 0i16); NFFT],
             fa: vec![0i16; NSPS],
             fb: vec![0i16; NSPS],

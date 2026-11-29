@@ -30,6 +30,12 @@
 //! LSB of the host port, 0.2-0.4 ms a transform, the producer 25-50 ms for the slot's 126 transforms, the search (a top 360) 20-60 ms,
 //! its 30 candidates the host's (or one or two off where the FFT's LSB move a score).
 //!
+//! **Fourth run** (`_v4_`): the FFT 1.9 ms a transform and 63 LSB from the host port, the producer 386 ms for the slot, the search 135 ms, the
+//! top 15 candidates at the host's positions with scores a few units off. **Fifth run, two changes and a measurement**: the mixed-radix
+//! scratch reserved and the 1152 plan's rows and twiddles in internal DRAM; the search reading rows outer, carriers inner (the store is in
+//! PSRAM); the cells of the board's FFT against those of the host port. Predictions before it: the transform 0.3-0.6 ms, the producer
+//! 50-100 ms, the search 30-70 ms, the cells within one half-dB unit where they differ, most not differing.
+//!
 //! Build: `cargo build --release --bin ft4-cells-bench`.
 
 use mfsk_core::ft4::cells::{
@@ -94,6 +100,18 @@ fn now_us() -> i64 {
 
 /// The board's 1152-point sc16 FFT against the host port run here (the same Rust), the producer over the whole slot, the search, and
 /// whether the board's candidates are the host's (`CANDS`).
+/// The host port of the 1152-point sc16 FFT as an `Fft16`, to make the host's cells on the board.
+struct HostPort(mfsk_core::engine::dsp::fft_mixed_1152_sc16::Plan1152Sc16);
+
+impl mfsk_core::engine::fft::Fft16 for HostPort {
+    fn process(&self, buf: &mut [Complex<i16>]) {
+        self.0.process(buf);
+    }
+    fn len(&self) -> usize {
+        1152
+    }
+}
+
 fn front_end(audio: &[i16]) {
     use mfsk_core::engine::dsp::fft_mixed_1152_sc16::Plan1152Sc16;
     let mut planner = mfsk_core::engine::fft::default_planner_16();
@@ -132,6 +150,23 @@ fn front_end(audio: &[i16]) {
     let t0 = now_us();
     producer.finish(audio);
     let prod_us = now_us() - t0;
+    // the same producer on the host port's transform: how many cells the board's FFT moves, and by how much
+    let mut host_p = Ft4CellsProducer::with_fft(audio.len(), ft4_gain_shift_for_peak(peak), Box::new(HostPort(Plan1152Sc16::new())));
+    host_p.finish(audio);
+    let (mut moved, mut cells_n, mut worst_cell, mut hist) = (0usize, 0usize, 0i32, [0usize; 4]);
+    for r in 0..producer.rows() {
+        for (a, b) in producer.store().row(r).unwrap().iter().zip(host_p.store().row(r).unwrap()) {
+            let d = (*a as i32 - *b as i32).abs();
+            cells_n += 1;
+            moved += usize::from(d != 0);
+            worst_cell = worst_cell.max(d);
+            hist[(d as usize).min(3)] += 1;
+        }
+    }
+    log::info!(
+        "ft4-cells-bench: cells, board FFT against the host port: {moved} of {cells_n} differ, worst {worst_cell} half-dB; |diff| 0 / 1 / 2 / 3+: {} / {} / {} / {}",
+        hist[0], hist[1], hist[2], hist[3]
+    );
     let t0 = now_us();
     let cands = search(producer.store(), 30);
     let search_us = now_us() - t0;
@@ -215,6 +250,9 @@ fn bench() {
 fn main() {
     esp_idf_svc::sys::link_patches();
     esp_idf_svc::log::EspLogger::initialize_default();
+    // the mixed-radix FFTs' shared f32 scratch in internal DRAM, before anything plans a transform (the fourth run lacked it)
+    let internal = embedded_shared::esp_dsp_fft::reserve_mixed_scratch();
+    log::info!("ft4-cells-bench: mixed-radix FFT scratch in {}", if internal { "internal DRAM" } else { "PSRAM" });
     let h = mfsk_core_m5stack_cores3_app::board::spawn_named_psram(c"ft4cb", 48 * 1024, Some(5), None, bench)
         .expect("ft4-cells-bench: spawn");
     let _ = h.join();
