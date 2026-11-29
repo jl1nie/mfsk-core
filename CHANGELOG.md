@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### CoreS3: the cells flow's late path (SIC, partner AP) now starts with WiFi up (embedded; `ft8-cells-flow`)
+
+- **What**: the late task never started in the whole app (os error 12: no 48 KB block left after the decode task with WiFi up). It is spawned first with a 32 KB stack and waits for the decode task (36 KB) to be spawned; SIM's `uac_sim` follows. 24 slots: SIC 4 s every slot, no loss.
+- **Measured / open**: free internal DRAM 21 KB at the slot's end without USB host (floor 15.8 KB): the late path does not fit with a radio yet; the window path is 573-797 ms after the end (382-396 ms before): unexplained. `docs/notes/FT8_WINDOW_AND_COARSE_DESIGN.md` section 36.
+
 ### JTTY: nine fixed side channels tiling 200-2800 Hz (WSJT-X v3.3.0-beta11 `39c908026`; #767 A3; host) — **behaviour change**
 
 - **What**: `SideChannels::Upstream` (the default) is beta11's `nchan = round((nfb-nfa)/300)` channels over `nfa..nfb`, each 10 Hz wider than its tile; rc1 and beta6 searched two (1350 / 1650 Hz). Embedded (`ch0_only`) is unchanged.

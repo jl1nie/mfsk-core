@@ -5,7 +5,7 @@
 //!
 //! **Memory**: a second store (172 KB) and the slot's audio (240 KB) are handed over with the job and handed back when it is done ([`LateDone`]), so a slot costs no allocation after the first; the
 //! subtraction's own memory ([`SicStorage`], 32 KB ring and the signals' states) is made once. A slot whose predecessor's late path is still running is not given one ([`LATE_BUSY`]): the window path
-//! never waits for it. Task: core 1, priority 4 (below `uac_reader` 8 and the decode task 6), a 48 KB stack.
+//! never waits for it. Task: core 1, priority 4 (below `uac_reader` 8 and the decode task 6), a 32 KB stack (48 KB until 2026-11-29: it kept 22 468 B free, 26.7 KB used, and with WiFi up a 48 KB block was not left after the decode task's: see `apps/ft8.rs::spawn_decode`).
 //!
 //! **What is not known yet**: what this does to the window path on core 0 (the esp-dsp FFT scratch is behind a spin lock both use: `docs/notes/ESP32S3_TWO_CORE_BEHAVIOUR.md`); read the `longest job`
 //! of the `CELLS slot` line with the late path running against without it.
@@ -81,21 +81,74 @@ fn now_us() -> i64 {
     unsafe { esp_idf_svc::sys::esp_timer_get_time() }
 }
 
+/// The window path's ends of the late path's three channels: jobs out, the memory back, the AP decodes back.
+pub struct Ends {
+    pub late_tx: Sender<CoreOneJob>,
+    pub back_rx: Receiver<LateDone>,
+    pub ap_rx: Receiver<ApDone>,
+}
+
+static ENDS: Mutex<Option<Ends>> = Mutex::new(None);
+static GO: Mutex<Option<Sender<()>>> = Mutex::new(None);
+
+/// Start the late task **before the decode task**, and keep the window path's ends for [`take_ends`]. The task takes its stack now and **waits for [`release`]** before it allocates anything else.
+///
+/// Why: with WiFi up the largest internal block is 73 728 B at `pre-thread-spawn`, and what is left after the decode task's stack and the sim feed's is a block of 31 744 B: a 32 KB stack (48 KB
+/// before) does not fit there, so the task, spawned from the decode task as it was, never started (`os error 12`, 40 slots, 2026-11-29: no SIC and no partner AP in the app). Spawned first, its 32 KB and then
+/// the decode task's 36 KB both come out of the 73 728 B block, **if** the late task's own allocations (18 KB at its start: `late-path-ready` shows free internal DRAM down by 52 KB, 32 KB of it the stack)
+/// wait until the decode task has its stack: spawned first and left to run, they took what the decode task needed (`decode_pipeline spawn failed`, os error 12, 2026-11-29).
+pub fn spawn_early() {
+    let (late_tx, late_rx) = std::sync::mpsc::channel::<CoreOneJob>();
+    let (back_tx, back_rx) = std::sync::mpsc::channel::<LateDone>();
+    let (ap_tx, ap_rx) = std::sync::mpsc::channel::<ApDone>();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    spawn(late_rx, back_tx, ap_tx, go_rx);
+    crate::log_free_internal("late-stack-taken");
+    *GO.lock().unwrap() = Some(go_tx);
+    *ENDS.lock().unwrap() = Some(Ends {
+        late_tx,
+        back_rx,
+        ap_rx,
+    });
+}
+
+/// Let the late task allocate: call it once the decode task has been spawned.
+pub fn release() {
+    if let Some(go) = GO.lock().unwrap().take() {
+        let _ = go.send(());
+    }
+}
+
+/// The window path's ends: what [`spawn_early`] made, or, when nothing called it (a build or a path that did not), a late task started now.
+pub fn take_ends() -> Ends {
+    let early = ENDS.lock().unwrap().take();
+    early.unwrap_or_else(|| {
+        spawn_early();
+        release();
+        ENDS.lock()
+            .unwrap()
+            .take()
+            .expect("spawn_early stores the ends")
+    })
+}
+
 /// Start the late task: jobs in on `rx`, the memory back on `back`.
-pub fn spawn(rx: Receiver<CoreOneJob>, back: Sender<LateDone>, ap: Sender<ApDone>) {
+fn spawn(rx: Receiver<CoreOneJob>, back: Sender<LateDone>, ap: Sender<ApDone>, go: Receiver<()>) {
     let spawned = crate::board::spawn_named_tuned(
         c"sic",
-        48 * 1024,
+        32 * 1024,
         Some(4),
         Some(esp_idf_svc::hal::cpu::Core::Core1),
-        move || body(rx, back, ap),
+        move || body(rx, back, ap, go),
     );
     if let Err(e) = spawned {
         log::error!("late path: the task did not start ({e})");
     }
 }
 
-fn body(rx: Receiver<CoreOneJob>, back: Sender<LateDone>, ap: Sender<ApDone>) {
+fn body(rx: Receiver<CoreOneJob>, back: Sender<LateDone>, ap: Sender<ApDone>, go: Receiver<()>) {
+    // the stack is ours; nothing else until the decode task has its own (see `spawn_early`)
+    let _ = go.recv();
     let options = CellsOptions::p0_late();
     let passes = options.sic.map_or(1, |s| s.passes);
     let osd_k = match options.osd {

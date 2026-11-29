@@ -164,10 +164,12 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
     let mut rs = LinearResamplerI16To8k::new(12_000);
     let mut scratch: Vec<i16> = Vec::new();
     // the late path (core 1): its jobs in, its memory back; two spares (audio and store) recycled between them and the slots
-    let (late_tx, late_rx) = std::sync::mpsc::channel::<crate::cells_sic::CoreOneJob>();
-    let (back_tx, back_rx) = std::sync::mpsc::channel::<crate::cells_sic::LateDone>();
-    let (ap_tx, ap_rx) = std::sync::mpsc::channel::<crate::cells_sic::ApDone>();
-    crate::cells_sic::spawn(late_rx, back_tx, ap_tx);
+    // (the task itself was started before this one: `cells_sic::spawn_early`, from the app's `start`)
+    let crate::cells_sic::Ends {
+        late_tx,
+        back_rx,
+        ap_rx,
+    } = crate::cells_sic::take_ends();
     let mut spares: Vec<crate::cells_sic::LateDone> = Vec::new();
     let mut slot_n = 0u32;
     let mut qso = crate::qso_activator::QsoStep::new();

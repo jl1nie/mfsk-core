@@ -100,6 +100,9 @@ impl Receiver for Ft8Controller {
         match ctx.mode {
             BootMode::Decode => {
                 crate::log_free_internal("pre-thread-spawn");
+                // the late path (core 1) first: with WiFi up its stack and the decode task's only both fit in the largest block in this order (`cells_sic::spawn_early`)
+                #[cfg(feature = "ft8-cells-flow")]
+                crate::cells_sic::spawn_early();
                 #[cfg(not(feature = "ft8-cells-flow"))]
                 spawn_decode(|| crate::decode_pipeline::run());
                 #[cfg(feature = "ft8-cells-flow")]
@@ -112,11 +115,17 @@ impl Receiver for Ft8Controller {
                         )
                     })
                 });
+                #[cfg(feature = "ft8-cells-flow")]
+                crate::cells_sic::release();
             }
             BootMode::Uac => {
                 crate::log_free_internal("pre-thread-spawn");
+                // the late path (core 1) first: with WiFi up its stack and the decode task's only both fit in the largest block in this order (`cells_sic::spawn_early`)
+                #[cfg(feature = "ft8-cells-flow")]
+                crate::cells_sic::spawn_early();
                 crate::uac::set_grid_fix_nvs(ctx.nvs_part.clone());
-                sim_feed_if_asked();
+                // (`sim_feed_if_asked` is below, after the two tasks have their stacks: its 8 KB task is SIM-only, and taken first it left the largest block 8 KB short for the decode task
+                // once the late task was started before it, 2026-11-29)
                 // Spawned before `uac::start_host()` installs the UAC
                 // driver, so the chunk queue is live when the reader
                 // thread (created on the first `RxConnected`) calls
@@ -129,6 +138,9 @@ impl Receiver for Ft8Controller {
                 spawn_decode(|| {
                     crate::cells_pipeline::run_with_source("uac", |q| crate::uac::set_chunk_q(q))
                 });
+                #[cfg(feature = "ft8-cells-flow")]
+                crate::cells_sic::release();
+                sim_feed_if_asked();
             }
             other => log::info!("decode_pipeline skipped ({})", other.label()),
         }
@@ -164,9 +176,11 @@ impl Receiver for Ft8Controller {
 /// where it already sits rather than moving it — the guarantee is what
 /// is new, not the placement.
 fn spawn_decode(body: impl FnOnce() + Send + 'static) {
-    // the cells flow's task runs the OSD pass and the Activator on top of the decode: 32 KB left 2.8 KB at its lowest (2026-11-28)
+    // the cells flow's task runs the OSD pass and the Activator on top of the decode: 32 KB left 2.8 KB at its lowest (2026-11-28); at 40 KB it kept 12 456 B free over 18-40 slots
+    // (28.5 KB used, 2026-11-29). 36 KB, because with WiFi up the largest internal block is 73 728 B and this task and the late task's 32 KB (`cells_sic::spawn`) both come out of it: 40 + 48 did not
+    // fit and the late task never started (os error 12, 2026-11-29)
     #[cfg(feature = "ft8-cells-flow")]
-    const DECODE_STACK: usize = 40 * 1024;
+    const DECODE_STACK: usize = 36 * 1024;
     #[cfg(not(feature = "ft8-cells-flow"))]
     const DECODE_STACK: usize = 32 * 1024;
     let spawned = crate::board::spawn_named_tuned(
