@@ -45,7 +45,10 @@ were this 393-of-402 variant, not the host's pipeline. Which of the class-D swit
 | `coarse_sync.rs:1597, 1599` (`nstep-half`) | test constant: the grid's rows (184 / 372) | | test only |
 
 Hypothesis, not measured: the sum-product to min-sum switch and the coarser step take the recall (9 of 402), the missing xsnr2 gate
-lets the 7 unattested extras through.
+lets the 7 unattested extras through. **Refuted for the BP (2026-11-30, after the plan's S1):** with the BP a value, sum-product
+and min-sum (`MFSK_BP_KIND=nms`) give the same rows bit for bit on the 22 recordings in **both** builds (408 in `full`, 403 in
+`full,fixed-point`; the sum-product arm was seen to be reached). The difference is the step, the xsnr2 gate and class C (the
+faithful spectrogram is `u16` under `fixed-point`), not yet apportioned.
 
 ### Class C: representation chosen crate-wide
 

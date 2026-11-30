@@ -327,6 +327,45 @@ pub(in crate::ft8) type LlrT = f32;
 /// `|cs|` (passes 1), 2 = `|cs|²` (passes 2 and 3). Every caller that has
 /// no pass structure — the embedded driver, the single-pass host path,
 /// sniper — decodes as pass 1, as WSJT-X's `-d1` first pass does.
+/// The BP of the staircase's steps (`process_candidates.rs`'s `bp_step_select`): a value each flow passes in its [`PassCtx`], not a
+/// build choice (`docs/notes/FIXED_POINT_DECOUPLING_PLAN.md` S1). Until 2026-11-30 `fixed-point` chose min-sum for every caller,
+/// the faithful pipeline included (393 of `jt9`'s 402 on the 22 recordings, against 402).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ft8) enum StaircaseBp {
+    /// `bpdecode174_91.f90`'s log-domain sum-product (`BpKind::SumProduct`): WSJT-X's. `f32` LLRs only, so not in a
+    /// `fixed-point-llr` build (`LlrT = Q11i16`): asking for it there does not compile.
+    #[cfg(not(feature = "fixed-point-llr"))]
+    SumProduct,
+    /// Normalised min-sum at [`NMS_ALPHA`]: the embedded flows' (the cells flow names it; the old S3 flow gets it as the
+    /// `fixed-point` build's [`BUILD_DEFAULT`](Self::BUILD_DEFAULT)), whose floors were measured with it.
+    /// **A deliberate divergence from WSJT-X** (`bpdecode174_91.f90`), kept for those flows only. Not constructed in a host build
+    /// without `fixed-point` (no cells flow there, and its default is sum-product).
+    #[cfg_attr(
+        all(feature = "fft-rustfft", not(feature = "fixed-point")),
+        allow(dead_code)
+    )]
+    MinSum,
+}
+
+impl StaircaseBp {
+    /// The faithful pipeline's BP: sum-product, as WSJT-X. In a `fixed-point-llr` build (Q11 LLRs, the Core2) only min-sum exists,
+    /// and the faithful pipeline there is not the host's (`FIXED_POINT_CFG_INVENTORY.md`, class C).
+    #[cfg(not(feature = "fixed-point-llr"))]
+    pub(in crate::ft8) const FAITHFUL: Self = Self::SumProduct;
+    #[cfg(feature = "fixed-point-llr")]
+    pub(in crate::ft8) const FAITHFUL: Self = Self::MinSum;
+
+    /// What a caller that names none gets ([`PassCtx::FIRST`]): what the build chose before S1 (sum-product on the host without
+    /// `fixed-point`, min-sum otherwise), so that the paths the plan does not classify decode as they did: the public
+    /// `decode_block` family (`decode_block`, `decode_block_with_ap`, `process_candidate_with_scratch`, ...: the boards' entries
+    /// under `fixed-point`, the host's under `fft-rustfft`), `decode_block_low_mem`, `decode_from_basebands`, the old S3 flow's
+    /// entries. `Decoder<Ft8>` (`ft8::decode`) names [`FAITHFUL`](Self::FAITHFUL), the cells flow `MinSum`.
+    #[cfg(all(feature = "fft-rustfft", not(feature = "fixed-point")))]
+    pub(in crate::ft8) const BUILD_DEFAULT: Self = Self::SumProduct;
+    #[cfg(not(all(feature = "fft-rustfft", not(feature = "fixed-point"))))]
+    pub(in crate::ft8) const BUILD_DEFAULT: Self = Self::MinSum;
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ft8) struct PassCtx {
     pub imetric: u8,
@@ -351,6 +390,8 @@ pub(in crate::ft8) struct PassCtx {
     pub osd_mode: OsdMode,
     /// The candidate's hard-sync count from the search (of 21), for `OsdRank`; 0 where unknown.
     pub hs: u8,
+    /// The staircase's BP ([`StaircaseBp`]): sum-product for the faithful pipeline, min-sum for the embedded flows.
+    pub bp: StaircaseBp,
     /// The cells flow's gate before BP (`BpGate`) and the candidate's hard-sync count it reads; `None` everywhere else.
     #[cfg(feature = "fixed-point")]
     pub gate: Option<GateCtx>,
@@ -414,11 +455,17 @@ impl PassCtx {
         osd_seeds: OsdSeeds::Faithful,
         osd_mode: OsdMode::Inline,
         hs: 0,
+        bp: StaircaseBp::BUILD_DEFAULT,
         #[cfg(feature = "fixed-point")]
         gate: None,
         #[cfg(feature = "fixed-point")]
         ap_ctx: None,
     };
+
+    /// This context with the staircase's BP `bp`.
+    pub(in crate::ft8) const fn with_bp(self, bp: StaircaseBp) -> PassCtx {
+        PassCtx { bp, ..self }
+    }
 
     /// This context with the gate before BP (the cells flow).
     #[cfg(feature = "fixed-point")]

@@ -33,7 +33,7 @@ use super::fill_symbol_spectra::{SymMask, sym_in_mask};
 use super::pre_bp_gate::BpGate;
 use super::process_candidates::{Ft8BpScratch, process_candidate_with_scratch_ctx};
 use super::types::{AudioSample, DEFAULT_Q_THRESH, Ft8Rate, SAMPLE_RATE_HZ};
-use super::types::{GateCtx, PassCtx};
+use super::types::{GateCtx, PassCtx, StaircaseBp};
 use super::types::{OsdMode, OsdSeeds};
 use crate::engine::scalar::Cmplx;
 use crate::engine::source::SliceSource;
@@ -613,6 +613,7 @@ impl<'a> CellsWorker<'a> {
             },
             &[],
             PassCtx::FIRST
+                .with_bp(StaircaseBp::MinSum)
                 .skip_d(cand.score < self.d_min_score)
                 .with_osd_seeds(self.osd_seeds)
                 .with_osd_mode(mode, hs.unwrap_or(0))

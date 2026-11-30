@@ -1254,67 +1254,55 @@ where
 // LlrT (the BP scalar type) moved to `super::types` (#420) — see its
 // doc comment there for the type and its history.
 
-/// BP-kind switch (host-only). **Default `tanh`** (= WSJT-X
-/// `bpdecode174_91.f90` log-domain tanh-product, our
-/// `BpKind::SumProduct`) — that's the golden reference. The embedded
-/// ship path keeps `NormalizedMinSum` (α=0.75) for speed; on host we
-/// pay the tanh / atanh per-iteration cost in exchange for
-/// numerically-correct convergence. The env var
-/// `MFSK_BP_KIND=nms` opts into the approximation for A/B
-/// comparison, but is NOT for production use — NMS appears to "find
-/// more decodes" only because its approximation error sometimes
-/// happens to land on a CRC-passing codeword that tanh would
-/// (correctly) reject.
+/// One BP step of the staircase, with the BP its flow asked for ([`StaircaseBp`](super::types::StaircaseBp), in the
+/// [`PassCtx`]): sum-product (`bpdecode174_91.f90`'s log-domain tanh-product, WSJT-X's, the faithful pipeline) or normalised
+/// min-sum at [`NMS_ALPHA`] (the embedded flows). Until S1 of `docs/notes/FIXED_POINT_DECOUPLING_PLAN.md` the build chose it
+/// (`fixed-point` meant min-sum for every caller).
 ///
-/// Concrete `f32` rather than generic over `LlrScalar`: this branch only
-/// exists without `fixed-point`, and `fixed-point-llr` implies
-/// `fixed-point`, so `LlrT` is always `f32` here. That is what lets the
-/// `SumProduct` path use the `bp_scratch` it is handed instead of
-/// allocating its own per call (#417).
-#[cfg(all(feature = "fft-rustfft", not(feature = "fixed-point")))]
+/// With `std`, `MFSK_BP_KIND=nms` turns a sum-product request into min-sum, for A/B comparison only: min-sum "finds more"
+/// only where its approximation lands on a CRC-passing word sum-product rejects.
+///
+/// Over `LlrT` rather than generic: the sum-product arm needs `f32`, and exists only where `LlrT` is `f32` (not
+/// `fixed-point-llr`). That lets it use the `bp_scratch` it is handed instead of allocating its own per call (#417).
 #[inline]
 fn bp_step_select(
-    bp_scratch: &mut crate::fec::ldpc::bp::BpScratch<crate::fec::ldpc::Ldpc174_91Params, f32>,
-    llr: &[f32; LDPC_N],
+    bp_scratch: &mut crate::fec::ldpc::bp::BpScratch<crate::fec::ldpc::Ldpc174_91Params, LlrT>,
+    llr: &[LlrT; LDPC_N],
     max_iter: u32,
     verify: Option<fn(&[u8]) -> bool>,
+    bp: super::types::StaircaseBp,
 ) -> Option<crate::fec::ldpc::bp::BpResult> {
     let _stage = crate::ft8::stage_timing::scope(crate::ft8::stage_timing::Stage::Bp);
-    // `std::env::var` is a locked, allocating lookup — reading it fresh
-    // on every call (up to 4x per candidate: Steps 1/d/b/c) measurably
-    // added up across the hundreds of candidates a busy-band decode
-    // processes. Cache the one-time result; this env var is a debug
-    // A/B-comparison switch (see doc comment above), never expected to
-    // change mid-process. `once_cell` isn't a dependency here — a
-    // `std::sync::OnceLock<bool>` is sufficient and std-only.
-    static USE_NMS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *USE_NMS.get_or_init(|| std::env::var("MFSK_BP_KIND").as_deref() == Ok("nms")) {
-        return crate::fec::ldpc::bp::bp_decode_nms_with_scratch::<f32>(
-            bp_scratch, llr, None, max_iter, verify, NMS_ALPHA,
-        );
+    match bp {
+        #[cfg(not(feature = "fixed-point-llr"))]
+        super::types::StaircaseBp::SumProduct => {
+            // `std::env::var` is a locked, allocating lookup: read once (up to 5 calls a candidate).
+            #[cfg(feature = "std")]
+            {
+                static USE_NMS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+                if *USE_NMS.get_or_init(|| std::env::var("MFSK_BP_KIND").as_deref() == Ok("nms")) {
+                    return crate::fec::ldpc::bp::bp_decode_nms_with_scratch::<f32>(
+                        bp_scratch, llr, None, max_iter, verify, NMS_ALPHA,
+                    );
+                }
+            }
+            crate::fec::ldpc::bp::bp_decode_generic_kind_with_scratch::<
+                crate::fec::ldpc::Ldpc174_91Params,
+            >(
+                bp_scratch,
+                llr,
+                None,
+                max_iter,
+                verify,
+                crate::fec::ldpc::bp::BpKind::SumProduct,
+            )
+        }
+        super::types::StaircaseBp::MinSum => {
+            crate::fec::ldpc::bp::bp_decode_nms_with_scratch::<LlrT>(
+                bp_scratch, llr, None, max_iter, verify, NMS_ALPHA,
+            )
+        }
     }
-    crate::fec::ldpc::bp::bp_decode_generic_kind_with_scratch::<crate::fec::ldpc::Ldpc174_91Params>(
-        bp_scratch,
-        llr,
-        None,
-        max_iter,
-        verify,
-        crate::fec::ldpc::bp::BpKind::SumProduct,
-    )
-}
-
-#[cfg(any(not(feature = "fft-rustfft"), feature = "fixed-point"))]
-#[inline]
-fn bp_step_select<T: crate::engine::scalar::LlrScalar>(
-    bp_scratch: &mut crate::fec::ldpc::bp::BpScratch<crate::fec::ldpc::Ldpc174_91Params, T>,
-    llr: &[T; LDPC_N],
-    max_iter: u32,
-    verify: Option<fn(&[u8]) -> bool>,
-) -> Option<crate::fec::ldpc::bp::BpResult> {
-    let _stage = crate::ft8::stage_timing::scope(crate::ft8::stage_timing::Stage::Bp);
-    crate::fec::ldpc::bp::bp_decode_nms_with_scratch::<T>(
-        bp_scratch, llr, None, max_iter, verify, NMS_ALPHA,
-    )
 }
 
 /// Stage 3: take Pass-2 refined candidates (cand + Costas-only cs +
@@ -2333,7 +2321,13 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
     {
         return None;
     }
-    let bp_step1 = bp_step_select(bp_scratch, &llr_a_fast.llra, bp_max_iter, Some(check_crc14));
+    let bp_step1 = bp_step_select(
+        bp_scratch,
+        &llr_a_fast.llra,
+        bp_max_iter,
+        Some(check_crc14),
+        pass.bp,
+    );
     if let Some(bp) = bp_step1
         && bp.hard_errors <= strictness.ft8_nharderrors_max()
     {
@@ -2370,7 +2364,13 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
 
     if accepted.is_none() && run_d {
         // Variant d: free reuse of Step 1's llrd.
-        let bp_d = bp_step_select(bp_scratch, &llr_a_fast.llrd, bp_max_iter, Some(check_crc14));
+        let bp_d = bp_step_select(
+            bp_scratch,
+            &llr_a_fast.llrd,
+            bp_max_iter,
+            Some(check_crc14),
+            pass.bp,
+        );
         if let Some(bp) = bp_d
             && bp.hard_errors <= strictness.ft8_nharderrors_max()
         {
@@ -2392,7 +2392,7 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
     if accepted.is_none() && run_b {
         let arr: [LlrT; LDPC_N] =
             super::super::llr::compute_llr_partial_metric::<LlrT>(cs_scratch, 2, pass.squared());
-        let bp_b = bp_step_select(bp_scratch, &arr, bp_max_iter, Some(check_crc14));
+        let bp_b = bp_step_select(bp_scratch, &arr, bp_max_iter, Some(check_crc14), pass.bp);
         if let Some(bp) = bp_b
             && bp.hard_errors <= strictness.ft8_nharderrors_max()
         {
@@ -2416,7 +2416,7 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
     if accepted.is_none() && run_c {
         let arr: [LlrT; LDPC_N] =
             super::super::llr::compute_llr_partial_metric::<LlrT>(cs_scratch, 3, pass.squared());
-        let bp_c = bp_step_select(bp_scratch, &arr, bp_max_iter, Some(check_crc14));
+        let bp_c = bp_step_select(bp_scratch, &arr, bp_max_iter, Some(check_crc14), pass.bp);
         if let Some(bp) = bp_c
             && bp.hard_errors <= strictness.ft8_nharderrors_max()
         {
@@ -2436,7 +2436,7 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
     if accepted.is_none() && run_c {
         let arr: [LlrT; LDPC_N] =
             super::super::llr::compute_llre_metric::<LlrT>(cs_scratch, pass.squared());
-        let bp_e = bp_step_select(bp_scratch, &arr, bp_max_iter, Some(check_crc14));
+        let bp_e = bp_step_select(bp_scratch, &arr, bp_max_iter, Some(check_crc14), pass.bp);
         if let Some(bp) = bp_e
             && bp.hard_errors <= strictness.ft8_nharderrors_max()
         {

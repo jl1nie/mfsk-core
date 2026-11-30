@@ -45,9 +45,13 @@ change the order of work. So three levels:
 
 **S1. The BP kind as a value.** `PassCtx` carries the kind (`BpKind` already exists, `engine/protocol.rs:412`, and
 `bp_decode_generic_kind_with_scratch` takes it at run time); `bp_step_select` drops its cfg pair (`process_candidates.rs:1274, 1306`).
-The faithful passes set sum-product, the cells and old flows min-sum (`NMS_ALPHA`). Sum-product needs `f32` LLRs: with
-`LlrT = Q11i16` (`fixed-point-llr`, Core2) asking for it is a compile-time error, not a fallback. Judged by T1 (moves toward 402) and
-T3 (unchanged). Cost: one match per BP call (0.41 ms a pass on the S3): predicted not measurable; the CoreS3 `.stack_sizes` of the
+`Decoder<Ft8>` (`ft8::decode`) sets sum-product, the cells flow min-sum (`NMS_ALPHA`); every other caller (the public
+`decode_block` family, `decode_block_low_mem`, the old S3 flow's entries) keeps what its build chose (`StaircaseBp::BUILD_DEFAULT`):
+a first version that set sum-product in the `decode_block` family moved the boards' `decode_block` from 131 to 129 of `jt9`'s 402
+(`icap_profile.rs`), and T3 now covers that entry and `decode_block_low_mem`. Sum-product needs `f32` LLRs: with
+`LlrT = Q11i16` (`fixed-point-llr`, Core2) asking for it is a compile-time error, not a fallback. Judged by T3 (unchanged). **Measured
+2026-11-30:** T1 does not move (403 rows in `full,fixed-point` before and after; sum-product and min-sum give the same rows in both
+builds on the 22 recordings): S1 makes the faithful BP WSJT-X's by construction, the corpus does not tell them apart. Cost: one match per BP call (0.41 ms a pass on the S3): predicted not measurable; the CoreS3 `.stack_sizes` of the
 staircase and the window time are checked on the board (the frame is tight: 11 kB).
 
 **S2. The step as a value.** `NSTEP` becomes what the flow passes (`Ft8Rate::nstep()` exists and the cells flow already calls it;
@@ -57,7 +61,9 @@ staircase and the window time are checked on the board (the frame is tight: 11 k
 **S3. xsnr2 belongs to the faithful callers.** `sbase` / `compute_xsig_wsjtx` / `apply_wsjtx_xsnr2` lose `not(fixed-point)`
 (`decode.rs` 10 sites, `process_candidates.rs:392-538, 716-838`) and run where the faithful pipeline calls them; the old flow's entries
 do not call them. Their `fft-rustfft` gate stays (they use its FFT cache; the faithful pipeline under `fft-extern` is out of scope,
-section 4). Judged by T1 (402 / 402, 0 unattested: the end of class D), T3.
+section 4). Judged by T1, T3. **T1 need not pass after S3:** class C also reaches the faithful pipeline under
+`fixed-point` (its spectrogram is `u16`, its coarse sums the sliding ones), and that is re-keyed only in S5; T1's 402 / 402 is the
+end of S5.
 
 **S4. The cells flow's AP rung is an option.** The blind-CQ step 4 (`process_candidates.rs:2578`) runs for a cells candidate only if
 its options say so (`CellsOptions` field, off in every preset: the board's behaviour, `PI3_JT9_GAP.md` section 21). FT8's QSO-context

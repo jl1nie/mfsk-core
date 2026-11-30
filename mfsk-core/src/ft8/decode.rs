@@ -15,7 +15,7 @@ use rayon::prelude::*;
 pub use super::equalizer::EqMode;
 use super::{
     Ft8,
-    decode_block::{LlrT, PassCtx},
+    decode_block::{LlrT, PassCtx, StaircaseBp},
     downsample::build_fft_cache,
     equalizer,
     llr::sync_quality,
@@ -1240,7 +1240,7 @@ pub(crate) fn decode_frame_subtract_staged_with_ap_debug_residual(
         // Debug-only residual dump; it has no caller with an opinion
         // about message text, so it takes the codec's own verdict.
         &crate::msg::decode_request::DefaultPolicy,
-        PassCtx::FIRST,
+        PassCtx::FIRST.with_bp(StaircaseBp::FAITHFUL),
         false,
     )
 }
@@ -1740,7 +1740,7 @@ fn decode_sniper_inner<Pol: MessagePolicy>(
             eq_mode,
             ap_hint,
             policy,
-            PassCtx::FIRST,
+            PassCtx::FIRST.with_bp(StaircaseBp::FAITHFUL),
             crate::engine::pipeline::QsoFreqs::rx(Some(target_freq)).classify(cand.freq_hz),
         )?;
         #[cfg(all(feature = "fft-rustfft", feature = "std", not(feature = "fixed-point")))]
@@ -2091,6 +2091,7 @@ impl<'a, Pol: MessagePolicy> DecodeRequest<'a, Ft8, Pol> {
 /// whether a contest is being worked.
 fn base_pass_of<Pol: MessagePolicy>(req: &DecodeRequest<'_, Ft8, Pol>) -> PassCtx {
     PassCtx::FIRST
+        .with_bp(StaircaseBp::FAITHFUL)
         .low_depth(req.wsjtx_low_depth)
         .contest(req.wsjtx_contest)
 }
@@ -2270,7 +2271,7 @@ mod tests {
             Some(&on_result),
             &mut budget,
             &crate::msg::decode_request::DefaultPolicy,
-            PassCtx::FIRST,
+            PassCtx::FIRST.with_bp(StaircaseBp::FAITHFUL),
             false,
         );
 
@@ -2337,7 +2338,7 @@ mod tests {
                 None,
                 &mut budget,
                 &crate::msg::decode_request::DefaultPolicy,
-                PassCtx::FIRST,
+                PassCtx::FIRST.with_bp(StaircaseBp::FAITHFUL),
                 false,
             );
             (
@@ -3109,7 +3110,7 @@ mod tests {
                     EqMode::Off,
                     None,
                     &crate::msg::decode_request::DefaultPolicy,
-                    PassCtx::FIRST,
+                    PassCtx::FIRST.with_bp(StaircaseBp::FAITHFUL),
                     crate::engine::pipeline::QsoFreq::Unknown,
                 );
                 eprintln!("  -> process_candidate result: {:?}", r.map(|d| d.pass));
