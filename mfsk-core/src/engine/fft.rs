@@ -555,7 +555,7 @@ pub fn with_planner<R>(f: impl FnOnce(&mut dyn FftPlanner) -> R) -> R {
 /// i16 sibling of [`default_planner`]. Gated behind `fixed-point` —
 /// only embedded builds with that feature need an i16 backend.
 #[cfg(all(
-    feature = "fixed-point",
+    any(feature = "cells-flow", feature = "old-s3-flow"),
     any(feature = "fft-rustfft", feature = "fft-extern")
 ))]
 #[inline]

@@ -54,7 +54,7 @@ The library's single version is `workspace.package.version` in the root `Cargo.t
   protocol building / building blocks, `LIBRARY.md` §4) for application builders and for people building their own protocols.
 - Adding a protocol: implement the traits (ModulationParams → FrameLayout → Protocol), feature-gate it, fill every
   test cell in §4. Steps: `CONTRIBUTING.md` "Adding a new protocol".
-- **Feature traps:** `fixed-point` implies `nstep-half`; `wspr-ddc` and `wspr-ddc-cascade` are mutually exclusive;
+- **Feature traps:** `fixed-point` = `cells-flow` + `old-s3-flow` (the boards' umbrella; `old-s3-flow` implies `nstep-half` and is **not** additive: it changes the number type the faithful pipeline reads, so a host that wants the faithful pipeline beside the cells flows takes `cells-flow` alone: `full,cells-flow`); `wspr-ddc` and `wspr-ddc-cascade` are mutually exclusive;
   `internal-testing` is required for whole-crate commands (without it clippy shows `E0603`, not your regression).
 - **Deliberately not ported** (read the record, don't re-derive): SuperFox (#436, code table licensed for WSJT-X
   only), FT2 (#437), WS's 77-bit extension (#568). Something tempting outside WSJT-X: check

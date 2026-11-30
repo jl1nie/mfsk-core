@@ -10,7 +10,8 @@ Moved out of the repo-root `CLAUDE.md` (2026-10-12): the feature flags that bite
 `mfsk-core/Cargo.toml`, which is worth reading as documentation — each
 flag carries the measurement that justified it. The traps:
 
-- **`fixed-point` implies `nstep-half`, and must.** Decoupled, host
+- **`fixed-point` is the boards' umbrella of `cells-flow` and `old-s3-flow` (2026-11-30, decoupling plan S5).** `old-s3-flow` implies `nstep-half`, and must. `cells-flow` alone is additive: `full,cells-flow` has the faithful pipeline as the host's (`ft8_real_recordings_vs_jt9` 24 of 24) beside the cells flows, and the pre-push matrix and CI build it.
+- **(Earlier text, still true of `old-s3-flow`:) `fixed-point` implies `nstep-half`, and must.** Decoupled, host
   fixed-point ran a different time grid (NSTEP=NSPS/4) from embedded
   (NSPS/2) and produced a completely different candidate ranking on the
   same WAV — 4 vs 7 decodes on `qso3_busy` single-pass. The point of host

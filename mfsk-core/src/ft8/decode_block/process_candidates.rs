@@ -28,7 +28,7 @@ use super::super::llr::sync_quality;
 use super::super::params::{COSTAS, DEFAULT_BP_MAX_ITER, LDPC_N, NSPS, NTONES};
 use super::coarse_sync::coarse_sync;
 use super::coarse_sync::{GatedSearch, coarse_sync_gated};
-#[cfg(all(feature = "fixed-point", not(feature = "fft-rustfft")))]
+#[cfg(all(feature = "old-s3-flow", not(feature = "fft-rustfft")))]
 use super::fill_symbol_spectra::fill_symbol_spectra_goertzel;
 use super::fill_symbol_spectra::{SymMask, fill_symbol_spectra, symbol_spectra_direct};
 use super::spectrogram::{Spectrogram, compute_spectrogram};
@@ -389,7 +389,6 @@ fn decode_block_multipass<S: AudioSample>(
         // `fill_symbol_spectra` already computes for LLR, per
         // `compute_baseline_spectrum`'s doc comment on why the two
         // must be paired.
-        #[cfg(not(feature = "fixed-point"))]
         let sbase: AllocVec<f32> = {
             let avg = crate::ft8::baseline::compute_baseline_spectrum(work.as_slice());
             crate::ft8::baseline::fit_baseline_band(&avg, freq_min, freq_max)
@@ -474,7 +473,7 @@ fn decode_block_multipass<S: AudioSample>(
                 None,
                 PassCtx::FIRST.round(ipass),
             );
-            #[cfg_attr(feature = "fixed-point", allow(unused_mut))]
+            #[cfg_attr(feature = "old-s3-flow", allow(unused_mut))]
             for mut r in single_results {
                 if crate::engine::pipeline::has_message77(&all, &r) {
                     // Subtracted before it is dropped: `ft8b.f90:463-467` subtracts every
@@ -501,7 +500,6 @@ fn decode_block_multipass<S: AudioSample>(
                 // signal yet. See `compute_xsig_wsjtx`'s doc comment for
                 // why this needs the `cd0`/per-symbol-FFT pipeline rather
                 // than `compute_spectrogram`'s rectangular one.
-                #[cfg(not(feature = "fixed-point"))]
                 let (xsig_wsjtx, nsync_wsjtx) =
                     compute_xsig_wsjtx(&r, work.as_slice(), fft_cache.as_deref());
 
@@ -527,15 +525,11 @@ fn decode_block_multipass<S: AudioSample>(
                 // decode→gate→return atomicity exactly, not just
                 // approximating it at pass granularity.
                 //
-                // xsnr2/xbase post-process is f32-only. Fixed-point
-                // Spectrogram cells are quantised post `>> FP_SPEC_SHIFT`,
-                // putting many noise cells at u16 zero — `fit_baseline`'s
-                // `log10(p.max(1e-30))` then produces sbase ≈ -250 dB and
-                // xsnr2 explodes. The original adjacent-tone SNR from
-                // `process_candidates_into` (compute_snr_db) is already
-                // on a sensible scale, so leave it untouched on the
-                // fixed-point path.
-                #[cfg(not(feature = "fixed-point"))]
+                // Every build of this loop has `fft-rustfft` (the function is gated on it), `fixed-point` included: `sbase` comes from the audio
+                // (`compute_baseline_spectrum`) and `xsig` from the per-symbol-FFT pipeline, both f32, neither from the `u16` spectrogram cells. An earlier
+                // version of this comment said fixed-point cells put `sbase` near -250 dB and xsnr2 "explodes": that was the design that took `sbase`
+                // from the spectrogram; the cfg that followed it (and left `fixed-point` on the adjacent-tone SNR) went in S3 of
+                // `docs/notes/FIXED_POINT_DECOUPLING_PLAN.md`. The boards never compile this body (`fft-extern`, no `fft-rustfft`: the other one below).
                 if !apply_wsjtx_xsnr2(&mut r, xsig_wsjtx, nsync_wsjtx, &sbase) {
                     continue;
                 }
@@ -710,10 +704,9 @@ pub fn xsnr2_db_simple(spec: &Spectrogram, result: &DecodeResult, cell_scale: f3
 ///
 /// Falls back to `FT8_SNR_FLOOR_DB` if the ratio degenerates.
 ///
-/// f32-only — fixed-point spectrograms quantise to u16, putting noise
-/// cells at zero and breaking the `log10` baseline; see the comment
-/// block at the `retain_mut` caller for the full rationale.
-#[cfg(all(feature = "fft-rustfft", not(feature = "fixed-point")))]
+/// `sbase` is the audio's own baseline (`compute_baseline_spectrum`), f32 whatever the build; the `u16` spectrogram of a `fixed-point`
+/// build is not read here (`FIXED_POINT_DECOUPLING_PLAN.md` S3).
+#[cfg(feature = "fft-rustfft")]
 fn recompute_snr_xsnr2(freq_hz: f32, xsig: f32, sbase: &[f32], df: f32) -> f32 {
     let bin = (freq_hz / df).round() as i32;
     let bin = bin.clamp(0, sbase.len() as i32 - 1) as usize;
@@ -757,7 +750,7 @@ fn recompute_snr_xsnr2(freq_hz: f32, xsig: f32, sbase: &[f32], df: f32) -> f32 {
 /// confirmed by a real production consumer (WebFT8) seeing visibly
 /// different SNR for the same signal depending on which entry point it
 /// called.
-#[cfg(all(feature = "fft-rustfft", not(feature = "fixed-point")))]
+#[cfg(feature = "fft-rustfft")]
 pub(crate) fn compute_xsig_wsjtx(
     result: &DecodeResult,
     audio: &[i16],
@@ -835,7 +828,7 @@ pub(crate) fn compute_xsig_wsjtx(
 /// -25.0` test, and let exactly the phantoms the gate was designed to
 /// catch slip through (the qso3_busy phantoms named in issue #63's
 /// body).
-#[cfg(all(feature = "fft-rustfft", not(feature = "fixed-point")))]
+#[cfg(feature = "fft-rustfft")]
 pub(crate) fn apply_wsjtx_xsnr2(
     result: &mut DecodeResult,
     xsig: f32,
@@ -949,7 +942,7 @@ pub(super) fn fine_refine_pass1<S: AudioSample>(
 /// Same recall / depth / staircase as `decode_block`; kept as a
 /// distinct name for API stability with existing embedded callers
 /// (`embedded-shared::dual_core`).
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 pub fn decode_block_into<S: AudioSample>(
     audio: &[S],
     freq_min: f32,
@@ -973,7 +966,7 @@ pub fn decode_block_into<S: AudioSample>(
 /// `bp_max_iter`. The recommended top-level entry point for embedded
 /// LX6 / LX7 callers — `bp_max_iter` is the dominant time-scaling
 /// knob in the post-SlotEnd budget.
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 pub fn decode_block_into_tuned<S: AudioSample>(
     audio: &[S],
     freq_min: f32,
@@ -1086,7 +1079,7 @@ pub(super) fn refine_candidates<S: AudioSample>(
 ///
 /// Public as of v0.6 (#49 cat C): used by the embedded
 /// `embedded-shared::dual_core` worker.
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 pub fn refine_candidates_into<S: AudioSample>(
     audio: &[S],
     cands: Vec<SyncCandidate>,
@@ -1096,7 +1089,7 @@ pub fn refine_candidates_into<S: AudioSample>(
 }
 
 /// [`refine_candidates_into`] on audio at `rate` ([`Ft8Rate`]).
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 pub fn refine_candidates_into_at<S: AudioSample>(
     audio: &[S],
     rate: Ft8Rate,
@@ -1640,7 +1633,7 @@ where
 ///
 /// **Pub for benchmarking + manually-staged callers** (e.g.
 /// m5stack-core2 main.rs which logs per-stage wall-clock).
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 #[doc(hidden)]
 pub fn process_candidates_into<S: AudioSample>(
     audio: &[S],
@@ -1654,7 +1647,7 @@ pub fn process_candidates_into<S: AudioSample>(
 /// Variant of [`process_candidates_into`] that accepts a runtime
 /// `bp_max_iter`. Same role as [`process_candidates_tuned`] but for
 /// the embedded fixed-point path.
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 #[doc(hidden)]
 pub fn process_candidates_into_tuned<S: AudioSample>(
     audio: &[S],
@@ -1693,7 +1686,7 @@ pub fn process_candidates_into_tuned<S: AudioSample>(
 /// rather than `pub(crate)` because `embedded-poc` depends on this
 /// crate as an external path dependency, not a workspace member.
 #[doc(hidden)]
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 pub fn process_candidates_into_with_cs_scratch<S: AudioSample>(
     audio: &[S],
     cands: Vec<RefinedCandidate>,
@@ -1722,7 +1715,7 @@ pub fn process_candidates_into_with_cs_scratch<S: AudioSample>(
 /// (issue #203) — stays `pub` since `embedded-shared::dual_core` (an
 /// external path dependency) calls this directly.
 #[doc(hidden)]
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 pub fn process_candidates_into_with_cs_scratch_tuned<S: AudioSample>(
     audio: &[S],
     cands: Vec<RefinedCandidate>,
@@ -2163,7 +2156,7 @@ fn full_set(
     llrb: Option<[LlrT; LDPC_N]>,
     llrc: Option<[LlrT; LDPC_N]>,
 ) -> super::super::llr::LlrSet<f32> {
-    #[cfg(not(feature = "fixed-point"))]
+    #[cfg(not(feature = "old-s3-flow"))]
     {
         match (llrb, llrc) {
             (Some(llrb), Some(llrc)) => super::super::llr::LlrSet {
@@ -2176,7 +2169,7 @@ fn full_set(
             _ => super::super::llr::compute_llr_metric(cs_scratch, pass.squared()),
         }
     }
-    #[cfg(feature = "fixed-point")]
+    #[cfg(feature = "old-s3-flow")]
     {
         // The `llrb` / `llrc` of Steps 1-2 are not the f32 `LlrSet` the OSD needs here: recompute.
         super::super::llr::compute_llr_metric(cs_scratch, pass.squared())
@@ -2315,7 +2308,7 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
         super::super::llr::compute_llr_fast_metric(cs_scratch, pass.squared());
     // The cells flow's gate before BP (`BpGate`): a candidate the model gives no chance is not decoded, nor tried by OSD. The caller sets the gate that was fitted for its depth
     // (`CELLS_GATE` without OSD: OSD rescues candidates BP fails on, which that fit never saw).
-    #[cfg(feature = "fixed-point")]
+    #[cfg(feature = "cells-flow")]
     if let Some(g) = pass.gate
         && !g.gate.passes(&llr_a_fast.llra, cand.score, g.hs)
     {
@@ -2385,9 +2378,9 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
     // function's own `#[allow(unused_assignments)]`.
     // Only the build without `fixed-point` reads `llrb_arr` / `llrc_arr` back (`prefetch_full`); with it the OSD's LLRs are made again, so the array stays in its block and the
     // function's frame has no slot for it (0.7 kB each of the 11 kB on the CoreS3).
-    #[cfg(not(feature = "fixed-point"))]
+    #[cfg(not(feature = "old-s3-flow"))]
     let mut llrb_arr: Option<[LlrT; LDPC_N]> = None;
-    #[cfg(feature = "fixed-point")]
+    #[cfg(feature = "old-s3-flow")]
     let llrb_arr: Option<[LlrT; LDPC_N]> = None;
     if accepted.is_none() && run_b {
         let arr: [LlrT; LDPC_N] =
@@ -2398,7 +2391,7 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
         {
             accepted = Some((bp, 1));
         }
-        #[cfg(not(feature = "fixed-point"))]
+        #[cfg(not(feature = "old-s3-flow"))]
         {
             llrb_arr = Some(arr);
         }
@@ -2409,9 +2402,9 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
     // busy-band reference WAVs (see `LlrEffort`'s doc comment). Same
     // `Option`-hoist (and `fft-rustfft`-only readback) as `llrb_arr`
     // above, for the same reason.
-    #[cfg(not(feature = "fixed-point"))]
+    #[cfg(not(feature = "old-s3-flow"))]
     let mut llrc_arr: Option<[LlrT; LDPC_N]> = None;
-    #[cfg(feature = "fixed-point")]
+    #[cfg(feature = "old-s3-flow")]
     let llrc_arr: Option<[LlrT; LDPC_N]> = None;
     if accepted.is_none() && run_c {
         let arr: [LlrT; LDPC_N] =
@@ -2422,7 +2415,7 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
         {
             accepted = Some((bp, 2));
         }
-        #[cfg(not(feature = "fixed-point"))]
+        #[cfg(not(feature = "old-s3-flow"))]
         {
             llrc_arr = Some(arr);
         }
@@ -2529,7 +2522,7 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
     if accepted.is_none() && pass.osd_mode == super::types::OsdMode::Defer {
         if depth.osd && q > 6 {
             // (`OsdMode::Defer` exists in the fixed-point build only: the cells flow)
-            #[cfg(feature = "fixed-point")]
+            #[cfg(feature = "cells-flow")]
             {
                 let logit = super::pre_bp_gate::CELLS_OSD_RANK.logit::<LlrT>(
                     &llr_a_fast.llra,
@@ -2785,7 +2778,7 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
 
     // The cells flow's AP rung: the operator's QSO (`PassCtx::ap_ctx`, set by the application) locks the bits of the message the partner is expected to send, on the candidates near the
     // partner's frequency. Not on the OSD-only re-run of a queued attempt (the first attempt has run it), not unless a context was set: the cells flow without one decodes exactly as before.
-    #[cfg(feature = "fixed-point")]
+    #[cfg(feature = "cells-flow")]
     if accepted.is_none()
         && pass.ap
         && pass.osd_mode != super::types::OsdMode::Only
@@ -2855,7 +2848,7 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
 /// (it lost 8 % of the true decodes at -22 dB for no measured gain): what keeps the false accepts down is the window the rung may run in ([`ApContext::is_near`]). The AP decodes
 /// that the rung's candidate already queued for the deferred OSD are dequeued by the caller. Memory: the locked LLRs on the stack (`#[inline(never)]`, so that the AP-less frame
 /// of the candidate path does not carry them), the scratch and the OSD's work are the candidate's own (`BpScratch::osd_work`): nothing is allocated per call but a decode's `Vec`s.
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 fn ap_rung_cells<Pol: MessagePolicy>(

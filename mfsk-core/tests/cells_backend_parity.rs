@@ -11,7 +11,7 @@
 //! `scripts/pre-push-check.sh` runs it. Measured the same day with that rung switched off in a scratch build: the 611 rows
 //! equal, bit for bit, although the builds also differ in `std` (glibc's `exp` / `ln` / `tanh` here, the `libm` crate there). That
 //! holds on these 22 recordings on this host; another architecture is "equivalent" (tier B), not covered here.
-#![cfg(all(feature = "fixed-point", feature = "fft-rustfft", feature = "ft8"))]
+#![cfg(all(feature = "cells-flow", feature = "fft-rustfft", feature = "ft8"))]
 
 #[allow(dead_code)]
 mod common;

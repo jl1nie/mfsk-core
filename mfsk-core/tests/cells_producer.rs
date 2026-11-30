@@ -4,7 +4,7 @@
 //! **Fails if** a cell differs from the whole-slot store's (a second demux that drifted from the first), if a row written before the slot's end depends on audio past `available` (the test
 //! fills that audio with noise and compares the rows made so far with the clean run), if the number of rows available at a given sample count changes (the early emit's row pair 87 is a sample count),
 //! or if a producer reused for a second slot (`restart`) makes other cells than a fresh one.
-#![cfg(all(feature = "fixed-point", feature = "internal-testing"))]
+#![cfg(all(feature = "cells-flow", feature = "internal-testing"))]
 use mfsk_core::engine::dsp::resample::resample_to_8k;
 use mfsk_core::engine::source::SliceSource;
 use mfsk_core::ft8::decode_block::{

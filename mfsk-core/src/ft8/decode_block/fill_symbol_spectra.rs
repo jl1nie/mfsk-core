@@ -778,7 +778,7 @@ mod tests_hann {
     /// (the rectangular Goertzel's value over the symbol, computed here in double precision, times the `12000 / rate` scale)
     /// within 3 %, as a complex number. The coherent metrics (`llrb`, `llrc`, `llre`) add cells of different symbols and tones;
     /// before the rotation by `e^{-j w nsps/2}` every odd tone's cell had the opposite sign. Fails without that rotation.
-    #[cfg(feature = "fixed-point")]
+    #[cfg(any(feature = "cells-flow", feature = "old-s3-flow"))]
     #[test]
     fn the_hann_cell_has_the_rectangular_cells_phase() {
         let rate = Ft8Rate::Hz8000;

@@ -71,14 +71,14 @@ impl CellScale {
     /// f32 build: the audio cell is `|X|^2 / 300^2` of the `i16` frame's real FFT. Fixed-point build: the
     /// `i16` FFT of the frame scaled up by the slot's gain (`gain_for_peak`), divided by `NFFT_SPEC`, squared
     /// and `>> FP_SPEC_SHIFT`.
-    #[cfg(not(feature = "fixed-point"))]
+    #[cfg(not(feature = "old-s3-flow"))]
     fn new(_peak: i32) -> Self {
         Self {
             k: 16.0 / (300.0 * 300.0),
         }
     }
 
-    #[cfg(feature = "fixed-point")]
+    #[cfg(feature = "old-s3-flow")]
     fn new(peak: i32) -> Self {
         let g = (1u32 << super::spectrogram::gain_for_peak(peak)) as f32;
         Self {
@@ -89,12 +89,12 @@ impl CellScale {
         }
     }
 
-    #[cfg(not(feature = "fixed-point"))]
+    #[cfg(not(feature = "old-s3-flow"))]
     fn of(&self, p: f32) -> SpecCell {
         p * self.k
     }
 
-    #[cfg(feature = "fixed-point")]
+    #[cfg(feature = "old-s3-flow")]
     fn of(&self, p: f32) -> SpecCell {
         (p * self.k).min(u16::MAX as f32) as u16
     }
@@ -103,7 +103,7 @@ impl CellScale {
 /// The total scale-down of the 3840-point `i16` spectrogram FFT: esp-dsp's 256-point `sc16` kernel halves at
 /// each of its 8 stages, the 15-point step of the mixed-radix plan (`Plan3840Sc16`) does not scale. Measured:
 /// with it the band spectrogram's main-lobe cells are the audio's to 3 % (`the_band_spectrogram_is_the_audios`), measured against the **host's** fixed-point spectrogram (`Plan3840Sc16`, documented as bit-exact to the board's esp-dsp kernel but not checked on one).
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 const FIXED_FFT_SCALE: f32 = 256.0;
 
 /// The filters of the band baseband and of the cut, built once per decode.

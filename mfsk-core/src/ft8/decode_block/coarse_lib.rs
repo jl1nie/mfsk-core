@@ -39,8 +39,8 @@ use num_traits::Float;
 use super::super::params::{COSTAS, NTONES};
 use super::coarse_sync::HARD_SYNC_POOL;
 use super::spectrogram::{
-    ByteCells, Gain, compute_half_db_bytes_into, compute_half_db_bytes_src, spectrogram_gain,
-    spectrogram_n_freq,
+    ByteCells, CellGain, cell_spectrogram_gain, compute_half_db_bytes_into,
+    compute_half_db_bytes_src, spectrogram_n_freq,
 };
 use super::types::{Ft8Rate, SAMPLE_RATE_HZ};
 use crate::engine::source::PcmSource;
@@ -605,7 +605,7 @@ fn search_impl<A: PcmSource>(
     order: Order,
     keep_cells: bool,
     allowed: Option<&dyn Fn(usize) -> bool>,
-    gain: Option<Gain>,
+    gain: Option<CellGain>,
 ) -> (Vec<(SyncCandidate, u8)>, Option<HalfDbCells>) {
     let Some((ia, ib)) = carrier_bins_of(freq_min, freq_max, rate) else {
         return (Vec::new(), None);
@@ -619,7 +619,7 @@ fn search_impl<A: PcmSource>(
     };
     let keep_raw = RAW_FACTOR * pool;
     // the slot's gain: read from the source unless the caller has it (a residual is not read twice, and its peak is the audio's)
-    let gain = gain.unwrap_or_else(|| spectrogram_gain(src));
+    let gain = gain.unwrap_or_else(|| cell_spectrogram_gain(src));
     let n_car = ib - ia + 1;
     let bands = bands.clamp(1, n_car);
     let mut all: Vec<Pos> = Vec::new();
@@ -760,7 +760,7 @@ pub(super) fn search_near_into<A: PcmSource>(
     src: &mut A,
     rate: Ft8Rate,
     search: &super::coarse_sync::GatedSearch,
-    gain: Gain,
+    gain: CellGain,
     near: &[f32],
     radius: usize,
     store: &mut HalfDbCells,
@@ -800,7 +800,7 @@ pub(super) fn search_near<A: PcmSource>(
     src: &mut A,
     rate: Ft8Rate,
     search: &super::coarse_sync::GatedSearch,
-    gain: Gain,
+    gain: CellGain,
     near: &[f32],
     radius: usize,
 ) -> (Vec<(SyncCandidate, u8)>, HalfDbCells) {
@@ -971,7 +971,7 @@ mod tests {
         let ia = (200.0f32 / df).round() as usize;
         let ib = ((3000.0f32 / df).round() as usize).min(n_freq - MAX_TONE_OFF);
         let mut src = SliceSource(&s);
-        let gain = spectrogram_gain(&mut src);
+        let gain = cell_spectrogram_gain(&mut src);
         let whole =
             compute_half_db_bytes_src(&mut src, Ft8Rate::Hz8000, ia, ib + MAX_TONE_OFF, gain);
         let mut most = 0u8;
@@ -1058,7 +1058,7 @@ mod tests {
         let s = slot(&signals, 11);
         let df = SAMPLE_RATE_HZ / super::super::types::NFFT_SPEC as f32;
         let gs = super::super::coarse_sync::GatedSearch::new(200.0, 3000.0, 1.3, 30);
-        let gain = spectrogram_gain(&mut SliceSource(&s));
+        let gain = cell_spectrogram_gain(&mut SliceSource(&s));
         let (c, cells) = search_near(
             &mut SliceSource(&s),
             Ft8Rate::Hz8000,
@@ -1102,7 +1102,7 @@ mod tests {
         ];
         let s = slot(&signals, 11);
         let gs = super::super::coarse_sync::GatedSearch::new(200.0, 3000.0, 1.3, 30);
-        let gain = spectrogram_gain(&mut SliceSource(&s));
+        let gain = cell_spectrogram_gain(&mut SliceSource(&s));
         let (_, mut store) =
             coarse_sync_gated_cells(&mut SliceSource(&s), Ft8Rate::Hz8000, &gs, 1).unwrap();
         store.data.fill(0xA5);
@@ -1367,7 +1367,7 @@ mod tests {
         let ia = (200.0f32 / df).round() as usize;
         let ib = ((3000.0f32 / df).round() as usize).min(n_freq - MAX_TONE_OFF);
         let mut src = SliceSource(&s);
-        let gain = spectrogram_gain(&mut src);
+        let gain = cell_spectrogram_gain(&mut src);
         let bands_of = |bands: usize, keep_raw: usize, src: &mut SliceSource<i16>| {
             let n_car = ib - ia + 1;
             let mut all = Vec::new();
@@ -1413,7 +1413,7 @@ mod tests {
         let ia = (200.0f32 / df).round() as usize;
         let ib = ((3000.0f32 / df).round() as usize).min(n_freq - MAX_TONE_OFF);
         let mut src = SliceSource(&s);
-        let gain = spectrogram_gain(&mut src);
+        let gain = cell_spectrogram_gain(&mut src);
         let cells =
             compute_half_db_bytes_src(&mut src, Ft8Rate::Hz8000, ia, ib + MAX_TONE_OFF, gain);
         let mut every = Vec::new();
@@ -1509,7 +1509,7 @@ mod tests {
         let ia = (200.0f32 / df).round() as usize;
         let ib = ((3000.0f32 / df).round() as usize).min(n_freq - MAX_TONE_OFF);
         let mut src = SliceSource(&s);
-        let gain = spectrogram_gain(&mut src);
+        let gain = cell_spectrogram_gain(&mut src);
         let real =
             compute_half_db_bytes_src(&mut src, Ft8Rate::Hz8000, ia, ib + MAX_TONE_OFF, gain);
         let mut noise =

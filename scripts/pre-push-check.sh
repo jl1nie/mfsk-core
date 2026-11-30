@@ -70,6 +70,9 @@ FEATURE_MATRIX=(
   "alloc ft8 fft-extern fixed-point"
   "alloc ft4 fft-extern"
   "alloc ft4 fft-extern fixed-point"
+  # S5 of `docs/notes/FIXED_POINT_DECOUPLING_PLAN.md`: `cells-flow` is additive (the faithful pipeline stays the host's) and builds without `old-s3-flow`.
+  "alloc ft8 ft4 fft-extern cells-flow"
+  "full cells-flow"
   # FST4 reaches embedded through its own DDC, never through `std`. This row
   # is what caught `fst4::ddc`'s bare `f32::ceil`, which built everywhere
   # except here (issue: none was filed; found while adding another row).
@@ -160,6 +163,36 @@ RUSTFLAGS="-D warnings" MFSK_REQUIRE_CORPUS=1 cargo test -p mfsk-core --release 
   --test cells_worker_reuse \
   --test cells_ap \
   --test cells_backend_parity \
+  --test ft4_cells \
+  --test ft4_cells_alloc
+# S3 of `docs/notes/FIXED_POINT_DECOUPLING_PLAN.md`: the faithful pipeline has WSJT-X's xsnr2 SNR and gate under `fixed-point`. T1 (`ft8_real_recordings_vs_jt9`) still fails
+# 12 of 24 there (the half-step search and class C: S5), so no whole-file gate exists yet; the 12 that pass are run by name, and nine of them failed before S3 (eight on
+# the SNR tolerance, `websdr_test11` on a phantom the gate drops): put `not(feature = "fixed-point")` back on `decode.rs`'s xsnr2 sites and this fails. Whole-file at the end of S5.
+RUSTFLAGS="-D warnings" MFSK_REQUIRE_CORPUS=1 cargo test -p mfsk-core --release --no-default-features \
+  --features full,fixed-point,internal-testing --test ft8_real_recordings_vs_jt9 -- --exact \
+  recording_191111_110130_matches_jt9 \
+  recording_191111_110145_matches_jt9 \
+  recording_191111_110200_matches_jt9 \
+  recording_191111_110215_matches_jt9 \
+  recording_191111_110615_matches_jt9 \
+  recording_191111_110630_matches_jt9 \
+  recording_websdr_test11_matches_jt9 \
+  recording_websdr_test12_matches_jt9 \
+  recording_websdr_test7_matches_jt9 \
+  recording_websdr_test8_matches_jt9 \
+  recording_websdr_test9_matches_jt9 \
+  the_fixture_is_the_22_recordings
+# S5: the faithful pipeline beside the cells flows, `cells-flow` without `old-s3-flow`: the whole of T1 (`ft8_real_recordings_vs_jt9`, 24 of 24: it fails 12 under
+# `fixed-point`, whose `old-s3-flow` keeps the u16 spectrogram) and the cells flows' tests, which decode there as they do on a board.
+RUSTFLAGS="-D warnings" MFSK_REQUIRE_CORPUS=1 cargo test -p mfsk-core --release --no-default-features \
+  --features full,cells-flow,internal-testing \
+  --test ft8_real_recordings_vs_jt9 \
+  --test cells_ap \
+  --test cells_backend_parity \
+  --test cells_flow_accuracy \
+  --test cells_flow_host_reference \
+  --test cells_worker_reuse \
+  --test cells_producer \
   --test ft4_cells \
   --test ft4_cells_alloc
 # The fixed-point *unit* tests (`--lib`: `coarse_lib`'s `carrier_scores_are_the_scores_at_every_position`, the cells flow's) exist only under `fixed-point`, which no CI job
