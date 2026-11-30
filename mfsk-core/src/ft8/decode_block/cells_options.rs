@@ -38,7 +38,7 @@ pub enum OsdOptions {
     Capped { seeds: OsdSeeds, k: usize },
 }
 
-/// The subtraction passes of a configuration.
+/// The subtraction passes of a configuration. The subtraction is the **incremental** one of `ft8dec.c` (icap-sdk 1ca9f04, MIT; ported in `ft8dec_sic`): each decoded signal is subtracted from the audio as it is read forward, with no whole-slot FFT. A deliberate divergence from WSJT-X's `subtractft8.f90`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct SicOptions {

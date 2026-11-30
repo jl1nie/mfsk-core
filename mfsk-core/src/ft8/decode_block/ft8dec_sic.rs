@@ -582,7 +582,8 @@ pub fn decode_block_cells_sic<S: AudioSample>(
     ))
 }
 
-/// The passes of [`decode_block_cells_sic`] **over the caller's memory**, for a firmware whose producer has already made the first pass's candidates and cells
+/// The passes of [`decode_block_cells_sic`] **over the caller's memory** (the incremental subtraction of `ft8dec.c`, icap-sdk 1ca9f04, MIT: see this module's
+/// header), for a firmware whose producer has already made the first pass's candidates and cells
 /// (`cands`, `cells`: [`coarse_sync_gated_cells`]'s, or the board's own: [`HalfDbCells::row_mut`](super::HalfDbCells::row_mut) and the search of the rows): the
 /// `worker` (its staging block and BP scratch, [`CellsWorker::new`]), the `tables`, the `scratch` ([`SicStorage::scratch`], held for
 /// [`sic_signal_capacity`] signals) and `cells` (rewritten by every later pass) are the caller's and are reused; `src` serves the slot's audio (read once for its gain

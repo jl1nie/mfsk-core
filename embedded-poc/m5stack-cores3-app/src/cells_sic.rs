@@ -3,6 +3,9 @@
 //! capped at 6 in every round) runs over a copy of the slot's cells and its audio on core 1, and what it decodes that the window path did not goes to the heard queue (the `Activator` hears it at the
 //! next reply deadline), the station list (`UiState::publish_late`: rows of the slot already published, the watermark unmoved), `ALL.TXT` and the log.
 //!
+//! **Where the subtraction comes from**: the incremental one of `ft8dec.c` (icap-sdk 1ca9f04, MIT), ported in `mfsk_core::ft8::decode_block::ft8dec_sic` (each decoded signal is subtracted
+//! from the audio as it is read forward, no whole-slot FFT; a deliberate divergence from WSJT-X's `subtractft8.f90`).
+//!
 //! **Memory**: a second store (172 KB) and the slot's audio (240 KB) are handed over with the job and handed back when it is done ([`LateDone`]), so a slot costs no allocation after the first; the
 //! subtraction's own memory ([`SicStorage`], 32 KB ring and the signals' states) is made once. A slot whose predecessor's late path is still running is not given one ([`LATE_BUSY`]): the window path
 //! never waits for it. Task: core 1, priority 4 (below `uac_reader` 8 and the decode task 6), a 28 KB stack (32 KB until the decode call's frames came down 6.3 kB, section 36g; 26 KB was tried: its lowest free was 4.4 KB over 7 late slots, the tail decodes the cores share vary from slot to slot in depth (22.2 KB used at most, against the 20.5 KB the first measurement saw), so 28 KB for a 6.4 KB margin; 48 KB until 2026-11-29: it kept 22 468 B free, 26.7 KB used, and with WiFi up a 48 KB block was not left after the decode task's: see `apps/ft8.rs::spawn_decode`).
