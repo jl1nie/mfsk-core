@@ -422,3 +422,24 @@ the worker's and the slot task's stack high-water every slot. A mismatch before 
 receiver; none means something else writes over the worker. (2) Depending on (1): the PIE coprocessor's save area in a WithCaps task
 (`_xt_coproc_exc`, `xtensa_vectors.S`, IDF v5.2.2: lazy switching of two coprocessors, `XCHAL_CP_NUM 2`), or the receiver's own memory.
 Until then the radio run (section 19's ~3 kB margin) is with the f32 version.
+
+**Step 1 run (2026-11-30, CoreS3, `ft4-cells-flow,ft4-replay`, `MFSK_CORES3_FORCE_MODE=ft4 MFSK_CORES3_SIM=1`, the patch applied, a probe in
+`mfsk_core_dotprod_i16` that compared every 64th call with `dot_i16_portable`; the probe's tree is not kept).** The crash reproduced in every
+boot, a panic and reset loop within the first slots. **Result: 0 mismatches** in the sampled calls before each crash (the first sample at
+the first call, then none reached), so the PIE result is not wrong before it fails; the failure is not a wrong sum. Two shapes were seen:
+core 0 `IllegalInstruction` (EXCCAUSE 0) at `0x4215e2ea`, an `ee.vmulas.s16.accx.ld.xp.qup` inside `dspi_dotprod_s16_aes3`'s `loopnez`
+(LBEG `0x4215e2c4`, LEND `0x4215e2ff`, LCOUNT 0), its input `a` (A2) at `0x3c4cc284`, PSRAM and 4 bytes off a 16-byte boundary (the table
+`b` in internal DRAM, aligned); and core 1 `InstrFetchProhibited` at PC 0 with A0 in `decode_candidate`, a call to address zero. Where it
+fails varied between runs (the probe's call counters: the 2nd call on one core, the 26th on the other; a breadcrumb in `.noinit` showed
+both cores' last call finished, stage 3, in the boot before the one that panicked, so the previous crash was not inside a dot either).
+The USB-serial console lost the panic text in some boots (`rst:0x8 TG1WDT_SYS_RST`, saved PC in `_xt_panic`). **Not found:** why the
+bench does not fail (a difference not tested here: the receiver's input is PSRAM audio at an arbitrary even address, the bench's
+operands were internal). **Not tested, so only hypotheses:** an unaligned PSRAM input to the PIE loop (`ee.ld.128.usar.xp`), the PIE
+state or the zero-overhead loop registers across a task switch, instruction fetch from flash while the other core misses in PSRAM.
+Next step if it is taken up again: call `dot_i16` with `a` copied to a 16-byte-aligned internal buffer (the one thing that differs from
+the bench), one run, prediction first. The f32 version stays.
+
+**Shipped build, same day, for the record** (default features, FT4 forced, SIM, 120 s): the old path 11 decodes a slot, 12 of 12 candidates,
+744-873 ms of 1 025 ms, no panic (as section 14's "current path"). The cells flow image (`ft8-cells-flow,ft4-cells-flow`, f32 DFT): FT4
+**13 decodes** a slot, 30 of 30 candidates, 534-582 ms, no panic, in 5 slots (section 14 and `PROFILES.md` record 14; the one missing is not
+traced); FT8 on the baked slot, 11 decodes in the window and 13 with the late path (the old S3 flow: 7). 5 slots and 1-2 slots: short runs.
