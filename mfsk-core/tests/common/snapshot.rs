@@ -41,6 +41,11 @@ pub fn check(path: &str, rows: &[String]) {
     let want = std::fs::read_to_string(path).unwrap_or_else(|e| {
         panic!("{path}: {e} (a missing snapshot is a failure; MFSK_SNAPSHOT_WRITE=1 writes it)")
     });
+    compare(path, &want, &got);
+}
+
+/// Panic unless `got` is `want` line for line; `what` names the reference in the message.
+pub fn compare(what: &str, want: &str, got: &str) {
     if want == got {
         return;
     }
@@ -49,7 +54,7 @@ pub fn check(path: &str, rows: &[String]) {
     let only_want: Vec<&&str> = w.iter().filter(|l| !g.contains(l)).take(8).collect();
     let only_got: Vec<&&str> = g.iter().filter(|l| !w.contains(l)).take(8).collect();
     panic!(
-        "{path}: {} rows recorded, {} now; first recorded rows that are gone: {only_want:#?}; first new rows: {only_got:#?}",
+        "{what}: {} rows recorded, {} now; first recorded rows that are gone: {only_want:#?}; first new rows: {only_got:#?}",
         w.len(),
         g.len()
     );
