@@ -85,8 +85,8 @@ fn tol() -> &'static Tol {
     }
 }
 
-/// Whether `got` is `want` line for line, the float columns of [`row`] (3 frequency, 4 DT, 5 SNR) and its hard-error count (6) within
-/// [`tol`], every other column (flow, slot, the 77 bits, `pass`, the text) equal.
+/// Whether `got` is `want` line for line, the float columns (frequency, DT, SNR; and the hard-error count where the row has one: [`layout`])
+/// within [`tol`], every other column (flow, slot, the 77 bits, `pass`, the text) equal.
 pub fn rows_match(want: &str, got: &str) -> bool {
     rows_match_with(want, got, tol())
 }
@@ -100,24 +100,33 @@ pub fn rows_match_with(want: &str, got: &str, t: &Tol) -> bool {
     w.len() == g.len() && w.iter().zip(&g).all(|(a, b)| row_match(a, b, t))
 }
 
+/// Where the float columns are, by the number of columns of a row: [`row`]'s nine (flow, slot, 77 bits, freq, dt, snr, hard errors, pass,
+/// text) and the faithful FT8 test's six (flow, slot, freq, dt, snr, text). `(freq, dt, snr, hard errors)`.
+fn layout(columns: usize) -> Option<(usize, usize, usize, Option<usize>)> {
+    match columns {
+        9 => Some((3, 4, 5, Some(6))),
+        6 => Some((2, 3, 4, None)),
+        _ => None,
+    }
+}
+
 fn row_match(a: &str, b: &str, t: &Tol) -> bool {
     if a == b {
         return true;
     }
     let (fa, fb): (Vec<&str>, Vec<&str>) = (a.split('\t').collect(), b.split('\t').collect());
+    let Some((cf, cd, cs, ch)) = layout(fa.len()).filter(|_| fa.len() == fb.len()) else {
+        return false;
+    };
     let bits = |s: &str| u32::from_str_radix(s, 16).ok().map(f32::from_bits);
-    fa.len() == fb.len()
-        && fa.len() == 9
-        && fa.iter().zip(&fb).enumerate().all(|(i, (x, y))| {
-            x == y
-                || match i {
-                    3 => matches!((bits(x), bits(y)), (Some(x), Some(y)) if (x - y).abs() <= t.freq_hz),
-                    4 => matches!((bits(x), bits(y)), (Some(x), Some(y)) if (x - y).abs() <= t.dt_sec),
-                    5 => matches!((bits(x), bits(y)), (Some(x), Some(y)) if (x - y).abs() <= t.snr_db),
-                    6 => matches!((x.parse::<u32>(), y.parse::<u32>()), (Ok(x), Ok(y)) if x.abs_diff(y) <= t.hard_errors),
-                    _ => false,
-                }
-        })
+    let near = |x: &str, y: &str, tol: f32| matches!((bits(x), bits(y)), (Some(x), Some(y)) if (x - y).abs() <= tol);
+    fa.iter().zip(&fb).enumerate().all(|(i, (x, y))| {
+        x == y
+            || (i == cf && near(x, y, t.freq_hz))
+            || (i == cd && near(x, y, t.dt_sec))
+            || (i == cs && near(x, y, t.snr_db))
+            || (Some(i) == ch && matches!((x.parse::<u32>(), y.parse::<u32>()), (Ok(x), Ok(y)) if x.abs_diff(y) <= t.hard_errors))
+    })
 }
 
 /// Panic unless `got` is `want` line for line; `what` names the reference in the message.

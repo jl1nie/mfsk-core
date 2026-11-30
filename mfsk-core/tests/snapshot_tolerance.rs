@@ -21,6 +21,31 @@ fn the_ci_runners_last_bits_of_an_snr_are_within_the_platform_limits() {
     );
 }
 
+/// The faithful FT8 test's own rows have six columns (no 77 bits, hard errors or `pass`): the CI run's rows, as the log printed them.
+#[test]
+fn the_six_column_rows_of_the_faithful_test_take_the_same_limits() {
+    let rec = "faithful_deep_ap\t191111_110615\t4406a000\t3f6ccccc\tc1287976\tRK6AH JH1AJT -05\n\
+               faithful_deep_ap\twebsdr_test11\t44354000\t3e9eb852\tc115a616\tZ81D W3GQ EM95\n\
+               faithful_deep_ap\twebsdr_test12\t45038200\t3e051eb8\t40a24f58\tIZ2ODN LZ3CQ +03\n";
+    let run = "faithful_deep_ap\t191111_110615\t4406a000\t3f6ccccc\tc1287974\tRK6AH JH1AJT -05\n\
+               faithful_deep_ap\twebsdr_test11\t44354000\t3e9eb852\tc115a618\tZ81D W3GQ EM95\n\
+               faithful_deep_ap\twebsdr_test12\t45038200\t3e051eb8\t40a24f68\tIZ2ODN LZ3CQ +03\n";
+    assert!(rows_match_with(rec, run, P));
+    assert!(!rows_match_with(rec, run, X));
+    // a different text, a different frequency (0x447a0000 = 1000 Hz against 0x447a0ccd, 0.1 Hz), a row lost
+    assert!(!rows_match_with(
+        rec,
+        &run.replace("Z81D W3GQ", "Z81D W3GX"),
+        P
+    ));
+    assert!(!rows_match_with(
+        rec,
+        &run.replace("44354000\t3e9eb852", "44354ccd\t3e9eb852"),
+        P
+    ));
+    assert!(!rows_match_with(rec, run.lines().next().unwrap(), P));
+}
+
 /// The limits are not a hole: a different message, different 77 bits, `pass`, a decode lost or gained, and a move past the platform limits fail.
 #[test]
 fn a_change_beyond_the_platform_limits_still_fails() {
