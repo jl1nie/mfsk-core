@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### `cells-flow` and `old-s3-flow`: `fixed-point` is their umbrella, and the faithful FT8 pipeline can sit beside the cells flows (host; additive feature)
+
+- **What**: new features `cells-flow` (the FT8 and FT4 cells flows and the integer front end they read; **additive**) and `old-s3-flow` (the old S3 flow's entries and the representation only it reads: the `u16` spectrogram, the sliding sums; implies `nstep-half` and `cells-flow`; not additive). `fixed-point = [cells-flow, old-s3-flow]`: every board's `Cargo.toml` is unchanged and a `fixed-point` build decodes as before. Step S5 of `FIXED_POINT_DECOUPLING_PLAN.md`; the cells flows' tests now gate on `cells-flow`.
+- **Measured**: in `full,cells-flow` the faithful pipeline is the host's: `ft8_real_recordings_vs_jt9` 24 of 24 (12 of 24 under `fixed-point`), the cells flows' tests pass with the counts of `fixed-point`; a `fixed-point` build is unchanged (FT8 floors, `--lib` 867, the T3 rows, the no-`fft-rustfft` driver). A compile-time check keeps `SpecCell` `f32` without `old-s3-flow`; pre-push and CI build and test `cells-flow`.
+- **Not measured**: any board flashed after this change.
+
 ### `fft-rustfft` + `fixed-point` builds: FT8 reports WSJT-X's xsnr2 SNR and applies its gate again (host; **behaviour change** for `Decoder<Ft8>` and the host's `decode_block*` there)
 
 - **What**: `fixed-point` compiled `sbase` / `xsig` / xsnr2 and the gate out of the faithful `Decoder<Ft8>` and of `decode_block*`'s loop; in a build that has `fft-rustfft` they run again (step S3 of `FIXED_POINT_DECOUPLING_PLAN.md`). Affects only a host `fixed-point` + `fft-rustfft` build: no board and not `hosttest/embedded-host` (neither enables `fft-rustfft`), and not the default `full` build; a host user of `fixed-point` counts for the minor-release rule of plan section 3.

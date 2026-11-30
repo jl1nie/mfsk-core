@@ -19,12 +19,12 @@ use crate::engine::fft::Fft16;
 
 use super::coarse_lib::{HalfDbCells, TONE_BINS, carrier_bins_of};
 use super::coarse_sync::GatedSearch;
-use super::spectrogram::{Framer, HalfDb, demux_pair, gain_for_peak, hann_q15};
+use super::spectrogram::{Framer, HalfDb, cell_gain_for_peak, demux_pair, hann_q15};
 use super::types::Ft8Rate;
 
 /// The gain `shift` of a slot whose largest sample magnitude is `peak_abs` (what the whole-slot flow reads from the slot): the peak lands at twice the FFT size, at most 8 doublings.
 pub fn gain_shift_for_peak(peak_abs: i32) -> u32 {
-    gain_for_peak(peak_abs)
+    cell_gain_for_peak(peak_abs)
 }
 
 /// A producer of one slot's cells. Reusable: [`restart`](Self::restart) for the next slot.

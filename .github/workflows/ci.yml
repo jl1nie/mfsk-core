@@ -579,6 +579,10 @@ jobs:
             default)
               cargo nextest run -p mfsk-core --features full,internal-testing --release --no-fail-fast
               cargo test -p mfsk-core --features full,internal-testing --release --doc
+              # S5 (FIXED_POINT_DECOUPLING_PLAN.md): the faithful pipeline beside the cells flows (`cells-flow`, no `old-s3-flow`): T1 whole, and the cells flows' tests
+              cargo test -p mfsk-core --features full,cells-flow,internal-testing --release --no-fail-fast \
+                --test ft8_real_recordings_vs_jt9 --test cells_ap --test cells_backend_parity --test cells_flow_accuracy \
+                --test cells_flow_host_reference --test cells_worker_reuse --test cells_producer --test ft4_cells --test ft4_cells_alloc
               ;;
             ignored-integration|catchall)
               test_args=""
@@ -635,6 +639,8 @@ jobs:
           - "alloc ft8 fft-extern fixed-point" # full embedded integer pipeline
           - "alloc ft4 fft-extern"             # FT4 through the generic pipeline, no_std
           - "alloc ft4 fft-extern fixed-point" # same, with the integer implications on
+          - "alloc ft8 ft4 fft-extern cells-flow" # S5: the cells flows without `old-s3-flow` (additive; the faithful pipeline stays the host's)
+          - "full cells-flow"                       # S5: the faithful pipeline beside the cells flows
           - "alloc fst4 fft-extern"            # FST4 through no_std + alloc: caught a bare `f32::ceil` in fst4::ddc
           - "alloc fst4w fft-extern"           # FST4W through no_std + alloc (the codec and 0.6 packer must not reach for std)
           - "alloc jt9 fft-extern"   # #390: no longer pinned to rustfft/std

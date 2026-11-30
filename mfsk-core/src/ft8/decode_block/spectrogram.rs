@@ -59,6 +59,11 @@ pub type SpecCell = f32;
 #[cfg(feature = "old-s3-flow")]
 pub type SpecCell = u16;
 
+// Without `old-s3-flow` the spectrogram the faithful pipeline reads is the host's, `f32`: a feature that changed this would not be additive
+// (`FIXED_POINT_DECOUPLING_PLAN.md` S5). Seen to fail once with the cfg flipped (2026-11-30).
+#[cfg(not(feature = "old-s3-flow"))]
+const _: fn(SpecCell) -> f32 = |x| x;
+
 /// Right-shift applied to `(re² + im²)` before storing as u16.
 ///
 /// 12, not 16: with the host stub matching esp-dsp's `1/N` total
@@ -378,14 +383,19 @@ pub(super) fn compute_spectrogram_bins<S: AudioSample>(
     compute_spectrogram_bins_src(&mut src, Ft8Rate::Hz12000, lo, hi, gain)
 }
 
-/// The slot-wide gain of the fixed-point spectrogram: the left shift that brings the slot's peak to
-/// `2 x NFFT` (see [`compute_spectrogram_bins_src`]).
+/// The slot-wide gain of the integer front end: the left shift that brings the slot's peak to `2 x NFFT` (see [`compute_spectrogram_bins_src`]).
+/// The cells flows' own (`CellGain`, `cell_spectrogram_gain`, `cell_gain_for_peak`), under a name the f32 build's `Gain = ()` does not take, so that
+/// `cells-flow` builds without `old-s3-flow` (`FIXED_POINT_DECOUPLING_PLAN.md` S5b); the old flow's `Gain` / `spectrogram_gain` / `gain_for_peak` are aliases of them.
+#[cfg(any(feature = "cells-flow", feature = "old-s3-flow"))]
+pub(crate) type CellGain = u32;
+
+/// The old flow's name for [`CellGain`].
 #[cfg(feature = "old-s3-flow")]
-pub(crate) type Gain = u32;
+pub(crate) type Gain = CellGain;
 
 /// Scan the slot (the first `NMAX` samples) for its peak and return the shift. One pass over the source.
-#[cfg(feature = "old-s3-flow")]
-pub(super) fn spectrogram_gain<A: PcmSource>(src: &mut A) -> Gain {
+#[cfg(any(feature = "cells-flow", feature = "old-s3-flow"))]
+pub(super) fn cell_spectrogram_gain<A: PcmSource>(src: &mut A) -> CellGain {
     let mut peak_abs: i32 = 1;
     let n_scan = src.len().min(NMAX);
     let mut block = vec![0i16; 1024];
@@ -398,13 +408,19 @@ pub(super) fn spectrogram_gain<A: PcmSource>(src: &mut A) -> Gain {
         }
         at += n;
     }
-    gain_for_peak(peak_abs)
+    cell_gain_for_peak(peak_abs)
+}
+
+/// The old flow's name for [`cell_spectrogram_gain`].
+#[cfg(feature = "old-s3-flow")]
+pub(super) fn spectrogram_gain<A: PcmSource>(src: &mut A) -> Gain {
+    cell_spectrogram_gain(src)
 }
 
 /// The left shift that brings a slot peak of `peak_abs` to `2 x NFFT` (at most 8). The peak is the one thing
 /// the gain needs from the slot, so a capture that tracks it can hand it over instead of a read.
-#[cfg(feature = "old-s3-flow")]
-pub(super) fn gain_for_peak(peak_abs: i32) -> Gain {
+#[cfg(any(feature = "cells-flow", feature = "old-s3-flow"))]
+pub(super) fn cell_gain_for_peak(peak_abs: i32) -> CellGain {
     let target_peak: i32 = (NFFT_SPEC * 2) as i32;
     let mut shift: u32 = 0;
     while peak_abs.max(1) << shift < target_peak && shift < 8 {
@@ -413,10 +429,16 @@ pub(super) fn gain_for_peak(peak_abs: i32) -> Gain {
     shift
 }
 
+/// The old flow's name for [`cell_gain_for_peak`].
+#[cfg(feature = "old-s3-flow")]
+pub(super) fn gain_for_peak(peak_abs: i32) -> Gain {
+    cell_gain_for_peak(peak_abs)
+}
+
 /// The periodic Hann window over `n` samples, `sin^2(pi k / n)`, in Q15 (peak 32767 at `n / 2`, 0 at `k = 0`). Symmetric by
 /// construction (`w[k] == w[n - k]`: the first half is computed, the second mirrors it), so an `f32` `sin` that rounds
 /// differently on another target moves a pair of entries together, never one.
-#[cfg(feature = "old-s3-flow")]
+#[cfg(any(feature = "cells-flow", feature = "old-s3-flow"))]
 pub(super) fn hann_q15(n: usize) -> Vec<i16> {
     (0..n)
         .map(|k| {
@@ -488,7 +510,7 @@ pub(super) fn compute_spectrogram_bins_src<A: PcmSource>(
     rate: Ft8Rate,
     lo: usize,
     hi: usize,
-    shift: Gain,
+    shift: CellGain,
 ) -> Spectrogram {
     let (n_freq, n_time, data) = spectrogram_cells::<A, LinearShift, u16>(
         src,
@@ -515,7 +537,7 @@ pub(super) fn compute_half_db_bytes_src<A: PcmSource>(
     rate: Ft8Rate,
     lo: usize,
     hi: usize,
-    shift: Gain,
+    shift: CellGain,
 ) -> ByteCells {
     let (n_freq, n_time, data) =
         spectrogram_cells::<A, HalfDb, u8>(src, rate, rate.cells_nstep(), lo, hi, shift, HalfDb);
@@ -534,7 +556,7 @@ pub(super) fn compute_half_db_bytes_into<A: PcmSource>(
     rate: Ft8Rate,
     lo: usize,
     hi: usize,
-    shift: Gain,
+    shift: CellGain,
     out: &mut [u8],
 ) -> (usize, usize) {
     spectrogram_cells_into::<A, HalfDb, u8>(
@@ -588,7 +610,7 @@ pub(super) struct ByteCells {
 #[cfg(any(feature = "cells-flow", feature = "old-s3-flow"))]
 pub(crate) struct Framer<'a> {
     pub(crate) flen: usize,
-    pub(crate) shift: Gain,
+    pub(crate) shift: CellGain,
     pub(crate) win_q15: &'a [i16],
     pub(crate) hann: bool,
     pub(crate) gain_num: i32,
@@ -740,7 +762,7 @@ fn spectrogram_cells_into<A: PcmSource, C: Copy, T: CellOut>(
     nstep: usize,
     lo: usize,
     hi: usize,
-    shift: Gain,
+    shift: CellGain,
     conv: C,
     data: &mut [T],
 ) -> (usize, usize)
@@ -884,7 +906,7 @@ fn spectrogram_cells<A: PcmSource, C: Copy, T: CellOut>(
     nstep: usize,
     lo: usize,
     hi: usize,
-    shift: Gain,
+    shift: CellGain,
     conv: C,
 ) -> (usize, usize, Vec<T>)
 where

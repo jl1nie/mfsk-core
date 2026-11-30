@@ -36,7 +36,7 @@
 //! 4-6.4 dB off, clustered by recording (SD 1.29).
 //!
 //! **In every build with `fft-rustfft`, `fixed-point` included** (T1 of `docs/notes/FIXED_POINT_DECOUPLING_PLAN.md`): the faithful
-//! pipeline is the host's whatever embedded flows are compiled beside it. Under `full,fixed-point` this file fails 12 of 24 tests (21 before S3 gave the xsnr2 SNR and gate back to `Decoder<Ft8>`: 2026-11-30); what is left is the half-step
+//! pipeline is the host's whatever embedded flows are compiled beside it. **In `full,cells-flow` (the faithful pipeline beside the cells flows, `old-s3-flow` off) this whole file passes, 24 of 24; pre-push and CI run it so (S5).** Under `full,fixed-point` (which includes `old-s3-flow`) it fails 12 of 24 tests (21 before S3 gave the xsnr2 SNR and gate back to `Decoder<Ft8>`: 2026-11-30); what is left is the half-step
 //! search and class C (`FIXED_POINT_CFG_INVENTORY.md`), re-keyed in S5. No whole-file gate runs it under `fixed-point` until then; `scripts/pre-push-check.sh` runs the 12 that pass, by
 //! name, so that S3 stays pinned.
 //!
