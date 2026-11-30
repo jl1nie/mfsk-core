@@ -437,9 +437,20 @@ bench does not fail (a difference not tested here: the receiver's input is PSRAM
 operands were internal). **Not tested, so only hypotheses:** an unaligned PSRAM input to the PIE loop (`ee.ld.128.usar.xp`), the PIE
 state or the zero-overhead loop registers across a task switch, instruction fetch from flash while the other core misses in PSRAM.
 Next step if it is taken up again: call `dot_i16` with `a` copied to a 16-byte-aligned internal buffer (the one thing that differs from
-the bench), one run, prediction first. The f32 version stays.
+the bench), one run, prediction first (done below). The f32 version stays.
 
 **Shipped build, same day, for the record** (default features, FT4 forced, SIM, 120 s): the old path 11 decodes a slot, 12 of 12 candidates,
 744-873 ms of 1 025 ms, no panic (as section 14's "current path"). The cells flow image (`ft8-cells-flow,ft4-cells-flow`, f32 DFT): FT4
 **13 decodes** a slot, 30 of 30 candidates, 534-582 ms, no panic, in 5 slots (section 14 and `PROFILES.md` record 14; the one missing is not
 traced); FT8 on the baked slot, 11 decodes in the window and 13 with the late path (the old S3 flow: 7). 5 slots and 1-2 slots: short runs.
+
+**The aligned-copy run (2026-11-30, same build and feed; the backend copied `a` into a 16-byte-aligned static buffer of its core in internal
+DRAM before the PIE call; prediction: no panic if the unaligned PSRAM input was the cause).** **Refuted: it crashed the same.** Core 0
+`IllegalInstruction` at the same instruction family in `dspi_dotprod_s16_aes3` (`0x4216a9c6` / `0x4216a9d2`, the `ee.vmulas...ld.xp.qup`),
+with A2 = `0x3fcaeb00` (internal, aligned). Core 1 `IllegalInstruction` **outside the PIE**: in `DftScratch::tables` (`__kernel_sinf`, plain
+FPU code, `0x421bc080`) and in `mfsk_core_dotprod_i16`, with a corrupted backtrace and random-looking registers in two of the boots. One
+boot decoded 11 and 13 in its first slots, then 0 of 30 with 2 of 30 candidates tried in the next, then panicked. So the input's alignment
+or place is not the cause, and the fault is not tied to a PIE instruction. **Not tested:** the coprocessor state across a task switch
+(the FPU and the PIE are the two coprocessors, lazily switched), instruction fetch from flash while the other core misses in PSRAM, the
+tables' writes by `DftScratch::tables` (an f32 `sin` / `cos` loop on core 1) overlapping something; each is a hypothesis. The probe tree is not
+kept. The f32 version stays.
