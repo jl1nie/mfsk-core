@@ -1,0 +1,103 @@
+# Plan: the host's faithful FT8 next to the embedded flows, unchanged (2026-11-30)
+
+Mode: design
+
+**Goal.** One build can hold the cells flow (the main flow of P0, the window-path option of P1 / P2: `PROFILES.md`) **and** the
+host's faithful `Decoder<Ft8>` exactly as the host runs it. That is the precondition of the middle class (a Pi 3 class Linux host:
+the cells flow in the window path, the faithful decode of the candidates it fails in the late path, `PI3_JT9_GAP.md` sections
+15-16). Embedded flows may keep implementation-dependent divergences; the host code goes in **without changing its structure or
+its results**.
+
+**Evidence that it is needed** (`FIXED_POINT_CFG_INVENTORY.md`): with `fixed-point` the faithful pipeline finds 393 of `jt9`'s 402 on
+the 22 recordings with 7 unattested extras, against 402 and 0 in the f32 build. The causes are class D of the inventory: the BP
+becomes min-sum, the xsnr2 SNR and gate are compiled out, `NSTEP` halves. The cells flow runs the same staircase, so its measured
+results (board, floors) are min-sum ones; with `fft-rustfft` it also runs the blind-CQ AP rung the board does not.
+
+## 1. What is guaranteed (replaces `PROFILES.md` section 4's "a profile changes how long they take, not what they decode")
+
+A profile does change what is decoded: deadlines are wall clock (`PeriodBudget::within`, `decoder/budget.rs`), the board's input is
+decimated during capture and decided on partial cells (row pair 87), `exp` / `ln` / `tanh` / `atan2` come from each platform's libm
+(newlib on ESP-IDF `std`, glibc, the `libm` crate without `std`), the f32 FFTs differ in operation order, and two cores or rayon
+change the order of work. So three levels:
+
+| level | guaranteed | judged by |
+|---|---|---|
+| **bit-exact** | (a) the same build on the same architecture: the same rows run to run and for any thread count; (b) on one host, the faithful pipeline's rows are the same with or without the embedded flows compiled in; (c) on one host, the cells flow's rows are the same with `fft-extern` (the host shim) and `fft-rustfft`; (d) an embedded flow's rows are the same before and after this plan | tier A |
+| **equivalent** | across architectures and input chains, a flow with given options, run without a deadline: recall floor and phantom ceiling | tier B (`assert_golden`) |
+| **time-dependent** | what a deadline cuts: tested in virtual time (`CLAUDE.md` section 4); what a real Pi decodes is the user's measurement | virtual-time tests; users |
+
+(c) is weak evidence for the board: the host shim is not esp-dsp. The board's equality to the host's `i16` FFT stays unmeasured
+(`band_bb.rs:105`) and needs one run on a CoreS3.
+
+## 2. The steps (one commit or PR each, in order; each revertible on its own)
+
+**S0. Tests first** (they define "unchanged"; each is seen to fail where stated before S1 starts).
+- **T1 faithful**: `ft8_real_recordings_vs_jt9.rs` loses its `not(feature = "nstep-half")` and runs in `full` and in
+  `full,fixed-point`; plus a rows digest (message, frequency, DT, SNR bits) of `Decoder<Ft8>` on the 22 recordings, committed from the
+  f32 build on x86-64 Linux, checked on that target only. **Fails if** the faithful pipeline in a build with the embedded flows is not
+  the host's: today it fails in `full,fixed-point` (393 / 402, seen 2026-11-30).
+- **T2 cells backends**: `p0_window`, `p0_late` and FT4 `p0()` on the vendored recordings, rows digest, in the host's `fft-extern` build
+  (`icap-app`) and its `fft-rustfft` build, the same resampled input. **Fails if** a backend feature changes the cells flow's
+  behaviour: expected to fail today (the AP rung under `fft-rustfft`); to be seen failing before S4.
+- **T3 embedded snapshot**: rows digests, taken **before** any change, of the cells flows (the three presets) and the old S3 flow
+  (`process_candidates_into` / `refine_candidates_into` as `icap-app` drives them) in the host fixed-point build. **Fails if** S1-S5
+  change an embedded flow's decodes; seen to fail once by flipping the BP kind of the old flow to sum-product in a scratch build.
+
+**S1. The BP kind as a value.** `PassCtx` carries the kind (`BpKind` already exists, `engine/protocol.rs:412`, and
+`bp_decode_generic_kind_with_scratch` takes it at run time); `bp_step_select` drops its cfg pair (`process_candidates.rs:1274, 1306`).
+The faithful passes set sum-product, the cells and old flows min-sum (`NMS_ALPHA`). Sum-product needs `f32` LLRs: with
+`LlrT = Q11i16` (`fixed-point-llr`, Core2) asking for it is a compile-time error, not a fallback. Judged by T1 (moves toward 402) and
+T3 (unchanged). Cost: one match per BP call (0.41 ms a pass on the S3): predicted not measurable; the CoreS3 `.stack_sizes` of the
+staircase and the window time are checked on the board (the frame is tight: 11 kB).
+
+**S2. The step as a value.** `NSTEP` becomes what the flow passes (`Ft8Rate::nstep()` exists and the cells flow already calls it;
+`Spectrogram` is sized at run time). The faithful path uses NSPS/4 always; the old S3 flow passes NSPS/2 and keeps its `round()` of
+`jstrt` / `jz` (`coarse_sync.rs:565`). `ft8::params::NSTEP` / `NHSYM` are public: they stay as WSJT-X's values (NSPS/4). Judged by T1, T3.
+
+**S3. xsnr2 belongs to the faithful callers.** `sbase` / `compute_xsig_wsjtx` / `apply_wsjtx_xsnr2` lose `not(fixed-point)`
+(`decode.rs` 10 sites, `process_candidates.rs:392-538, 716-838`) and run where the faithful pipeline calls them; the old flow's entries
+do not call them. Their `fft-rustfft` gate stays (they use its FFT cache; the faithful pipeline under `fft-extern` is out of scope,
+section 4). Judged by T1 (402 / 402, 0 unattested: the end of class D), T3.
+
+**S4. The cells flow's AP rung is an option.** The blind-CQ step 4 (`process_candidates.rs:2578`) runs for a cells candidate only if
+its options say so (`CellsOptions` field, off in every preset: the board's behaviour, `PI3_JT9_GAP.md` section 21). FT8's QSO-context
+rung (`ApContext`) is already explicit. Judged by T2 (passes), T3. `CellsOptions` is `#[non_exhaustive]`: a field is not a break.
+
+**S5. The features.** `cells-flow` (the FT8 and FT4 cells flows, the `i16` FFT planner, the cells' own auto-gain moved out of the
+`spectrogram_gain` / `Gain` pair it shares a name with today): adds code only. `old-s3-flow` (the old flow's entries and the
+representation only it reads: `SpecCell = u16`, the `i16` spectrogram, the sliding sums, `CellScale`): the class C cfgs are re-keyed
+to it, not made generic (`old-s3-flow` and the faithful pipeline in one binary is not a target). `fixed-point = ["cells-flow",
+"old-s3-flow"]` so the embedded `Cargo.toml`s build unchanged; `nstep-half` stays as a no-op documented as deprecated.
+`fixed-point-llr` stays, embedded only. `CLAUDE.md` section 3's trap line and `DEV_CHECKS.md` change with it.
+**Fails if** a feature is not additive: the pre-push matrix gains `alloc,ft8,ft4,fft-extern,cells-flow` and `full,cells-flow`, and a
+compile-time assertion (`const _: () = assert!(...)`) that `SpecCell` is `f32` without `old-s3-flow`; seen to fail once with
+`old-s3-flow` on.
+
+**S6. The gates.** The pre-push "FT8 recall floors under fixed-point" (#359) measure the faithful pipeline in the fixed-point build;
+after S3 that build *is* the host's, so T1 replaces the faithful part and the cells floors stay. Moving a gate: `reviewer`.
+
+**S7. Docs and re-measurement.** `PROFILES.md` section 4 rewritten to section 1 above; `PI3_JT9_GAP.md` sections 1 and 15-16 marked
+as measured with the fixed-point faithful pipeline, and the hybrid's table re-run on the host with the host's one (decodes and ms);
+`CHANGELOG`.
+
+## 3. Consumers (the oracle of a design change)
+
+| consumer | acceptance |
+|---|---|
+| `m5stack-cores3-app`, `m5stack-s3-app`, `m5stack-core2-app`, `embedded-shared` | build unchanged (`fixed-point` alias); T3; the CoreS3 flashed and its window time, `.stack_sizes` and flash size compared (on the machine the board is attached to: not this container) |
+| `hosttest/icap-app` | its tests and floors unchanged |
+| skimmer, `mfsk-serve`, `mfsk-ffi`, Kotlin / Swift | no `fixed-point`: nothing changes; CI as usual |
+| crates.io users of `nstep-half` / `fixed-point` on a host | results change (toward the host's): **a minor release** (`CLAUDE.md` section 6: structural), `CHANGELOG` says so |
+
+## 4. Not in this plan
+
+The hybrid composition and a bench users run on a Pi (next plan, on top of this); the faithful pipeline under `fft-extern` (its own
+`fft-rustfft` behaviour gates, inventory section 5); deleting the old S3 flow (`PROFILES.md` section 9, D6, D7); making class C generic;
+any Pi timing.
+
+## 5. Review and risks
+
+`reviewer` is required (design, a gate moved in S6, the embedded runtime path in S1-S2). Risks: S1's match changing the inlining and
+the stack of the CoreS3's staircase (measure on the board); a T1 digest that differs between x86-64 hosts (pin the target, compare
+the bits of what `jt9`'s comparison already reads); S5 leaving an item under the wrong feature (the matrix builds catch the
+compile half, T1-T3 the results half).
