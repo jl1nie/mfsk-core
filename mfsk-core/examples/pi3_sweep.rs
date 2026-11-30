@@ -2,12 +2,12 @@
 //! One configuration of the decoder over a list of slots: decodes, wall time, and the decodes themselves, for the Pi 3B study (`docs/notes/PI3_JT9_GAP.md`).
 //!
 //! ```text
-//! cargo run --release -p mfsk-core --features full,fixed-point,internal-testing --example pi3_sweep -- <config> slot.wav...
+//! cargo run --release -p mfsk-core --features full,cells-flow,internal-testing --example pi3_sweep -- <config> slot.wav...
 //! ```
 //!
 //! `slot.wav` is a 12 kHz mono 16-bit slot with `slot.ref` beside it (one reference message a line). `config`:
 //! - `deep:full`, `deep:cq`, `deep:off`, `normal:full|cq|off`, `fast:full|cq|off`: the faithful `Decoder<Ft8>` (`Depth`, `ApMode`);
-//! - `cells:p0_window`, `cells:p0_late`, `cells:sic<N>[osd][:c<M>]`: the cells flow at 8 kHz (`fixed-point`): N passes (1 = the plain flow), the faithful OSD at once with `osd`, M candidates (default 30).
+//! - `cells:p0_window`, `cells:p0_late`, `cells:sic<N>[osd][:c<M>]`: the cells flow at 8 kHz (`cells-flow`): N passes (1 = the plain flow), the faithful OSD at once with `osd`, M candidates (default 30).
 //! - `hybrid:<N>[:<K>[:win|late]]`, `hybrid2:<N1>:<N2>[:<K>[:known|known<M>|near<P>]]`: the cells flow, then the faithful `Decoder<Ft8>` on the candidates it failed (`PI3_JT9_GAP.md` sections 15-16);
 //! - `hybrid3:<win|late>:<N>[:<K>[:exact|refinefreq|lpfonly]]`: the cells flow, then **the faithful subtractor** on its K strongest decodes, then **the cells flow again** on the residual: how much of the
 //!   hybrid's gain is the subtraction (`docs/notes/P1_P2_DECODER_DESIGN.md`);
@@ -53,7 +53,7 @@ fn faithful(depth: Depth, ap: ApMode, audio: &[i16]) -> Vec<String> {
 /// `hybrid:<N>[:<K>[:win|late]]`: the cells flow's pass (`CellsOptions::p0_window` over all 100 candidates; `win`: 30; `late`: `p0_late`, 30 and the SIC) decodes; the candidates of its search that no decode sits on, the first N in the search's order,
 /// go to the faithful `Decoder::<Ft8>::decode_candidates` (`Depth::Deep`, `SicRounds(K)`, K default 2), which decodes them and subtracts on the 12 kHz audio. The decodes are the union. Prints
 /// `H <cells ms> <faithful ms> <cells decodes> <faithful decodes> <candidates sent>` on stderr. `N = 0`: the cells pass alone.
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 fn hybrid(spec: &str, audio: &[i16]) -> Vec<String> {
     use mfsk_core::decoder::{Ft8Candidate, Ft8Strategy};
     use mfsk_core::engine::dsp::resample::resample_to_8k;
@@ -124,7 +124,7 @@ fn hybrid(spec: &str, audio: &[i16]) -> Vec<String> {
 /// `hybrid2:<N1>:<N2>[:<K>]`: [`hybrid`] with the faithful pass fed from **both** cells passes: the first N1 candidates of the first pass's search that no decode sits on, then the first N2 of
 /// the **second pass's search on the cells flow's residual** that no decode sits on (`p0_late`: 30 candidates, the OSD capped at 6, two passes). Prints `H2 <cells ms> <faithful ms> <cells
 /// decodes> <faithful decodes> <pass-0 sent> <pass-1 sent>` on stderr.
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 fn hybrid2(spec: &str, audio: &[i16]) -> Vec<String> {
     use mfsk_core::decoder::{Ft8Candidate, Ft8Strategy};
     use mfsk_core::engine::dsp::resample::resample_to_8k;
@@ -260,7 +260,7 @@ fn hybrid2(spec: &str, audio: &[i16]) -> Vec<String> {
 /// (`subtract_tones_lpf`) removes its decodes (all of them, or the K strongest) from the 12 kHz audio, at the places `variant` says (`exact`, the default: the frequency and the DT refined;
 /// `refinefreq`: the frequency refined; `lpfonly`: the cells' own); then **the cells flow again** (`p0_window` or `p0_late`, N candidates, no faithful ladder) decodes the residual.
 /// Splits the hybrid's gain into the subtraction and the faithful decode. Prints `H3 <known subtracted> <first pass decodes> <second pass decodes> new <new>` on stderr.
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 fn hybrid3(spec: &str, audio: &[i16]) -> Vec<String> {
     use mfsk_core::engine::dsp::resample::resample_to_8k;
     use mfsk_core::engine::dsp::subtract::{
@@ -347,7 +347,7 @@ fn hybrid3(spec: &str, audio: &[i16]) -> Vec<String> {
 /// `hybrid4:<p1>:<K>:<variant>:<p2>` (the measurements of `docs/notes/P1_P2_DECODER_DESIGN.md`): the first stage is the cells flow with `p1` SIC passes and the OSD at once (`sic<p1>osd`: what a P1 / P2 may run, no cap);
 /// the K strongest decodes are subtracted from the 12 kHz audio with `variant` (`lpfonly`, `refinefreq`, `exact`: `hybrid3`'s); the second stage is the cells flow with `p2` passes on
 /// the residual. Prints `H4 <known> <first> <second> new <new> sub_ms <total> <calls>` on stderr: the subtraction's own wall time (the first 3 calls of a process excluded: planner and buffers).
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 fn hybrid4(spec: &str, audio: &[i16]) -> Vec<String> {
     use mfsk_core::engine::dsp::resample::resample_to_8k;
     use mfsk_core::engine::dsp::subtract::{
@@ -444,7 +444,7 @@ fn hybrid4(spec: &str, audio: &[i16]) -> Vec<String> {
 }
 
 /// `p0_window`, `p0_late`, or `sic<N>[osd][:c<M>][:gate]`: N passes (1 = the plain flow), the faithful OSD at once with `osd`, M candidates (the search keeps M; default 30), the pre-BP gate with `gate`.
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 fn cells(name: &str, audio: &[i16]) -> Vec<String> {
     use mfsk_core::engine::dsp::resample::resample_to_8k;
     use mfsk_core::ft8::decode::DecodeDepth;
@@ -539,7 +539,7 @@ fn cells(name: &str, audio: &[i16]) -> Vec<String> {
 }
 
 /// `cands:<M>`: the cells flow's search at M candidates, printed as `C <slot> <rank> <freq> <dt> <hard sync>` (nothing is decoded): where a reference signal sits in the list.
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 fn candidates(m: usize, slot: &str, audio: &[i16]) {
     use mfsk_core::engine::dsp::resample::resample_to_8k;
     use mfsk_core::engine::source::SliceSource;
@@ -559,7 +559,7 @@ fn candidates(m: usize, slot: &str, audio: &[i16]) {
 
 /// `probe <truth.tsv>`: for each line `slot freq dt snr message missed(0|1)` (a reference signal), decode **at the true place** (`freq`, `dt`) from the cells of its slot, 3 x 3 places round it
 /// (+-3.125 Hz, +-0.08 s), with and without the OSD, and print `P <slot> <freq> <dt> <snr> <missed> <true noOSD> <true OSD> <any of 9, OSD> <message>`.
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 fn probe(truth: &str, dir: &str) {
     use mfsk_core::engine::dsp::resample::resample_to_8k;
     use mfsk_core::engine::scalar::Cmplx;
@@ -635,7 +635,7 @@ fn probe(truth: &str, dir: &str) {
 /// `probe2 <truth.tsv> <dir>`: the **oracle**: for each reference signal that the flow missed, subtract **every other reference signal** (jt9's message, its frequency refined, its DT refined: what the
 /// faithful pipeline's own subtraction does) from the 12 kHz audio, then decode the target at its true place and with the whole cells flow (OSD on). Printed as
 /// `Q <slot> <freq> <dt> <snr> <true place> <whole flow> <others subtracted> <message>`. If the target decodes here, what stopped it was the others; if not, it is the cells' LLR / the decoder.
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 fn probe2(truth: &str, dir: &str) {
     use mfsk_core::engine::dsp::resample::resample_to_8k;
     use mfsk_core::engine::dsp::subtract::{
@@ -753,7 +753,7 @@ fn probe2(truth: &str, dir: &str) {
 /// `probe3 <truth.tsv> <dir>`: the symbol information of a reference signal in two representations, as hard-decision tone errors out of 79 (random guessing is about 69): a DFT of each symbol from the 12 kHz
 /// audio at the signal's true frequency and time (`exact`), the same with the time snapped to the cells' 80 ms rows (`snap`), and the cells' (`cells`: the best of the 3 x 3 places round the true one,
 /// rows of 80 ms, bins of 3.125 Hz). Also the mean power of the right tone over the mean of the others (dB), both ways. `R <slot> <freq> <dt> <snr> <missed> <exact> <snap> <cells> <dB exact> <dB cells> <message>`.
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 fn probe3(truth: &str, dir: &str) {
     use mfsk_core::engine::dsp::resample::resample_to_8k;
     use mfsk_core::engine::source::SliceSource;
@@ -933,7 +933,7 @@ fn probe3(truth: &str, dir: &str) {
 
 /// `probe4 <list.tsv> <corpus dir>`: tone errors (/79, hard decision of a 12 kHz DFT per symbol at the signal's printed place) on **the audio `jt9` itself had when it decoded the signal**: each line
 /// `slot freq dt snr missed message audio` where `audio` is `orig` (the slot) or a `resid_*.bin` of `jt9`'s trace (float32, after the previous pass's subtraction). `U <slot> <missed> <errors> <message>`.
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 fn probe4(list: &str, dir: &str) {
     use mfsk_core::msg::wsjt77::pack77;
     let tone_powers = |audio: &[i16], f: f32, dt: f32, k: usize| -> [f64; 8] {
@@ -997,7 +997,7 @@ fn probe4(list: &str, dir: &str) {
 
 /// `probe5 <slot.wav> <freq> <dt> <message> [df] [ddt]`: where, round the printed place, a signal's tones are best seen in the 12 kHz audio (the least hard-decision tone errors of 79): the search is
 /// +-`df` Hz (0.25 steps) x +-`ddt` s (0.01 s steps). Prints the best few places.
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 fn probe5(wav: &str, f: f32, dt: f32, msg: &str, df: f32, ddt: f32) {
     use mfsk_core::msg::wsjt77::pack77;
     let audio = load(wav);
@@ -1063,7 +1063,7 @@ fn probe5(wav: &str, f: f32, dt: f32, msg: &str, df: f32, ddt: f32) {
 
 /// `probe6 <slot.wav> <freq> <dt> <message>`: the same tone errors as `probe5`, but on **`ft8_downsample.f90`'s baseband** (a 192 000-point FFT of the slot, the band `f0 - 1.5 baud .. f0 + 8.5 baud`
 /// with 101-bin cosine tapers, shifted to 0 and brought back at 200 Hz: 32 samples a symbol), the symbols then read with a 32-point DFT, over the starts within +-8 samples (5 ms) of the printed place.
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 fn probe6(wav: &str, f0: f32, dt: f32, msg: &str, resid: Option<&str>) {
     use mfsk_core::msg::wsjt77::pack77;
     use rustfft::FftPlanner;
@@ -1310,7 +1310,7 @@ fn probe7(truth: &str, dir: &str) {
 /// `probe8 <probe7 output> <dir>`: the cells' **design** in `f64`, without the 16-bit transform and the half-dB byte: 8 kHz audio, the row of 80 ms read with a Hann window over two symbols (2 560
 /// samples starting 640 before the symbol's start), the cell at bin `b` (3.125 Hz) the magnitude of the DFT at `b x 3.125` Hz; the same hard decision per symbol at the grid place (nearest row and bin
 /// of the 12 kHz search's best place) and the best of the 3 x 3; and, for comparison, a plain one-symbol rectangular window at the exact place. `W <slot> <missed> <12k> <hann grid> <hann 3x3> <rect exact> <msg>`.
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 fn probe8(probe: &str, dir: &str) {
     use mfsk_core::engine::dsp::resample::resample_to_8k;
     use mfsk_core::msg::wsjt77::pack77;
@@ -1545,7 +1545,7 @@ fn probe10(truth: &str, dir: &str, slot: &str, target: &str, out: &str) {
 /// `probe11 <truth2.tsv> <dir>`: which signals to subtract, and how well. For every reference signal the cells flow misses (one pass, OSD, 100 candidates), the slot's audio with
 /// (a) **only the signals that same pass decodes** subtracted (jt9's precise places, `refine_freq` + `subtract_tones_lpf_refine_dt`: the subtraction's quality is not at issue), then decoded again
 /// by one pass; (b) **every other reference signal** subtracted (the oracle). Prints `X <slot> <snr> <decoded after (a)> <decoded after (b)> <subtracted in (a)> <msg>` and a summary.
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 fn probe11(truth: &str, dir: &str) {
     use mfsk_core::engine::dsp::resample::resample_to_8k;
     use mfsk_core::engine::dsp::subtract::{
@@ -1829,7 +1829,7 @@ fn probe12(truth: &str, dir: &str) {
 fn main() {
     let mut args = std::env::args().skip(1);
     let config = args.next().expect("config");
-    #[cfg(feature = "fixed-point")]
+    #[cfg(feature = "cells-flow")]
     if config == "probe11" {
         let truth = args.next().unwrap();
         let dir = args.next().unwrap();
@@ -1851,7 +1851,7 @@ fn main() {
         probe10(&truth, &dir, &slot, &msg, &out);
         return;
     }
-    #[cfg(feature = "fixed-point")]
+    #[cfg(feature = "cells-flow")]
     if config == "probe8" {
         let probe = args.next().expect("probe7 output");
         let dir = args.next().expect("corpus dir");
@@ -1868,7 +1868,7 @@ fn main() {
         tones_of(&args.next().expect("message"));
         return;
     }
-    #[cfg(feature = "fixed-point")]
+    #[cfg(feature = "cells-flow")]
     if config == "probe6" {
         let wav = args.next().expect("wav");
         let (f, dt): (f32, f32) = (
@@ -1880,7 +1880,7 @@ fn main() {
         probe6(&wav, f, dt, &msg, resid.as_deref());
         return;
     }
-    #[cfg(feature = "fixed-point")]
+    #[cfg(feature = "cells-flow")]
     if config == "probe5" {
         let wav = args.next().expect("wav");
         let (f, dt): (f32, f32) = (
@@ -1895,28 +1895,28 @@ fn main() {
         probe5(&wav, f, dt, &msg, df, ddt);
         return;
     }
-    #[cfg(feature = "fixed-point")]
+    #[cfg(feature = "cells-flow")]
     if config == "probe4" {
         let list = args.next().expect("list.tsv");
         let dir = args.next().expect("corpus dir");
         probe4(&list, &dir);
         return;
     }
-    #[cfg(feature = "fixed-point")]
+    #[cfg(feature = "cells-flow")]
     if config == "probe3" {
         let truth = args.next().expect("truth.tsv");
         let dir = args.next().expect("corpus dir");
         probe3(&truth, &dir);
         return;
     }
-    #[cfg(feature = "fixed-point")]
+    #[cfg(feature = "cells-flow")]
     if config == "probe2" {
         let truth = args.next().expect("truth.tsv");
         let dir = args.next().expect("corpus dir");
         probe2(&truth, &dir);
         return;
     }
-    #[cfg(feature = "fixed-point")]
+    #[cfg(feature = "cells-flow")]
     if config == "probe" {
         let truth = args.next().expect("truth.tsv");
         let dir = args.next().expect("corpus dir");
@@ -1926,7 +1926,7 @@ fn main() {
     let (mut hits, mut extras, mut total, mut total_ms) = (0usize, 0usize, 0usize, 0f64);
     for path in args {
         let audio = load(&path);
-        #[cfg(feature = "fixed-point")]
+        #[cfg(feature = "cells-flow")]
         if let Some(m) = config.strip_prefix("cands:") {
             let slot = std::path::Path::new(&path)
                 .file_stem()
@@ -1942,55 +1942,55 @@ fn main() {
         let t0 = Instant::now();
         let msgs: Vec<String> = match config.split_once(':') {
             Some(("cells", name)) => {
-                #[cfg(feature = "fixed-point")]
+                #[cfg(feature = "cells-flow")]
                 {
                     cells(name, &audio)
                 }
-                #[cfg(not(feature = "fixed-point"))]
+                #[cfg(not(feature = "cells-flow"))]
                 {
                     let _ = name;
                     panic!("the cells flow needs --features fixed-point")
                 }
             }
             Some(("hybrid", spec)) => {
-                #[cfg(feature = "fixed-point")]
+                #[cfg(feature = "cells-flow")]
                 {
                     hybrid(spec, &audio)
                 }
-                #[cfg(not(feature = "fixed-point"))]
+                #[cfg(not(feature = "cells-flow"))]
                 {
                     let _ = spec;
                     panic!("hybrid needs --features fixed-point")
                 }
             }
             Some(("hybrid4", spec)) => {
-                #[cfg(feature = "fixed-point")]
+                #[cfg(feature = "cells-flow")]
                 {
                     hybrid4(spec, &audio)
                 }
-                #[cfg(not(feature = "fixed-point"))]
+                #[cfg(not(feature = "cells-flow"))]
                 {
                     let _ = spec;
                     panic!("hybrid4 needs --features fixed-point")
                 }
             }
             Some(("hybrid3", spec)) => {
-                #[cfg(feature = "fixed-point")]
+                #[cfg(feature = "cells-flow")]
                 {
                     hybrid3(spec, &audio)
                 }
-                #[cfg(not(feature = "fixed-point"))]
+                #[cfg(not(feature = "cells-flow"))]
                 {
                     let _ = spec;
                     panic!("hybrid3 needs --features fixed-point")
                 }
             }
             Some(("hybrid2", spec)) => {
-                #[cfg(feature = "fixed-point")]
+                #[cfg(feature = "cells-flow")]
                 {
                     hybrid2(spec, &audio)
                 }
-                #[cfg(not(feature = "fixed-point"))]
+                #[cfg(not(feature = "cells-flow"))]
                 {
                     let _ = spec;
                     panic!("hybrid2 needs --features fixed-point")

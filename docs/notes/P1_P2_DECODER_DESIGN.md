@@ -71,8 +71,8 @@ Host (x86-64), one thread pinned to a core, an idle machine (my runs and the rev
 vendored recordings (references `jt9` beta6) and ft8_lib's 38 `20m_busy` slots at 9fec6ca3 (references its lists): **1 338 reference messages**. `hits` = reference messages decoded,
 `extras` = decoded messages in no reference. The decode is deterministic: one run a configuration. **Scoring**: a per-slot set of normalised messages, so nothing is counted
 twice and a union of two stages cannot double-count. **The `<>` columns** normalise a hash `<...>` / `<CALL>` to one token on both sides: the cells flow prints `<...>` where
-7 reference lines carry a resolved hash, which scores 3-7 hits against the cells rows (0.2-0.5 points) in the plain columns. The faithful rows are the `fixed-point` build's, not the host's
-`Decoder<Ft8>`. `qso3_busy` instruction counts are one slot, callgrind, one thread (0.5 M of start-up).
+7 reference lines carry a resolved hash, which scores 3-7 hits against the cells rows (0.2-0.5 points) in the plain columns. **The faithful rows are the host's `Decoder<Ft8>`** (a `full,cells-flow` build; decoupling plan S5, 2026-11-30). The first version of this note measured them in a `fixed-point` build, which is not the host's pipeline
+(its coarse search runs on the old S3 flow's `u16` spectrogram: 393 of `jt9`'s 402, section 3); those rows are kept in 5.1's last paragraph. Every cells and hybrid row is **identical in the two builds** (11 configurations, same session). `qso3_busy` instruction counts are one slot, callgrind, one thread (0.5 M of start-up).
 
 ### 5.1 Recall, precision and cost, side by side
 
@@ -89,11 +89,12 @@ twice and a union of two stages cannot double-count. **The `<>` columns** normal
 | cells `sic3osd`, then the 6 strongest subtracted (plain low-pass, the cells' own places), a 2-pass cells stage (`hybrid4:3:6:lpfonly:2`) | 1 210 | 85 | 1 217 | 78 | 200 | 2 685 |
 | the same, all (about 20) subtracted | 1 221 | 86 | 1 226 | 81 | 229 | 2 821 |
 | the same, all subtracted with the place refined (`exact`), 1 pass | 1 213 | 98 | 1 220 | 91 | 846 | 10 062 |
-| faithful Fast / Normal / Deep, AP off | 1 116 / 1 245 / 1 299 | 28 / 86 / 117 | 1 116 / 1 247 / 1 300 | 28 / 84 / 116 | 110 / 372 / 594 | 1 360 / 3 912 / 7 455 |
+| faithful Fast / Normal / Deep, AP off (the host's pipeline) | 1 138 / 1 297 / 1 320 | 28 / 95 / 121 | 1 139 / 1 298 / 1 321 | 27 / 94 / 120 | 108 / 370 / 587 | 1 265 / 3 848 / 7 568 |
 
-(the `PROFILES.md` section 8 counts for the f32 faithful, 7 280 / 13 050 M for Normal / Deep, are 1.9 / 1.8 times the `fixed-point` build's here: the two are not the same pipeline.)
+The first version's faithful rows (the `fixed-point` build, same corpus, same machine): Fast / Normal / Deep 1 116 / 1 245 / 1 299 hits, 28 / 86 / 117 extras, 110 / 372 / 594 ms, 1 360 / 3 912 / 7 455 M: the host's pipeline finds **+22 / +52 / +21** more and costs about the same
+(the instruction counts differ by -7 % / -2 % / +2 %). The `PROFILES.md` section 8 counts for the f32 faithful, 7 280 / 13 050 M for Normal / Deep, are 1.9 / 1.7 times this build's: not reconciled (another slot or build; not checked).
 
-**Reading.** On this host, at one thread: the hybrid with a few faithful candidates reaches the recall of "cells plus subtraction" in **41 % of its time** with fewer extras
+**Reading (corrected 2026-11-30: against the host's faithful pipeline).** The first version found the hybrid *above* faithful Normal (1 266 against 1 245) at 72 % of its time; **that came from the weaker `fixed-point` faithful: against the host's, the largest hybrid is 31 hits *below* Normal (1 266 against 1 297) with 26 more extras (121 against 95), at 72 % of Normal's time (267 against 370 ms) and 67 % of its instructions (2.59 against 3.85 G)**. The hybrids sit on the cheap part of the same cost-recall curve (57 ms 1 143; 83 ms 1 205; 158 ms 1 243; 267 ms 1 266; Faithful Normal 370 ms 1 297; Deep 587 ms 1 320), and Normal continues it (+31 hits for +103 ms). Faithful Fast (108 ms, 1 138) is dominated by `p0_late` (57 ms, 1 143) and by every hybrid. What stands: the cheap hybrids reach the recall of "cells plus subtraction" faster. On this host, at one thread: the hybrid with a few faithful candidates reaches the recall of "cells plus subtraction" in **41 % of its time** with fewer extras
 (`10:0:2`: 1 205 / 83 ms against 1 210 / 200 ms), and the 10 + 10 hybrid beats it on hits and on time (1 243 / 158 ms). The instruction counts of the two agree (2.59 G and 2.69 G for the
 largest of each). **Cost and recall do not argue against the hybrid; the argument against it is the structure of section 3.** The ratio of an ARM core's cost for the faithful f32
 pipeline against the cells flow's fixed-point one is **not measured** and could change this.
@@ -106,7 +107,7 @@ The references split by their first word: `CQ` 481, the rest 857 (replies, repor
 |---|---|---|
 | cells `p0_window` | 71.9 % | 71.6 % (614 / 857) |
 | cells `p0_late` | 87.1 % | 84.5 % |
-| faithful Fast / Normal / Deep | 83.8 / 92.5 / 95.8 % | 83.2 / 93.3 / 97.8 % |
+| faithful Fast / Normal / Deep (the host's) | 85.0 / 95.8 / 97.7 % | 85.1 / 97.5 / 99.2 % |
 
 The window path alone reaches about 72 % of the addressed messages: a reply deadline cannot rest on it alone. The QSO-context AP at the partner's place is `PI3_JT9_GAP.md` sections 22-25.
 
@@ -141,11 +142,11 @@ keep everything but the subtractor fixed (light-subtract all decodes at 8 kHz, t
 Subtraction alone: about 2.3-3.8 ms a signal on the host (warm; a fixed part of about 5 ms a slot is in the first call of each slot; the per-signal figure of the first, loaded run is not repeated idle), about 27 M instructions
 after the one-off 93 M of FFT planning. **The late stage as a whole** (the second cells decode included) costs +91 ms a slot over `sic3osd`, +1.27 G instructions (+90 %): the subtraction is 13 ms of it.
 Two extrapolations to a Pi 3B disagree: instructions (`PROFILES.md` section 8, 1.0-1.5 ns an instruction) give 2.7-4.0 s for the whole `hybrid4:3:6:lpfonly:2`; the host's wall time (200 ms a slot, 25-40 times) gives 5-8 s.
-Which is nearer is unknown (an ARM run decides it); on a 32-bit Cortex-A9 `rustc` offers NEON only as an unstable feature (`MANUAL_SERVE.md`), so the FFT-heavy subtraction would be scalar. `PI3_JT9_GAP.md` section 13 measured 1.07 times from four threads for the **faithful** pipeline (it concluded the hybrid must cost less than the faithful pipeline and that the application deals candidates out to the cores); for the cells flow it is not measured.
+Which is nearer is unknown (an ARM run decides it); on a 32-bit Cortex-A9 `rustc` offers NEON only as an unstable feature (`MANUAL_SERVE.md`), so the FFT-heavy subtraction would be scalar. `PI3_JT9_GAP.md` section 13 measured 1.07 times from four threads for the **faithful** pipeline (the `fixed-point` build's, before 2026-11-30's re-measurement) (it concluded the hybrid must cost less than the faithful pipeline and that the application deals candidates out to the cores); for the cells flow it is not measured.
 
 ## 6. What follows
 
-1. **The recommendation of the first version is withdrawn.** On cost and recall at the host, the hybrid is better than the cells-plus-subtraction composition; the case against the hybrid is structural.
+1. **The recommendation of the first version is withdrawn.** On cost and recall at the host, the cheap hybrids are better than the cells-plus-subtraction composition; the case against the hybrid is structural. **Re-measured against the host's faithful pipeline (2026-11-30): the hybrid no longer beats faithful Normal on recall** (1 266 against 1 297); it is a cheaper point on the same curve, at 72 % of the time, and the question for a class is where on the curve its time budget ends, not which composition is better. For a P2 (the Pi 3B) the faithful Normal at about 370 ms a slot on this host is 25-40 times that on the Pi by the section 5.5 extrapolations (9-15 s), which is why the cheap end of the curve is the question: that is unchanged, and unmeasured on ARM.
 2. **The design question is not "which composition" but "what are the stages, and which of their choices are values."** If the stages (search, cell / spectrogram representation, BP kind, OSD, subtraction, number of passes) were
    parameters of one pipeline, the hybrid, the cells-only flow and the faithful pipeline would be **schedules over it** (for a class: a window schedule, a late schedule), and the cost-recall trade-off would be a choice of schedule. The decoupling plan's
    S1-S5 (the BP kind as a value, the step as a value, additive features) are steps in that direction; they were planned to make the hybrid buildable, and they would stay useful on this reading.
@@ -156,7 +157,7 @@ Which is nearer is unknown (an ARM run decides it); on a 32-bit Cortex-A9 `rustc
 
 ## 7. Open, and not done
 
-No Pi / A9 run (every Pi figure is an extrapolation); Deep's remaining gain (the faithful pass's own decode) is not decomposed; the hybrid on a `sic3osd` first stage; the control of 5.4; **a precision set**: of the 18 extras the late stage of
+No Pi / A9 run (every Pi figure is an extrapolation); the faithful rows were re-measured once (2026-11-30) after the first version's review, with one run a configuration; Deep's remaining gain (the faithful pass's own decode) is not decomposed; the hybrid on a `sic3osd` first stage; the control of 5.4; **a precision set**: of the 18 extras the late stage of
 `hybrid4:3:99:lpfonly:2` adds over `sic3osd` (the reviewer's count, re-checked: 86 against 68), 11 are also extras of faithful Normal or Deep (probably gaps in the reference lists), 7 are unattested (for example `b_03 CQ RX3ASQ KO95`, `b_38 <...> ZY50Y 73`), and for the 38 `b_*` slots an extra cannot tell a phantom from a missing reference line;
 `CLAUDE.md` section 2.5 asks for the precision side with every recall figure, and a noise-only / attested guard must exist before any new stage does. One corpus. The cells baseline drifted (1 143 here, 1 169 in an older note; the `d` floor of issue #765, the AP rung: not traced). Intent of the time (section 3's causes): not checked with the owner.
 
@@ -183,7 +184,7 @@ Every table number matched the raw files; the scoring and the subtraction's inpu
 ```sh
 git clone https://github.com/kgoba/ft8_lib && git -C ft8_lib checkout 9fec6ca3      # MIT; the 38 busy slots and their lists
 python3 scripts/cands-corpus.py slots ft8_lib                                         # a_* (22) and b_* (38) are the 60 slots
-cargo build --release -p mfsk-core --features full,fixed-point,internal-testing --example pi3_sweep
+cargo build --release -p mfsk-core --features full,cells-flow,internal-testing --example pi3_sweep      # the host's faithful; `full,fixed-point` gives the first version's
 cd slots && RAYON_NUM_THREADS=1 taskset -c 2 ../target/release/examples/pi3_sweep <config> a_*.wav b_*.wav     # last line `T <decodes> <hits> <extras> <ms>`
 # configs: cells:p0_window  cells:p0_late  cells:sic1osd|sic2osd|sic3osd|sic5osd  fast:off  normal:off  deep:off
 #          hybrid2:10:0:2  hybrid2:10:10:2:near30  hybrid2:30:30:2:known     (the faithful pass on the cells flow's failed candidates)
