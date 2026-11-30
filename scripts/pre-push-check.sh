@@ -159,6 +159,7 @@ RUSTFLAGS="-D warnings" MFSK_REQUIRE_CORPUS=1 cargo test -p mfsk-core --release 
   --test cells_flow_accuracy \
   --test cells_worker_reuse \
   --test cells_ap \
+  --test cells_backend_parity \
   --test ft4_cells \
   --test ft4_cells_alloc
 # The fixed-point *unit* tests (`--lib`: `coarse_lib`'s `carrier_scores_are_the_scores_at_every_position`, the cells flow's) exist only under `fixed-point`, which no CI job

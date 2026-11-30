@@ -536,3 +536,64 @@ fn ft4_cells_search_top_n_equals_the_full_search() {
         }
     }
 }
+
+#[path = "common/snapshot.rs"]
+mod snapshot;
+
+/// T3 of `docs/notes/FIXED_POINT_DECOUPLING_PLAN.md` for FT4: `Ft4CellsOptions::p0()`'s decodes, bit for bit, on the vendored
+/// recording and six synthesised busy slots, recorded **before** the plan's first change. The plan's steps (the FT8 staircase's BP
+/// kind, step and xsnr2 made values; the feature split, which moves `demux_pair` and the 16-bit planner) must leave every row as it
+/// is. **Fails if** the FT4 cells flow decodes anything differently; seen to fail once (2026-11-30) with `nsync_gate` 11 -> 10.
+/// `MFSK_SNAPSHOT_WRITE=1` rewrites `tests/fixtures/ft4_cells_rows.tsv`.
+#[test]
+fn ft4_cells_decode_as_recorded() {
+    const CALLS: [&str; 8] = [
+        "K1ABC", "W9XYZ", "N2DEF", "KA1GHI", "WB4JKL", "AA5MNO", "KD6PQR", "W7STU",
+    ];
+    const GRIDS: [&str; 8] = [
+        "FN42", "EN61", "FN20", "FN31", "EM73", "EM12", "DM79", "CN87",
+    ];
+    let opts = Ft4CellsOptions::p0();
+    let mut rows = Vec::new();
+    let path = common::corpus::golden_path_or_upstream(
+        "ft4/000000_000002.wav",
+        Some("FT4/000000_000002.wav"),
+    )
+    .expect("the vendored golden/ft4 recording");
+    let raw = common::load_wav_i16_opt(&path).expect("12 kHz mono PCM-16");
+    let mut audio = vec![0i16; 90_000];
+    let n = raw.len().min(audio.len());
+    audio[..n].copy_from_slice(&raw[..n]);
+    rows.extend(
+        decode_slot(&audio, &opts)
+            .iter()
+            .map(|r| snapshot::row("ft4_cells_p0", "000000_000002", r)),
+    );
+    for seed in 0..6u64 {
+        let texts: Vec<String> = (0..8)
+            .map(|i| format!("CQ {} {}", CALLS[(i + seed as usize) % 8], GRIDS[i]))
+            .collect();
+        let stations: Vec<(&str, f32, usize, f32)> = texts
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let f = 400.0 + 290.0 * i as f32 + 13.0 * seed as f32;
+                let off = ((seed as usize) * 331 + i * 97) % 2400;
+                (t.as_str(), f, off, 1000.0)
+            })
+            .collect();
+        let slot = mixture(&stations, sigma_for(1000.0, -15.0 + seed as f32), seed);
+        rows.extend(
+            decode_slot(&slot, &opts)
+                .iter()
+                .map(|r| snapshot::row("ft4_cells_p0", &format!("synth{seed}"), r)),
+        );
+    }
+    snapshot::check(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/ft4_cells_rows.tsv"
+        ),
+        &rows,
+    );
+}

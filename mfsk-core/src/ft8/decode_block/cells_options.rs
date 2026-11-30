@@ -58,6 +58,9 @@ pub struct CellsOptions {
     pub gate: Option<&'static BpGate>,
     pub osd: OsdOptions,
     pub sic: Option<SicOptions>,
+    /// The faithful ladder's AP step on a candidate the staircase fails (the blind CQ pass; [`CellsWorker::with_ladder_ap`]).
+    /// `false` in every preset: the board's flow. A host build (`fft-rustfft`) used to run it whatever this said.
+    pub ladder_ap: bool,
 }
 
 impl SicOptions {
@@ -92,6 +95,12 @@ impl CellsOptions {
         self
     }
 
+    /// This configuration with the faithful ladder's AP step on or off ([`ladder_ap`](Self::ladder_ap)).
+    pub const fn with_ladder_ap(mut self, ladder_ap: bool) -> Self {
+        self.ladder_ap = ladder_ap;
+        self
+    }
+
     /// This configuration with the subtraction passes `sic` (or none).
     pub const fn with_sic(mut self, sic: Option<SicOptions>) -> Self {
         self.sic = sic;
@@ -105,6 +114,7 @@ impl CellsOptions {
         gate: None,
         osd: OsdOptions::Off,
         sic: None,
+        ladder_ap: false,
     };
 
     /// The CoreS3's **window path** (decodes before the reply deadline): 30 candidates, the `d` floor, `CELLS_GATE_OSD`, the OSD deferred and capped at 6 of the slot's attempts, seeds `a` and `d`.
@@ -118,6 +128,7 @@ impl CellsOptions {
                 k: 6,
             },
             sic: None,
+            ladder_ap: false,
         }
     }
 
@@ -153,6 +164,7 @@ impl<'a> CellsWorker<'a> {
             .with_gate(options.gate)
             .with_osd_seeds(options.seeds())
             .with_osd_deferred(matches!(options.osd, OsdOptions::Capped { .. }))
+            .with_ladder_ap(options.ladder_ap)
     }
 }
 

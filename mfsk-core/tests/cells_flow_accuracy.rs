@@ -121,6 +121,9 @@ fn the_plain_flow_reports_jt9s_snr_dt_and_frequency() {
         .unwrap()
     });
     report("plain flow, 30 candidates, OSD off", &e);
+    // The board's flow (no ladder AP step): 260. Until S4 of `docs/notes/FIXED_POINT_DECOUPLING_PLAN.md` (2026-11-30) a
+    // `fft-rustfft` build also ran the blind-CQ AP step on every cells candidate that failed, which the board does not, and
+    // matched 264: the four more were `CQ` calls in websdr_test6, _test9, _test11, _test12, all `jt9`'s, no extra added.
     assert!(e.matched >= 260, "recall of jt9's: {}", e.matched);
     let (m, sd, mx) = stat(&e.snr);
     assert!(m.abs() <= 0.5, "SNR mean error {m}");
@@ -150,7 +153,12 @@ fn the_sic_flow_reports_them_too() {
         .unwrap()
     });
     report("SIC 2 passes, 30 candidates, OSD off", &e);
-    assert!(e.matched >= 300, "recall of jt9's: {}", e.matched);
+    // 297: the board's flow. **Moved from 300 on 2026-11-30** (S4 of `docs/notes/FIXED_POINT_DECOUPLING_PLAN.md`): 300 was
+    // measured on the host, whose build then ran the blind-CQ AP step (`iaptype` 1) on every failed cells candidate and
+    // matched 302; with the step off, as on the board, 297. The five were `CQ N2BJ EN61`, `CQ S57NCP JN76`, `CQ G4IJC JO02`,
+    // `CQ DK2TS JO31`, `CQ DO1FPI JN58`, all in `jt9`'s list; the extras were 4 either way. The step is
+    // `CellsOptions::ladder_ap`, off in every preset.
+    assert!(e.matched >= 297, "recall of jt9's: {}", e.matched);
     let (m, sd, mx) = stat(&e.snr);
     assert!(m.abs() <= 0.5, "SNR mean error {m}");
     assert!(sd <= 2.6, "SNR error SD {sd}");
