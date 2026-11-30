@@ -129,9 +129,10 @@ fn row_match(a: &str, b: &str, t: &Tol) -> bool {
     })
 }
 
-/// Panic unless `got` is `want` line for line; `what` names the reference in the message.
+/// Panic unless `got` is `want` line for line, the float columns within [`tol`] ([`rows_match`]: the same limits as [`check`], so a runner whose rounding is a
+/// last bit away from the machine that wrote the rows does not fail; `MFSK_SNAPSHOT_STRICT` makes it exact); `what` names the reference in the message.
 pub fn compare(what: &str, want: &str, got: &str) {
-    if want == got {
+    if rows_match(want, got) {
         return;
     }
     let w: Vec<&str> = want.lines().collect();
