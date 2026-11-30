@@ -103,7 +103,7 @@ same parts ([`UVPACKET.md`](https://github.com/jl1nie/mfsk-core/blob/main/docs/r
 ```toml
 # Cargo.toml
 [dependencies]
-mfsk-core = { version = "0.16", features = ["ft8", "ft4"] }
+mfsk-core = { version = "0.17", features = ["ft8", "ft4"] }
 ```
 
 Changes land on `main` as they merge; crates.io releases follow every two

@@ -98,7 +98,7 @@ MSK144 はまだ表にありません。以前に本物の `jt9` と比べたと
 ```toml
 # Cargo.toml
 [dependencies]
-mfsk-core = { version = "0.16", features = ["ft8", "ft4"] }
+mfsk-core = { version = "0.17", features = ["ft8", "ft4"] }
 ```
 
 変更はマージされ次第 `main` に入り、crates.io へのリリースは2週間ごとです。リリース前の修正が
