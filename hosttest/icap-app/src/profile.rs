@@ -620,20 +620,22 @@ pub const GATE_KEEP: usize = 30;
 /// `icap-profile --no-osd`: the S3 flows (`run_slot_s3`, `_sic`, `_cells`) run without the OSD fallback, as the board ships (`S3_GATE_OSD_ABLATION.md`).
 pub static NO_OSD: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
-/// The S3's own flow (`V9`: `S3_GATE_OSD_ABLATION.md`) on audio at `rate`: the gate from the audio (candidates by hard sync, the first
-/// `max_cand`), `fine_sync_at`, block-0 refine, stage 3 with OSD, all in the fixed-point numeric path and the f32 Goertzel
-/// the boards run (no FIR baseband). `Hz8000` reads the radio's 8 kHz as it is. Fixed-point build only.
+/// [`run_slot_s3`]'s decodes in full (the `DecodeResult`s, not the unpacked texts), with the OSD fallback on or off: what the
+/// embedded snapshot (`tests/embedded_rows_snapshot.rs`) records bit for bit.
 #[cfg(feature = "fixed-point")]
-pub fn run_slot_s3(slot: &[i16], rate: Ft8Rate, max_cand: usize) -> Run {
+pub fn s3_results(
+    slot: &[i16],
+    rate: Ft8Rate,
+    max_cand: usize,
+    osd: bool,
+) -> Vec<mfsk_core::ft8::decode::DecodeResult> {
     use mfsk_core::engine::scalar::Cmplx;
     use mfsk_core::ft8::decode_block::{
         DEFAULT_Q_THRESH, SymMask, fill_symbol_spectra_goertzel_at, fine_sync_at,
         process_candidates_into_with_cs_scratch_tuned_with_fill, refine_candidates_into_at,
     };
-    let base = heap::reset_peak();
-    let t = Instant::now();
     let osd_on = DecodeDepth {
-        osd: !NO_OSD.load(core::sync::atomic::Ordering::Relaxed),
+        osd,
         ..DecodeDepth::EMBEDDED
     };
     let keep = GATE_KEEP.max(max_cand);
@@ -651,7 +653,7 @@ pub fn run_slot_s3(slot: &[i16], rate: Ft8Rate, max_cand: usize) -> Run {
     let refined = refine_candidates_into_at(slot, rate, cands, max_cand);
     let mut cs_scratch: Box<[[Cmplx<f32>; 8]; 79]> =
         vec![[Cmplx::<f32>::default(); 8]; 79].try_into().unwrap();
-    let out = process_candidates_into_with_cs_scratch_tuned_with_fill(
+    process_candidates_into_with_cs_scratch_tuned_with_fill(
         slot,
         refined,
         osd_on,
@@ -661,6 +663,21 @@ pub fn run_slot_s3(slot: &[i16], rate: Ft8Rate, max_cand: usize) -> Run {
         |cs, cand, mask: SymMask| {
             fill_symbol_spectra_goertzel_at(cs, slot, rate, cand.freq_hz, cand.dt_sec, mask)
         },
+    )
+}
+
+/// The S3's own flow (`V9`: `S3_GATE_OSD_ABLATION.md`) on audio at `rate`: the gate from the audio (candidates by hard sync, the first
+/// `max_cand`), `fine_sync_at`, block-0 refine, stage 3 with OSD, all in the fixed-point numeric path and the f32 Goertzel
+/// the boards run (no FIR baseband). `Hz8000` reads the radio's 8 kHz as it is. Fixed-point build only.
+#[cfg(feature = "fixed-point")]
+pub fn run_slot_s3(slot: &[i16], rate: Ft8Rate, max_cand: usize) -> Run {
+    let base = heap::reset_peak();
+    let t = Instant::now();
+    let out = s3_results(
+        slot,
+        rate,
+        max_cand,
+        !NO_OSD.load(core::sync::atomic::Ordering::Relaxed),
     );
     let ms = t.elapsed().as_secs_f64() * 1e3;
     let peak_heap = heap::peak().saturating_sub(base);
