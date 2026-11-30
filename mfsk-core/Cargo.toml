@@ -92,15 +92,19 @@ dotprod-extern = []
 # `decode_block_into` produce a completely different spec /
 # coarse_sync ranking / pass1 candidates from S3 wav_sim (e.g. 4 vs 7
 # decodes on qso3_busy single-pass). Coupling them removes the trap.
-# **2026-11-30 (`docs/notes/FIXED_POINT_DECOUPLING_PLAN.md` S5): `fixed-point` is the umbrella of two finer features**, kept as the name the boards and
-# the documentation use (the boards' `Cargo.toml` are unchanged):
+# **2026-12-01 (`docs/notes/FIXED_POINT_DECOUPLING_PLAN.md` S5): `fixed-point` is the cells flows, and `old-s3-flow` is deprecated.**
 #   - `cells-flow`:  the FT8 and FT4 cells flows (8 kHz, half-dB byte cells, `ft8dec`'s streaming subtraction), the integer front end they read.
-#   - `old-s3-flow`: the old S3 flow's entries (12 kHz `sync8` / Goertzel) and the representation only it reads (`SpecCell = u16`, the `i16`
-#     spectrogram, the sliding sums, `CellScale`); implies `nstep-half` and `cells-flow` (its 8 kHz gated search is the cells flows' `coarse_lib`).
-#     **Not additive**: it changes what `decode_block*` and `Decoder<Ft8>` compute (the spectrogram's number type, the step), so it is the boards'
-#     feature, not a host's. `cells-flow` alone is additive: a host build `full,cells-flow` has the faithful pipeline unchanged
-#     (`ft8_real_recordings_vs_jt9`: 24 of 24) beside the cells flows.
-fixed-point  = ["cells-flow", "old-s3-flow"]
+#     **Additive**: a host build `full,cells-flow` has every function it had before, with the same results (the faithful pipeline,
+#     `ft8_real_recordings_vs_jt9` 24 of 24, and the 8 kHz low-memory entries), beside the cells flows.
+#   - `fixed-point = ["cells-flow"]`: the name an application asks for ("the integer pipeline"), e.g. `mfsk-serve`. It used to mean
+#     `cells-flow` + `old-s3-flow` (the boards' build); a board that needs the old flow now names `old-s3-flow` too.
+#   - `old-s3-flow` (**DEPRECATED**, to be removed with the old S3 flow: `PROFILES.md` section 9, D6 / D7; Cargo has no way to warn on a
+#     feature, so this comment, the CHANGELOG and `DEV_CHECKS.md` say it): the old S3 flow's choices and representation, which only the
+#     StickS3 / Core2 / CoreS3 boards and the `embedded-host` tests build: the `u16` `SpecCell`, the `i16` spectrogram, the sliding sums,
+#     `CellScale`, and at 8 kHz the Hann windows and `ft8_lib`'s search in `coarse_sync_gated` / `decode_block_low_mem` / the Goertzel
+#     (a **different result** from the f32 build's for the same call, by design). Implies `nstep-half` and `cells-flow` (its 8 kHz gated
+#     search is the cells flows' `coarse_lib`). **Not additive.**
+fixed-point  = ["cells-flow"]
 cells-flow   = []
 old-s3-flow  = ["nstep-half", "cells-flow"]
 
@@ -116,12 +120,13 @@ old-s3-flow  = ["nstep-half", "cells-flow"]
 # which is why neither adopted `fixed-point` — FT8's own BP had never
 # been checked.
 #
-# What `fixed-point` still buys is memory, and that is the spectrogram
-# (`SpecCell = u16`, 702 -> 351 KB), not this. So the two are now
+# What the integer build buys is memory, and that is the spectrogram
+# (`SpecCell = u16`, 702 -> 351 KB; `old-s3-flow`), not this. So the two are now
 # separate: turn this on to get the i16 BP scratch (~12 KB against
 # ~24 KB in f32) if a target is that tight, and leave it off
 # otherwise.
-fixed-point-llr = ["fixed-point"]
+# Implies the old flow (2026-12-01): the Q11i16 BP is the old S3 flow's LLR type (`fixed-point` alone is the cells flows now, which run f32 LLRs).
+fixed-point-llr = ["fixed-point", "old-s3-flow"]
 
 # Halve coarse_sync time-axis resolution (NSTEP = NSPS/2 instead of
 # NSPS/4 = WSJT-X reference). Embedded targets enable this — at NSPS/4

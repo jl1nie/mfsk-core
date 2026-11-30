@@ -200,7 +200,8 @@ impl Ft8Rate {
 
     /// Whether the **stage-3 symbol DFT** (the Goertzel of `fill_symbol_spectra_goertzel_at`) weights its window with a Hann window
     /// over two symbols (`2 x nsps` samples centred on the symbol) instead of leaving it rectangular over the symbol: `Hz8000` in
-    /// the `fixed-point` build only (the numeric path the boards ship, and the one it was measured in), the same rate and build as
+    /// the `old-s3-flow` build only (the numeric path the boards ship, and the one it was measured in; **not `cells-flow`: the cells flow reads its symbols from
+    /// the half-dB cells and never calls this DFT, so keying it on `cells-flow` changed the public `fill_symbol_spectra_goertzel_at` of a `full,cells-flow` build**), the same rate and build as
     /// [`coarse_hann_2t`](Self::coarse_hann_2t), whose frame it matches.
     ///
     /// **A deliberate divergence from WSJT-X** (`ft8b.f90:153-161`: `cs(0:7,k)=csymb(1:8)/1e3`, the symbol's 32 samples of the 200 Hz
@@ -215,8 +216,7 @@ impl Ft8Rate {
     /// these cells: a tone of one symbol in the window has 0.82 of its rectangular amplitude (power 0.67) and noise 0.75 of its
     /// power, which would put it about 0.5 dB low (**computed, not measured**; the neighbours' tones leak in and move it).
     pub(super) const fn symbol_hann_2t(self) -> bool {
-        cfg!(any(feature = "cells-flow", feature = "old-s3-flow"))
-            && matches!(self, Ft8Rate::Hz8000)
+        cfg!(feature = "old-s3-flow") && matches!(self, Ft8Rate::Hz8000)
     }
 
     /// The cells flow's step between frames, samples: `NSPS / 2` (80 ms) at either rate, always. Its own value rather than

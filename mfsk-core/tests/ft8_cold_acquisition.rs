@@ -34,7 +34,7 @@
 //! cargo test -p mfsk-core --features full --release \
 //!     --test ft8_cold_acquisition -- --nocapture
 //! ```
-#![cfg(all(feature = "fft-rustfft", not(feature = "fixed-point")))]
+#![cfg(all(feature = "fft-rustfft", not(feature = "old-s3-flow")))]
 
 use std::time::Instant;
 

@@ -21,7 +21,7 @@
 //!     --test ft8_no_nsym3_sweep \
 //!     -- --include-ignored --nocapture
 //! ```
-#![cfg(all(feature = "fft-rustfft", feature = "fixed-point"))]
+#![cfg(all(feature = "fft-rustfft", feature = "old-s3-flow"))]
 
 use std::collections::BTreeSet;
 use std::path::Path;

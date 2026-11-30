@@ -61,7 +61,7 @@ num-complex = { version = "0.4", default-features = false }
 # as the CoreS3, so the same reasoning applies — see that crate's
 # `Cargo.toml` for the measurement, and `mfsk-core/Cargo.toml` for
 # what the flag trades.
-mfsk-core = { path = "../../mfsk-core", default-features = false, features = ["alloc", "std", "ft8", "fft-extern", "fixed-point", "fixed-point-llr", "profile-coarse", "nstep-half", "internal-testing", "hash-table-small"] }
+mfsk-core = { path = "../../mfsk-core", default-features = false, features = ["alloc", "std", "ft8", "fft-extern", "fixed-point", "old-s3-flow", "fixed-point-llr", "profile-coarse", "nstep-half", "internal-testing", "hash-table-small"] }
 
 embedded-shared = { path = "../embedded-shared" }
 # Core2 has no native USB-Serial-JTAG — disable that feature so

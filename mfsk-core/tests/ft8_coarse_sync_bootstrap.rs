@@ -35,7 +35,7 @@ use std::path::Path;
 
 use mfsk_core::engine::sync::{SyncCandidate, bootstrap_dt_median};
 use mfsk_core::ft8::decode::DecodeDepth;
-#[cfg(not(feature = "fixed-point"))]
+#[cfg(not(feature = "old-s3-flow"))]
 use mfsk_core::ft8::decode_block::coarse_sync;
 use mfsk_core::ft8::decode_block::{coarse_sync_with_lag, compute_spectrogram, decode_block};
 
@@ -79,7 +79,7 @@ fn median(mut xs: Vec<f32>) -> Option<f32> {
 /// improved: median |Δ| 0.140 -> 0.080 s, files over 130 ms 11 -> 9
 /// (the old grid's coarse DT carried an 80 ms bias). 180 ms is the new
 /// worst case here plus the same small margin.
-#[cfg(not(feature = "fixed-point"))]
+#[cfg(not(feature = "old-s3-flow"))]
 const BOOTSTRAP_MAX_DELTA_SEC: f32 = 0.180;
 
 /// `fixed-point`'s `coarse_sync` quantises candidate magnitudes
@@ -92,7 +92,7 @@ const BOOTSTRAP_MAX_DELTA_SEC: f32 = 0.180;
 /// f32 on the same fixture). Empirical worst case here is 116 ms
 /// (`qso3_busy.wav`); 130 ms keeps a similar small margin to the f32
 /// budget above.
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 const BOOTSTRAP_MAX_DELTA_SEC: f32 = 0.130;
 
 /// ±lag window the bootstrap estimator's candidate list is built at.
@@ -160,7 +160,7 @@ fn bootstrap_dt_median_top5_matches_confirmed() {
 /// +0.119 s). That is a coincidence of one recording's quantisation,
 /// not a property to rely on — the pinned window is still correct on
 /// that path, which is why `check_one` uses it unconditionally.
-#[cfg(not(feature = "fixed-point"))]
+#[cfg(not(feature = "old-s3-flow"))]
 #[test]
 fn bootstrap_dt_median_is_invalid_over_the_wide_decode_window() {
     let audio = load_wav_i16(Path::new(asset_path!("qso3_busy.wav")));

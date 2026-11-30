@@ -116,7 +116,7 @@ fn embedded_driver_phase_response() {
 
     println!(
         "driver: single-pass, no subtraction (cfg(not(fft-rustfft)))  numeric: {}",
-        if cfg!(feature = "fixed-point") {
+        if cfg!(feature = "old-s3-flow") {
             "fixed-point"
         } else {
             "f32"

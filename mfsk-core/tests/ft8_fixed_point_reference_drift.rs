@@ -60,7 +60,7 @@ const WAVS: &[(&str, &str)] = &[
 
 /// The build this is running in, for the reader of the two outputs.
 fn matrix() -> &'static str {
-    if cfg!(feature = "fixed-point") {
+    if cfg!(feature = "old-s3-flow") {
         "fixed-point (implies nstep-half: N_TIME 184, NSSY 2)"
     } else {
         "f32 (quarter-step grid: N_TIME 372, NSSY 4)"

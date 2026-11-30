@@ -1313,7 +1313,9 @@ pub fn coarse_sync_gated<A: PcmSource>(
     } = *search;
     let _stage = crate::ft8::stage_timing::scope(crate::ft8::stage_timing::Stage::CoarseSync);
     // `ft8_lib`'s statistic at 8 kHz in the fixed-point build (`Ft8Rate::coarse_ft8lib`); `sync_min` is `sync8`'s scale and is not read
-    #[cfg(any(feature = "cells-flow", feature = "old-s3-flow"))]
+    // `old-s3-flow` only: the cells flow has its own entries (`coarse_sync_gated_cells`, `search_cells`) and this public one keeps `sync8` in a
+    // `cells-flow` build, so adding the feature to a `full` build changes nothing here (`cells-flow` is additive).
+    #[cfg(feature = "old-s3-flow")]
     if rate.coarse_ft8lib() {
         return super::coarse_lib::search(
             src,

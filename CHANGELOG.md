@@ -2,11 +2,11 @@
 
 ## Unreleased
 
-### `cells-flow` and `old-s3-flow`: `fixed-point` is their umbrella, and the faithful FT8 pipeline can sit beside the cells flows (host; additive feature)
+### `fixed-point` is now the cells flows (`cells-flow`, additive); `old-s3-flow` (the boards' old flow) is deprecated (**feature change**; host and boards)
 
-- **What**: new features `cells-flow` (the FT8 and FT4 cells flows and the integer front end they read; **additive**) and `old-s3-flow` (the old S3 flow's entries and the representation only it reads: the `u16` spectrogram, the sliding sums; implies `nstep-half` and `cells-flow`; not additive). `fixed-point = [cells-flow, old-s3-flow]`: every board's `Cargo.toml` is unchanged and a `fixed-point` build decodes as before. Step S5 of `FIXED_POINT_DECOUPLING_PLAN.md`; the cells flows' tests now gate on `cells-flow`.
-- **Measured**: in `full,cells-flow` the faithful pipeline is the host's: `ft8_real_recordings_vs_jt9` 24 of 24 (12 of 24 under `fixed-point`), the cells flows' tests pass with the counts of `fixed-point`; a `fixed-point` build is unchanged (FT8 floors, `--lib` 867, the T3 rows, the no-`fft-rustfft` driver). A compile-time check keeps `SpecCell` `f32` without `old-s3-flow`; pre-push and CI build and test `cells-flow`.
-- **Not measured**: any board flashed after this change.
+- **What**: `fixed-point = ["cells-flow"]`. `cells-flow` (the FT8 / FT4 cells flows and the integer front end they read) is **additive**: with it added to `full` every function keeps its results (the faithful pipeline is the host's, `ft8_real_recordings_vs_jt9` 24 of 24, and the beside-it 8 kHz entries are unchanged), so `mfsk-serve` or any host can take the cells flows without changing what it did not ask for. **`old-s3-flow` (new, deprecated)** is what `fixed-point` used to add: the `u16` spectrogram, the sliding sums, and at 8 kHz the Hann windows and `ft8_lib`'s search in `coarse_sync_gated` / `decode_block_low_mem` / the Goertzel; implies `nstep-half` and `cells-flow`; not additive; to go with the old S3 flow (`PROFILES.md` section 9). **A build that used `fixed-point` for the old flow must now name `old-s3-flow` too**: the four board crates and `embedded-shared` do (their decodes are bit for bit as before), `embedded-host`'s `fixed-point` still means the boards' build. Step S5 of `FIXED_POINT_DECOUPLING_PLAN.md`.
+- **Measured**: the whole `mfsk-core` suite in `full,cells-flow`: every test that passes in `full` passes (1 442), 100 more run (the cells flows'); before the two 8 kHz choices were keyed to `old-s3-flow` a public 8 kHz function changed under the feature (found by a reviewer; `ft8_rate_8k`). Unchanged under the boards' build (`fixed-point` + `old-s3-flow`): the FT8 floors, `--lib`, the T3 rows, the no-`fft-rustfft` driver.
+- **Not measured**: a board flashed after this change; `cargo check` of the four board crates is the check so far.
 
 ### `fft-rustfft` + `fixed-point` builds: FT8 reports WSJT-X's xsnr2 SNR and applies its gate again (host; **behaviour change** for `Decoder<Ft8>` and the host's `decode_block*` there)
 

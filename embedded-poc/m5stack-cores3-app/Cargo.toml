@@ -345,7 +345,7 @@ num-complex = { version = "0.4", default-features = false }
 # renders `<...>` again. Not yet measured on air; count
 # `<...>`-bearing decodes per slot the way `decode_pipeline.rs`
 # already does before relying on it.
-mfsk-core = { path = "../../mfsk-core", default-features = false, features = ["alloc", "std", "ft8", "ft4", "fft-extern", "fixed-point", "profile-coarse", "nstep-half", "internal-testing", "hash-table-small"] }
+mfsk-core = { path = "../../mfsk-core", default-features = false, features = ["alloc", "std", "ft8", "ft4", "fft-extern", "fixed-point", "old-s3-flow", "profile-coarse", "nstep-half", "internal-testing", "hash-table-small"] }
 
 # Shared decode-pipeline layer (streaming, dual_core, stage1_inc, esp_dsp_fft).
 embedded-shared = { path = "../embedded-shared", features = ["aes3", "ft4-bench"] }
