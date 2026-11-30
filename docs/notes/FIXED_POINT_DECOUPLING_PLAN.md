@@ -126,7 +126,7 @@ Branch `claude/happy-fermat-v2tzsm`, on `main` at 8594e1e. Done and pushed: the 
 
 | test | now | becomes green at |
 |---|---|---|
-| T3 `hosttest/icap-app/tests/embedded_rows_snapshot.rs` (1 293 FT8 rows), `ft4_cells_decode_as_recorded` (59) | green | (must stay green) |
+| T3 `hosttest/icap-app/tests/embedded_rows_snapshot.rs` (1 293 FT8 rows), `ft4_cells_decode_as_recorded` (60: 59 at `nsync > 11`, one row added at P0's gate 10, `1ac11e7`) | green | (must stay green) |
 | T1 `ft8_real_recordings_vs_jt9.rs` in `full` | green (24) | |
 | T1 in `full,fixed-point` | 21 fail, 403 rows | S5, in a `full,cells-flow` build (`full,fixed-point` = the alias with `old-s3-flow` stays non-host by design) |
 | T2 `cells_backend_parity.rs` (`full,fixed-point`) | green since S4 (611 rows), in pre-push | |
@@ -144,3 +144,23 @@ frame unchanged. A miss of 25 % on 2 or a larger frame stops the plan (`AGENT_WO
 **Next:** S3, S5, S6 (reviewer: S4's floor move goes with it), S7. S4 changed nothing on the board (the step is not in an
 `fft-extern` build), so the board check above still isolates S1. `scripts/agent-log.sh` is not run yet: the
 task is not finished.
+
+**The board check before S3, done (2026-11-30, the CoreS3 on this machine; predictions written before the runs).** `m5stack-cores3-app`
+at `8594e1e` and at `ca45b4b` (the branch merged into `main`), each `--features ft8-cells-flow` with `MFSK_CORES3_FORCE_MODE=decode`
+(the baked `qso3_busy` through `wav_sim`), 200 s, 9 slots each, the same board; the base built in a worktree (`bootstrap-sdkconfig.sh`
+rewrites `sdkconfig.gen.defaults` for its path, and `cfg.toml` is copied: it is not in git).
+
+| | predicted | `8594e1e` | `ca45b4b` |
+|---|---|---|---|
+| window path decodes a slot | equal | 11 (9 of 9 slots) | 11 (9 of 9) |
+| window + late path | equal | 13, 2 new (9 of 9) | 13, 2 new (9 of 9) |
+| window path, ms after the slot's end (`wav_sim`) | within noise | mean 272.4 (270-277) | mean 273.1 (270-279) |
+| late path's SIC | | mean 3 765 ms | mean 3 768 ms |
+| `process_one_candidate_inner`'s frame (`entry a1`) | unchanged | 0x2630 (9 776 B) | 0x2630 |
+| `bp_decode_generic_kind_with_scratch` / `_nms_` frames | | 160 / 112 B | 160 / 112 B |
+| image (`App/part. size`) | grows by the sum-product kernel | 2 825 088 B | **2 818 256 B (6.8 kB smaller)**: not predicted, not explained |
+
+No panic in either run; the stop rule (25 % on the time, a larger frame) is not met. **Not done:** the esp-dsp 16-bit FFT against
+`Plan3840Sc16` bit for bit (no bench); the real sink's time (the numbers above are `wav_sim`'s, which section 6 above gives as 378-380
+ms for the base on an earlier day: different run, not compared in absolute terms); the frame is 9 776 B here, the "11 kB" noted
+above is not reproduced (another function, or an older figure: not traced). One board, 9 slots a side.
