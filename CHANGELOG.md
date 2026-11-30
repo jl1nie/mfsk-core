@@ -8,6 +8,11 @@
 - **Measured**: the whole `mfsk-core` suite in `full,cells-flow`: every test that passes in `full` passes (1 442), 100 more run (the cells flows'); before the two 8 kHz choices were keyed to `old-s3-flow` a public 8 kHz function changed under the feature (found by a reviewer; `ft8_rate_8k`). Unchanged under the boards' build (`fixed-point` + `old-s3-flow`): the FT8 floors, `--lib`, the T3 rows, the no-`fft-rustfft` driver.
 - **Not measured**: a board flashed after this change; `cargo check` of the four board crates is the check so far.
 
+### Deprecated: the per-candidate Goertzel (`fill_symbol_spectra_goertzel`, `goertzel_window_end_sample`, and their `_at` forms)
+
+- **What**: `#[deprecated(since = "0.17.0")]` on the four, removed with the old S3 flow (`PROFILES.md` section 9, D6 / D7: the boards and the `embedded-host` P1 example still call it, so it goes when they move). The Goertzel was the ESP32 line's way around FT8's 192 000-point FFT, not a speed choice: on the old S3 flow it is about 63 % of a candidate's cost, which is what the cells flow was built to avoid. The `_at` forms are new in this release and born deprecated; the 12 kHz pair is in 0.16.2.
+- **A low-memory decode without it already exists as an experiment**: `__internal::ft8_band_bb` (the whole band as one 3 kHz baseband, the audio read once; `MIDRANGE_EMBEDDED_EVAL.md`: 334-353 of `jt9`'s 402 in three passes against 274 for `decode_block_low_mem`, host, Apple M-series, nothing run on a Cortex-A). Making it the P1 path (a public entry, floors, an ARM measurement) is not in this release.
+
 ### `fft-rustfft` + `fixed-point` builds: FT8 reports WSJT-X's xsnr2 SNR and applies its gate again (host; **behaviour change** for `Decoder<Ft8>` and the host's `decode_block*` there)
 
 - **What**: `fixed-point` compiled `sbase` / `xsig` / xsnr2 and the gate out of the faithful `Decoder<Ft8>` and of `decode_block*`'s loop; in a build that has `fft-rustfft` they run again (step S3 of `FIXED_POINT_DECOUPLING_PLAN.md`). Affects only a host `fixed-point` + `fft-rustfft` build: no board and not `hosttest/embedded-host` (neither enables `fft-rustfft`), and not the default `full` build; a host user of `fixed-point` counts for the minor-release rule of plan section 3.

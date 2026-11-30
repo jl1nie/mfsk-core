@@ -47,7 +47,8 @@
 //!     --test ft8_embedded_pipeline_mirror -- --ignored --nocapture
 //! ```
 #![cfg(not(feature = "fft-rustfft"))]
-
+// The deprecated Goertzel family (`fill_symbol_spectra_goertzel*`, `goertzel_window_end_sample*`) is what this file exercises.
+#![allow(deprecated)]
 use mfsk_core::engine::scalar::Cmplx;
 use mfsk_core::engine::sync::SyncCandidate;
 use mfsk_core::ft8::decode::{DecodeDepth, DecodeResult};

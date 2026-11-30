@@ -117,6 +117,7 @@ pub use coarse_sync::{
     coarse_sync_with_allsum_lag_and_rows, coarse_sync_with_lag, coarse_sync_with_lag_and_partial,
     precompute_coarse_allsum, precompute_coarse_allsum_into,
 };
+#[allow(deprecated)]
 pub use fill_symbol_spectra::{
     SymMask, fill_symbol_spectra, fill_symbol_spectra_generic, fill_symbol_spectra_goertzel,
     fill_symbol_spectra_goertzel_at, goertzel_window_end_sample, goertzel_window_end_sample_at,

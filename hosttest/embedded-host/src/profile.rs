@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! One decode of a slot through the embedded path, and the scoring against the `jt9` reference.
 
+// The deprecated Goertzel family (`fill_symbol_spectra_goertzel*`, `goertzel_window_end_sample*`) is what this file exercises.
+#![allow(deprecated)]
 use std::collections::BTreeMap;
 use std::time::Instant;
 

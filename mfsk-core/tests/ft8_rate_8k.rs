@@ -11,7 +11,8 @@
 //! The `fixed-point` build has the 2560-point 16-bit plan (`Plan2560Sc16`): its 8 kHz tests are `an_8k_fixed_point_s3_flow_decodes_its_signals`
 //! below and `embedded_profile.rs`'s floors.
 #![cfg(feature = "fft-rustfft")]
-
+// The deprecated Goertzel family (`fill_symbol_spectra_goertzel*`, `goertzel_window_end_sample*`) is what this file exercises.
+#![allow(deprecated)]
 use mfsk_core::engine::source::SliceSource;
 use mfsk_core::engine::tx::{message_to_tones, synthesize_i16};
 use mfsk_core::ft8::Ft8;
