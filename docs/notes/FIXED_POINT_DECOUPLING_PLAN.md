@@ -108,7 +108,7 @@ as measured with the fixed-point faithful pipeline, and the hybrid's table re-ru
 
 ## 4. Not in this plan
 
-The hybrid composition and a bench users run on a Pi (next plan, on top of this; **under review 2026-11-30**: `P1_P2_DECODER_DESIGN.md` finds the cells flow with a non-incremental subtraction reaches most of the hybrid's gain, so a P1 / P2 binary may not need the faithful pipeline beside it: this plan's S5 would then stay for the hosts that want both, not for P1 / P2; not decided); the faithful pipeline under `fft-extern` (its own
+The hybrid composition and a bench users run on a Pi (next plan, on top of this; **under review 2026-11-30**: `P1_P2_DECODER_DESIGN.md` finds that on the host the hybrid reaches more recall than the cells flow plus a non-incremental subtraction at less cost, that the subtraction explains a third to a half of its gain, and that the case against the hybrid is the build structure this plan removes, so S1-S5 stay useful on that reading; not decided); the faithful pipeline under `fft-extern` (its own
 `fft-rustfft` behaviour gates, inventory section 5); deleting the old S3 flow (`PROFILES.md` section 9, D6, D7); making class C generic;
 any Pi timing.
 

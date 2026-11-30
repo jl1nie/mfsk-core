@@ -256,9 +256,10 @@ fn hybrid2(spec: &str, audio: &[i16]) -> Vec<String> {
     msgs
 }
 
-/// `hybrid3:<win|late>:<N>[:<K>]` (EXPERIMENT, not committed): the cells flow's `p0_late` decodes; then **the faithful subtractor** removes its decodes (all of them, or
-/// the K strongest) from the 12 kHz audio at the refined places, and **the cells flow again** (`p0_window` or `p0_late`, N candidates, no faithful ladder) decodes the residual.
-/// Splits the hybrid's gain into the exact subtraction and the faithful decode. Prints `H3 <known subtracted> <first pass decodes> <second pass decodes>` on stderr.
+/// `hybrid3:<win|late>:<N>[:<K>[:<variant>]]` (the measurements of `docs/notes/P1_P2_DECODER_DESIGN.md`): the cells flow's `p0_late` decodes; then **the faithful subtractor**
+/// (`subtract_tones_lpf`) removes its decodes (all of them, or the K strongest) from the 12 kHz audio, at the places `variant` says (`exact`, the default: the frequency and the DT refined;
+/// `refinefreq`: the frequency refined; `lpfonly`: the cells' own); then **the cells flow again** (`p0_window` or `p0_late`, N candidates, no faithful ladder) decodes the residual.
+/// Splits the hybrid's gain into the subtraction and the faithful decode. Prints `H3 <known subtracted> <first pass decodes> <second pass decodes> new <new>` on stderr.
 #[cfg(feature = "fixed-point")]
 fn hybrid3(spec: &str, audio: &[i16]) -> Vec<String> {
     use mfsk_core::engine::dsp::resample::resample_to_8k;
