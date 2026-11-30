@@ -75,10 +75,21 @@ if [ "$unknown_base" -eq 0 ]; then
   export PREPUSH_MATRIX="$lib" PREPUSH_FFI="$ffi"
 fi
 
-# `scripts/verify.sh` already ran this very gate on this very commit and stamped it: do not run it again.
-if [ -f "target/verify/passed-$(git rev-parse HEAD)" ]; then
-  echo "==> pre-push: scripts/verify.sh passed on this commit (target/verify/passed-*), not repeating the gate"
-  exit 0
-fi
+# `scripts/verify.sh` already ran this very gate on this very commit and stamped it: do not run it again. A stamp of an ancestor
+# counts too when nothing between it and HEAD is a path the gate covers (scripts/scope.sh prints only `=0`: a docs-only commit
+# on a verified one must not cost the whole gate again, 2026-11-30).
+for stamp in "target/verify/passed-$(git rev-parse HEAD)" $(ls target/verify/passed-* 2>/dev/null); do
+  [ -f "$stamp" ] || continue
+  sha="${stamp##*passed-}"
+  if [ "$sha" = "$(git rev-parse HEAD)" ]; then
+    echo "==> pre-push: scripts/verify.sh passed on this commit (target/verify/passed-*), not repeating the gate"
+    exit 0
+  fi
+  if git merge-base --is-ancestor "$sha" HEAD 2>/dev/null &&
+     ! scripts/scope.sh <<<"$(git diff --name-only "$sha" HEAD)" | grep -qv '=0$'; then
+    echo "==> pre-push: scripts/verify.sh passed on ${sha:0:8}; nothing the gate covers changed since, not repeating the gate"
+    exit 0
+  fi
+done
 
 exec scripts/pre-push-check.sh "$@"

@@ -119,7 +119,12 @@ run() {
 
 finish() {
   if [ "${#failed[@]}" -eq 0 ]; then
-    [ "$QUICK" = 0 ] && [ -z "$(git status --porcelain --untracked-files=no)" ] && : >"$VERIFY_DIR/passed-$(git rev-parse HEAD)"
+    # A stamp says "the gate passed on HEAD". Uncommitted *tracked* changes void it, unless none of them is a path the gate covers
+    # (scripts/scope.sh: docs, notes, embedded-only paths... all keys 0): editing a note while this ran must not cost the stamp.
+    dirty="$(git diff --name-only HEAD)"
+    if [ "$QUICK" = 0 ] && { [ -z "$dirty" ] || ! scripts/scope.sh <<<"$dirty" | grep -qv '=0$'; }; then
+      : >"$VERIFY_DIR/passed-$(git rev-parse HEAD)"
+    fi
     echo "VERIFY PASS"
     exit 0
   fi
