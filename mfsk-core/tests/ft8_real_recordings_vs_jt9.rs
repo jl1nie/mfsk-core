@@ -35,13 +35,21 @@
 //! Until #747 the FT8 baseline was fitted over 0-6000 Hz instead of the decode band, which left 8 rows
 //! 4-6.4 dB off, clustered by recording (SD 1.29).
 //!
-//! Not under `nstep-half` (so not under `fixed-point`, which implies it): the half-step build searches on 80 ms rows and not `sync8.f90`'s lag grid, so the faithful pipeline's decodes
-//! differ from `jt9`'s and from the attested list above by design (measured 2026-11-29: `full,fixed-point,internal-testing` fails 20 of the 23 tests, **the same 20 on `bcfa853c`, before
-//! the AP rung**; `full,internal-testing` passes all). What guards FT8 under `fixed-point` is `scripts/pre-push-check.sh`'s recall floors (issue #359).
-#![cfg(all(feature = "fft-rustfft", not(feature = "nstep-half")))]
+//! **In every build with `fft-rustfft`, `fixed-point` included** (T1 of `docs/notes/FIXED_POINT_DECOUPLING_PLAN.md`): the faithful
+//! pipeline is the host's whatever embedded flows are compiled beside it. Until that plan's S3 the `full,fixed-point` build fails
+//! here by design of the old cfgs (2026-11-30: 393 of the 402, 7 unattested extras; on 2026-11-29 20 of the 23 tests): the half-step
+//! search, the min-sum BP and the missing xsnr2 gate of `fixed-point` reach `Decoder<Ft8>`. No gate runs this file under
+//! `fixed-point` until S3 makes it pass; then `scripts/pre-push-check.sh` does.
+//!
+//! [`the_faithful_rows_are_the_hosts`] holds the pipeline's rows bit for bit to the f32 build's, on x86-64 Linux (the target the
+//! snapshot was written on: another libm or FFT kernel rounds differently, which is "equivalent", not "the same").
+#![cfg(feature = "fft-rustfft")]
 
 #[allow(dead_code)]
 mod common;
+#[path = "common/snapshot.rs"]
+#[allow(dead_code)]
+mod snapshot;
 use common::golden::{DecodeView, GoldenEntry, GoldenSet, Tolerances, assert_golden};
 use common::load_wav_i16;
 
@@ -199,5 +207,42 @@ fn the_fixture_is_the_22_recordings() {
     assert_eq!(
         REFERENCE.lines().filter(|l| !l.starts_with('#')).count(),
         402
+    );
+}
+
+/// The faithful pipeline's rows on the 22 recordings, bit for bit (text, and the bits of frequency, DT and SNR), against the
+/// snapshot written from the `full,internal-testing` build (`MFSK_SNAPSHOT_WRITE=1` rewrites it). **Fails if** the pipeline in a
+/// build with the embedded flows compiled in (`fixed-point`) is not the host's: it does today (2026-11-30), until the plan's S3.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn the_faithful_rows_are_the_hosts() {
+    let mut files: Vec<&str> = REFERENCE
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+        .map(|l| l.split('\t').next().unwrap())
+        .collect();
+    files.dedup();
+    let mut rows = Vec::new();
+    for file in files {
+        let path = format!(
+            "{}/../embedded-poc/assets/{file}.wav",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        for d in decode(&path) {
+            rows.push(format!(
+                "faithful_deep_ap\t{file}\t{:08x}\t{:08x}\t{:08x}\t{}",
+                d.freq_hz.to_bits(),
+                d.dt_sec.to_bits(),
+                d.snr_db.unwrap_or(f32::NAN).to_bits(),
+                d.msg
+            ));
+        }
+    }
+    snapshot::check(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/ft8_faithful_rows.tsv"
+        ),
+        &rows,
     );
 }
