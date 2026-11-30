@@ -112,3 +112,29 @@ any Pi timing.
 the stack of the CoreS3's staircase (measure on the board); a T1 digest that differs between x86-64 hosts (pin the target, compare
 the bits of what `jt9`'s comparison already reads); S5 leaving an item under the wrong feature (the matrix builds catch the
 compile half, T1-T3 the results half).
+
+## 6. Status (2026-11-30, handing over to the machine the CoreS3 is attached to)
+
+Branch `claude/happy-fermat-v2tzsm`, on `main` at 8594e1e. Done and pushed: the inventory (8df9a49), this plan (af2d4ac), S0
+(f8bfbd4 T3, f28dc18 T1, 54086b9 T2), S1 (e45a331), S2 (8b05aa3).
+
+| test | now | becomes green at |
+|---|---|---|
+| T3 `hosttest/icap-app/tests/embedded_rows_snapshot.rs` (1 293 FT8 rows), `ft4_cells_decode_as_recorded` (59) | green | (must stay green) |
+| T1 `ft8_real_recordings_vs_jt9.rs` in `full` | green (24) | |
+| T1 in `full,fixed-point` | 21 fail, 403 rows | S5, in a `full,cells-flow` build (`full,fixed-point` = the alias with `old-s3-flow` stays non-host by design) |
+| T2 `cells_backend_parity.rs` (`full,fixed-point`) | fails, 611 vs 635 | S4 (the AP rung; with it off in a scratch build the rows were equal) |
+
+**On the board, before S3** (S1 put a `match` and the sum-product arm into the CoreS3's staircase; S2 changes no value there).
+Build `embedded-poc/m5stack-cores3-app` twice, at 8594e1e and at the branch head, `--features ft8-cells-flow` with
+`MFSK_CORES3_FORCE_MODE=decode` and the `wav_sim` `qso3_busy` feed as in `PI3_JT9_GAP.md` section 19, and compare:
+1. the decodes a slot (window path and late path): **must be equal** (the library's rows are bit-equal on the host, T3);
+2. the window path's time after the slot's end (439-446 ms with the real sink, 378-380 with `wav_sim`; FT8 design note 36e, 36j);
+3. `.stack_sizes` of the staircase (`process_one_candidate_inner`'s frame, 11 kB noted) and the image's flash size;
+4. optional, open since `band_bb.rs:105`: the esp-dsp 16-bit FFT against the host's `Plan3840Sc16` bit for bit (no bench for it yet).
+Prediction: 1 equal, 2 within noise (one `match` per BP call, 0.41 ms a pass), 3 the flash grows by the sum-product kernel, the
+frame unchanged. A miss of 25 % on 2 or a larger frame stops the plan (`AGENT_WORKFLOW.md` stop rule).
+
+**Next:** S4 (small: `CellsOptions` gets the blind-CQ AP rung as an option, off in every preset; `PassCtx::without_ap()` exists; T2
+goes green and joins `scripts/pre-push-check.sh`), then S3, S5, S6 (reviewer), S7. `scripts/agent-log.sh` is not run yet: the
+task is not finished.
