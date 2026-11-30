@@ -402,6 +402,11 @@ pub(in crate::ft8) struct PassCtx {
     pub hs: u8,
     /// The staircase's BP ([`StaircaseBp`]): sum-product for the faithful pipeline, min-sum for the embedded flows.
     pub bp: StaircaseBp,
+    /// Whether the faithful ladder's AP step may run (`process_candidates.rs` "Step 4": the blind CQ pass and, with a hint, the
+    /// QSO passes; `fft-rustfft` builds only). On everywhere but a cells worker, whose options choose it
+    /// ([`CellsOptions::ladder_ap`](super::CellsOptions)): `docs/notes/FIXED_POINT_DECOUPLING_PLAN.md` S4. Not the cells flow's
+    /// own QSO-context rung, which [`ap`](Self::ap) and `ap_ctx` gate.
+    pub ladder_ap: bool,
     /// The cells flow's gate before BP (`BpGate`) and the candidate's hard-sync count it reads; `None` everywhere else.
     #[cfg(feature = "fixed-point")]
     pub gate: Option<GateCtx>,
@@ -466,11 +471,18 @@ impl PassCtx {
         osd_mode: OsdMode::Inline,
         hs: 0,
         bp: StaircaseBp::BUILD_DEFAULT,
+        ladder_ap: true,
         #[cfg(feature = "fixed-point")]
         gate: None,
         #[cfg(feature = "fixed-point")]
         ap_ctx: None,
     };
+
+    /// This context with the faithful ladder's AP step on or off ([`ladder_ap`](Self::ladder_ap)).
+    #[cfg(feature = "fixed-point")]
+    pub(in crate::ft8) const fn with_ladder_ap(self, ladder_ap: bool) -> PassCtx {
+        PassCtx { ladder_ap, ..self }
+    }
 
     /// This context with the staircase's BP `bp`.
     pub(in crate::ft8) const fn with_bp(self, bp: StaircaseBp) -> PassCtx {

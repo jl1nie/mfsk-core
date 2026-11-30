@@ -70,9 +70,15 @@ section 4). Judged by T1, T3. **T1 need not pass after S3:** class C also reache
 `fixed-point` (its spectrogram is `u16`, its coarse sums the sliding ones), and that is re-keyed only in S5; T1's 402 / 402 is the
 end of S5.
 
-**S4. The cells flow's AP rung is an option.** The blind-CQ step 4 (`process_candidates.rs:2578`) runs for a cells candidate only if
-its options say so (`CellsOptions` field, off in every preset: the board's behaviour, `PI3_JT9_GAP.md` section 21). FT8's QSO-context
-rung (`ApContext`) is already explicit. Judged by T2 (passes), T3. `CellsOptions` is `#[non_exhaustive]`: a field is not a break.
+**S4. The cells flow's AP rung is an option.** The faithful ladder's AP step (`process_candidates.rs` "Step 4": the blind CQ
+pass, `fft-rustfft` builds only) runs for a cells candidate only if `CellsOptions::ladder_ap` / `CellsWorker::with_ladder_ap`
+say so: off in every preset and by default, the board's behaviour. It has its own `PassCtx::ladder_ap` flag because `PassCtx::ap`
+also gates the cells flow's QSO-context rung (`ApContext`), which the board runs. **Done 2026-11-30:** T2 passes (611 rows bit for
+bit) and joins `scripts/pre-push-check.sh`; T3 unchanged. **A floor moved:** `cells_flow_accuracy.rs`'s 2-pass SIC from 300 to 297
+(and the plain flow's 260, unchanged, sits at it): 300 had been measured on the host with the rung, which matched five more weak
+`CQ` calls (`iaptype` 1), all `jt9`'s, with the same 4 extras; owner's decision (a): floors measure the board's flow. Reviewer:
+with S6, which moves the other gates. The rung as a P1 / P2 option needs its own precision guard first (blind CQ is
+phantom-prone in general; none seen here).
 
 **S5. The features.** `cells-flow` (the FT8 and FT4 cells flows, the `i16` FFT planner, the cells' own auto-gain moved out of the
 `spectrogram_gain` / `Gain` pair it shares a name with today): adds code only. `old-s3-flow` (the old flow's entries and the
@@ -116,14 +122,14 @@ compile half, T1-T3 the results half).
 ## 6. Status (2026-11-30, handing over to the machine the CoreS3 is attached to)
 
 Branch `claude/happy-fermat-v2tzsm`, on `main` at 8594e1e. Done and pushed: the inventory (8df9a49), this plan (af2d4ac), S0
-(f8bfbd4 T3, f28dc18 T1, 54086b9 T2), S1 (e45a331), S2 (8b05aa3).
+(f8bfbd4 T3, f28dc18 T1, 54086b9 T2), S1 (e45a331), S2 (8b05aa3), S4 (the commit after 6beba20).
 
 | test | now | becomes green at |
 |---|---|---|
 | T3 `hosttest/icap-app/tests/embedded_rows_snapshot.rs` (1 293 FT8 rows), `ft4_cells_decode_as_recorded` (59) | green | (must stay green) |
 | T1 `ft8_real_recordings_vs_jt9.rs` in `full` | green (24) | |
 | T1 in `full,fixed-point` | 21 fail, 403 rows | S5, in a `full,cells-flow` build (`full,fixed-point` = the alias with `old-s3-flow` stays non-host by design) |
-| T2 `cells_backend_parity.rs` (`full,fixed-point`) | fails, 611 vs 635 | S4 (the AP rung; with it off in a scratch build the rows were equal) |
+| T2 `cells_backend_parity.rs` (`full,fixed-point`) | green since S4 (611 rows), in pre-push | |
 
 **On the board, before S3** (S1 put a `match` and the sum-product arm into the CoreS3's staircase; S2 changes no value there).
 Build `embedded-poc/m5stack-cores3-app` twice, at 8594e1e and at the branch head, `--features ft8-cells-flow` with
@@ -135,6 +141,6 @@ Build `embedded-poc/m5stack-cores3-app` twice, at 8594e1e and at the branch head
 Prediction: 1 equal, 2 within noise (one `match` per BP call, 0.41 ms a pass), 3 the flash grows by the sum-product kernel, the
 frame unchanged. A miss of 25 % on 2 or a larger frame stops the plan (`AGENT_WORKFLOW.md` stop rule).
 
-**Next:** S4 (small: `CellsOptions` gets the blind-CQ AP rung as an option, off in every preset; `PassCtx::without_ap()` exists; T2
-goes green and joins `scripts/pre-push-check.sh`), then S3, S5, S6 (reviewer), S7. `scripts/agent-log.sh` is not run yet: the
+**Next:** S3, S5, S6 (reviewer: S4's floor move goes with it), S7. S4 changed nothing on the board (the step is not in an
+`fft-extern` build), so the board check above still isolates S1. `scripts/agent-log.sh` is not run yet: the
 task is not finished.

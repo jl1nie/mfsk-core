@@ -383,6 +383,8 @@ pub struct CellsWorker<'a> {
     osd_ran: u64,
     /// The operator's QSO: the AP rung runs on the candidates near the partner ([`with_ap_context`](CellsWorker::with_ap_context)).
     ap_ctx: Option<ApContext>,
+    /// The faithful ladder's AP step ([`with_ladder_ap`](CellsWorker::with_ladder_ap)); off, as on the board.
+    ladder_ap: bool,
 }
 
 /// The half width of the band [`CellsWorker::decode_partner`] searches round the partner's frequency, Hz (8 bins of 3.125 Hz), and how many candidates it keeps.
@@ -457,7 +459,19 @@ impl<'a> CellsWorker<'a> {
             osd_queued: 0,
             osd_ran: 0,
             ap_ctx: None,
+            ladder_ap: false,
         }
+    }
+
+    /// This worker running the faithful ladder's AP step on a candidate the staircase fails (`process_candidates.rs` "Step 4": the
+    /// blind CQ pass, `ft8b.f90` `ipass` 5..12; it exists only in an `fft-rustfft` build). **Off by default**, which is what the board
+    /// runs: until S4 of `docs/notes/FIXED_POINT_DECOUPLING_PLAN.md` the host build ran it whatever the options, at 2-3x the time and
+    /// no decode that shows (`PI3_JT9_GAP.md` section 21), so the cells flow decoded differently on a Linux host (611 rows on the
+    /// board build, 635 with `fft-rustfft`: `tests/cells_backend_parity.rs`). Not the QSO-context rung
+    /// ([`with_ap_context`](Self::with_ap_context)).
+    pub fn with_ladder_ap(mut self, ladder_ap: bool) -> Self {
+        self.ladder_ap = ladder_ap;
+        self
     }
 
     /// This worker with the gate before BP ([`BpGate`], [`CELLS_GATE`](super::CELLS_GATE) is the fitted one): a candidate the model gives no chance is not decoded, at the grid
@@ -614,6 +628,7 @@ impl<'a> CellsWorker<'a> {
             &[],
             PassCtx::FIRST
                 .with_bp(StaircaseBp::MinSum)
+                .with_ladder_ap(self.ladder_ap)
                 .skip_d(cand.score < self.d_min_score)
                 .with_osd_seeds(self.osd_seeds)
                 .with_osd_mode(mode, hs.unwrap_or(0))

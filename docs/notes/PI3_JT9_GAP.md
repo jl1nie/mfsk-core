@@ -337,7 +337,7 @@ Tier B (`tests/profile_conformance.rs` of the branch `wip/profile-p1-p2`, the 22
 | `p0_late`, no AP (`icap-p0`) | 1 171 | 62 | **24.8** |
 | `p0_late`, blind-CQ AP (`pi3_sweep`) | 1 169 | 67 | 51.5 |
 
-(the resampler differs, so the decodes are not compared to the unit; `pi3_sweep`'s ms include its resample, about 3-5 ms; `qso3_busy`: 11 ms and 23 ms without AP, 35 ms and 55 ms with.) **The AP rung is 2-3x the time of the whole call and adds no decode that shows** (`S3_CELLS_IMPLEMENTATION_PLAN.md` measured 1 531 M against 924 M instructions for +6 hits and +8 extras).
+(the resampler differs, so the decodes are not compared to the unit; `pi3_sweep`'s ms include its resample, about 3-5 ms; `qso3_busy`: 11 ms and 23 ms without AP, 35 ms and 55 ms with.) **The AP rung is 2-3x the time of the whole call and adds no decode that shows** (*2026-11-30, on the 22 recordings against `jt9`'s 402, the same resampler both ways: it does add some.* With the rung, the plain cells flow matched 264 and the 2-pass SIC 302; without it, as on the board, 260 and 297: five weak `CQ` calls, all `jt9`'s, the extras 4 either way. `tests/cells_flow_accuracy.rs`, `FIXED_POINT_DECOUPLING_PLAN.md` S4, where the rung became `CellsOptions::ladder_ap`, off in every preset.) (`S3_CELLS_IMPLEMENTATION_PLAN.md` measured 1 531 M against 924 M instructions for +6 hits and +8 extras).
 
 What changes:
 * **Section 18's ms** (the window path's table) were 2-3x too high for the board's flow; the decodes stand. The window path (P = 1, M = 30) is 9.7 ms, **0.24-0.39 s on a Pi 3B core** (25-40x); `p0_late` (P = 2) 24.8 ms, **0.62-1.0 s**, which fits the 1.2-2 s of the window, not the 1.0-1.6 s section 18 said.

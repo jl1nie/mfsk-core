@@ -2612,7 +2612,7 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
     //   5 (mycall only → ~32 bits, WSJT-X iaptype 2)
     //   12 (blind CQ → always tried last, WSJT-X iaptype 1)
     #[cfg(feature = "fft-rustfft")]
-    if accepted.is_none() && pass.ap {
+    if accepted.is_none() && pass.ap && pass.ladder_ap {
         // Reuse the pre-computed LLR from above if it ran; otherwise
         // compute fresh. The unwrap_or_else only fires when the
         // pre-compute gate was `false` (BpAll with no OSD) but AP

@@ -5,10 +5,10 @@
 //! 16-bit planner, `mfsk-core` without `std`), and the input is the same bits: the same WAVs through the same resampler
 //! (`hosttest/icap-app/src/resample.rs`, included as it is) and the same search (`icap-app`'s `SYNC_MIN`, `GATE_KEEP`).
 //!
-//! **Fails if** a backend feature changes what the cells flow does. It fails today (2026-11-30: 611 rows in the board's build, 635
-//! here): with `fft-rustfft` the staircase runs the blind-CQ AP rung on every cells candidate that fails (`process_candidates.rs`
-//! step 4), which the board does not (`PI3_JT9_GAP.md` section 21); the plan's S4 makes that an option, and then
-//! `scripts/pre-push-check.sh` runs this file. Measured the same day with that rung switched off in a scratch build: the 611 rows
+//! **Fails if** a backend feature changes what the cells flow does. Failed until S4 (2026-11-30: 611 rows in the board's build,
+//! 635 here): with `fft-rustfft` the staircase ran the blind-CQ AP step on every cells candidate that failed (`process_candidates.rs`
+//! step 4), which the board does not; S4 made it `CellsOptions::ladder_ap`, off in every preset, and this passes since.
+//! `scripts/pre-push-check.sh` runs it. Measured the same day with that rung switched off in a scratch build: the 611 rows
 //! equal, bit for bit, although the builds also differ in `std` (glibc's `exp` / `ln` / `tanh` here, the `libm` crate there). That
 //! holds on these 22 recordings on this host; another architecture is "equivalent" (tier B), not covered here.
 #![cfg(all(feature = "fixed-point", feature = "fft-rustfft", feature = "ft8"))]
