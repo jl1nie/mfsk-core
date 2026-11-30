@@ -19,6 +19,15 @@ Quote its output. It says: whether the workspace version is tagged, whether CHAN
 the cadence (target 13-14 days since the last regular tag), and which protocols' sweeps are outstanding, with
 the commit subjects. Do not take any release-state claim from memory, CLAUDE.md or the procedure note.
 
+Then, before a version is chosen:
+
+```sh
+scripts/semver-check.sh      # cargo-semver-checks: the public Rust API against the last tag
+```
+
+A break it reports = a minor bump (0.x) and an `**API change**` mark on that CHANGELOG entry. It does not see the C ABI (diff
+`include/mfsk.h`), behaviour changes that keep a signature, or the embedded crates.
+
 Stop and ask the user if:
 - the cadence is short of ~13 days (the escape hatch - security, data loss, explicit request - is the user's call);
 - patch vs minor is unclear (new protocol = patch; structural / breaking API = minor; grep `CHANGELOG.md` and

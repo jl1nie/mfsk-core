@@ -57,7 +57,17 @@ either: as of 2026-08-24 the script reports `0.10.0` bumped, its
 CHANGELOG section written and current, and **no tag** — but run it rather
 than quoting that sentence.
 
+**API check, before the version is chosen: `scripts/semver-check.sh`** (`cargo-semver-checks`, 2026-11-30). It compares `mfsk-core`'s
+public Rust API at HEAD with the last tag's, with the features the release publishes (`full`). A reported break means a **minor** bump
+while the crate is 0.x (the bump rule below) and an `**API change**` mark on the CHANGELOG entry that caused it. What it does not see: the
+C ABI (diff `include/mfsk.h`: cbindgen-generated and committed), behaviour changes that keep the signatures (a decoder that now refuses
+a text, a default that moved: those are the CHANGELOG's to say), and the embedded crates (outside the workspace). The first run (against
+`v0.16.2`, 2026-11-30; `full`, and `full` + `fixed-point`: the same) failed 2 of 202 lints, both for one item, `WsprExtras::replica_from_text` (the
+public field and `with_replica_from_text`); the CHANGELOG had it as an API change already, and a hand check made before the tool was
+installed had found the same and nothing else. 58 lints are skipped by the tool itself (it names them in its output).
+
 Sequence:
+0. `scripts/semver-check.sh` (above); its verdict decides patch / minor with the cadence note below.
 1. Merge release PR into `main`.
 2. `git checkout main && git pull`.
 3. **Run the tier-C sensitivity sweeps** (see below).
@@ -179,7 +189,8 @@ breaking or structural API move, e.g. `0.7.0`'s generic
 sub-modes, or `0.10.0` collecting three public search-parameter type
 changes — not simply "a release with new capability in it". When
 genuinely unsure which a given accumulated batch warrants, ask rather
-than default to whichever bump feels more exciting.
+than default to whichever bump feels more exciting. `scripts/semver-check.sh` settles the API half of that question (a
+break it reports is a minor bump); the other half, "structural", stays a judgement.
 
 A minor bump also moves every documented `mfsk-core = { version = "X.Y" … }`
 snippet (rustdoc, `README.md`, `docs/reference/*.md`) in the same release PR:

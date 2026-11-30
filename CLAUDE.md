@@ -142,7 +142,7 @@ scripts/ci-wait.sh --need 'Kotlin|Swift'   # after a push: CI for HEAD, one last
 
 - **Never `cargo publish` locally.** A `vX.Y.Z` tag push triggers `release.yml` (waits for CI and tier A+B, publishes).
   Skimmer: separate tag `skimmer-vX.Y.Z`, four version files + `package.json` must agree; 0.x is a pre-release.
-- **Step 0: `scripts/release-status.sh`** — computes release state; don't reconstruct it from memory.
+- **Step 0: `scripts/release-status.sh`** — computes release state; don't reconstruct it from memory. Then **`scripts/semver-check.sh`** (`cargo-semver-checks`: the Rust API against the last tag; a break = a minor bump) before a version is chosen.
 - Order: merge release PR → `git checkout main && git pull` → tier-C sweeps the script names → tag → push tag.
 - **Cadence: every 2 weeks** (13–14 days); no opportunistic tags. Escape hatch (security, data loss, user asks) is
   the user's call. New protocol = patch; structural / breaking API = minor; unsure → ask.
