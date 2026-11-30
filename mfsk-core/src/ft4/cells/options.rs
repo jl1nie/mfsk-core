@@ -21,12 +21,12 @@ pub struct Ft4CellsOptions {
 }
 
 impl Ft4CellsOptions {
-    /// Profile P0 (CoreS3): 30 candidates, `nsync > 11`, the refinement from the sync symbols' phases (`FT4_CELLS_DESIGN.md` sections
+    /// Profile P0 (CoreS3): 30 candidates, `nsync > 10` (was 11: 2026-11-30, `docs/notes/FT4_CELLS_DESIGN.md` section 21), the refinement from the sync symbols' phases (`FT4_CELLS_DESIGN.md` sections
     /// 7, 8, 11: on the host, no phantom in 10 000 noise-only slots, more decodes than the baseband path at the same candidate count).
     pub const fn p0() -> Self {
         Self {
             max_cand: 30,
-            nsync_gate: 11,
+            nsync_gate: 10,
             depth: DecodeDepth::FULL,
             unpack_check: true,
         }

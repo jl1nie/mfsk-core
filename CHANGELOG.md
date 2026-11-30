@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### FT4 cells P0: `nsync` gate 11 -> 10 (library + CoreS3)
+
+- **What**: `Ft4CellsOptions::p0().nsync_gate` 11 to 10 (the board takes `p0()`). **Why**: the same replay gave 13 or 14 decodes by the SIM's alignment; the missing `W9JA PY2APK RRR` is a candidate the ladder decodes every time, lost at `nsync` 10-11 against the gate.
+- **Measured (host)**: 10 000 noise-only slots 0 phantoms (with the own-call AP the same 1 as at 11; at `> 9` 2 / 6); `ft4_sweep` injected message 381 to 425 of 1 040 (threshold cells, +1..+4 of 20), extras the same 1; synthesised busy slots 144 to 147 of 150, none lost; golden 31 shifts `W9JA` 17 to 22, nothing outside jt9's list.
+- **Board**: 30 of 30 candidates, 14 decodes, 564-617 ms of 1 025 on the replay; a busy band is not measured. A finer refinement grid and a second refinement did not help (17 to 2 of 31 passing). Tier C `ft4` sweep not run.
+- **Gate trap**: the merge gate's features have no `fixed-point`, so the `ft4_cells*` tests run zero tests there. Detail: `docs/notes/FT4_CELLS_DESIGN.md` section 21.
+
 ### `engine::dsp::dotprod::dot_i16` (exact `i16` dot product with a board backend); FT4 cells DFT memory halving measured, not shipped
 
 - **What**: `dot_i16` / `dot_i16_portable`, the `i16` twin of `dot_f32`'s `dotprod-extern` seam; `embedded-shared` backs it with esp-dsp's PIE `dspi_dotprod_s16_aes3` (1.14 us for 576 against 4.15 for the f32 dot), whose row must be a multiple of 32 and whose shift must be at most 24 (both found wrong otherwise, silently). Nothing calls it yet.

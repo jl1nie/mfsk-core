@@ -454,3 +454,44 @@ or place is not the cause, and the fault is not tied to a PIE instruction. **Not
 (the FPU and the PIE are the two coprocessors, lazily switched), instruction fetch from flash while the other core misses in PSRAM, the
 tables' writes by `DftScratch::tables` (an f32 `sin` / `cos` loop on core 1) overlapping something; each is a hypothesis. The probe tree is not
 kept. The f32 version stays.
+
+## 21. Why the board decoded 13 or 14, and P0's gate from `nsync > 11` to `> 10` (2026-11-30)
+
+**The difference.** The same replay (the baked golden slot, 30 of 30 candidates) gave 13 decodes a slot in one boot and 14 in two others (the cells
+image with `ft8-cells-flow`: 13 at the SIM's `re-aligned to the clock by -1006` samples, 14 at -241; the FT4-only image 14 at -508). The missing one
+was `W9JA PY2APK RRR` (-9 dB, 42 Hz from `CQ RU AB5XS EM12`). Not the features (the same image gave 14 at another alignment) and not the window length.
+
+**Host sweep** (`ft4_golden_audio.bin` rotated by -1500 .. +1500 samples in steps of 100, `decode_slot` with P0, windows of 81 300 and of 90 000
+samples, the same result in both): 12 to 14 decodes, `W9JA` in 17 of the 31 positions, in no order. At a position where it decodes and at one where it
+does not, the search holds a candidate within 1.5 Hz of its carrier at rank 11-14 (score 689-880, the same), and the refinement lands on the same carrier
+(519.36 Hz) with energy 0.77-0.85. **The ladder decodes it every time when the gate is off** (8 positions); what differs is `nsync`: 14, 13, 14 where it
+decodes, 11, 11, 10, 10, 10 where it does not, against the gate `nsync > 11`. So the loss is the gate, not the search nor the ladder.
+
+**What did not help.** A refinement grid four times finer (coarse and fine steps, fine range): the same starts (offsets of 0 to +29 samples against the
+position a shift predicts) and the same `nsync`; the grid is not the limit (the fine step is about 0.9 sample already). A second refinement from the
+first one's start: the starts settle 2 to 12 samples late (mean about +7) and `nsync` falls, **17 of 31 positions pass the gate after one pass, 2 after two**;
+where the first pass ended exactly at the shifted position (3 of the 31) `nsync` was 14. The phase estimate does not sit where `nsync` is highest
+(a bias of about 7 samples; the true start being the first pass's +0 is an inference from the highest `nsync`, not measured).
+
+**The gate** (`Ft4CellsOptions::p0().nsync_gate`, 11 to 10; the board takes `p0()`, so its receiver follows):
+
+| gate | noise only, 10 000 slots: plain / with the own-call AP | golden, 31 shifts: `W9JA` decoded | golden outside jt9's 14 and the 3 above 2 700 Hz | `ft4_sweep`: injected message / extras |
+|---|---|---|---|---|
+| `> 11` | 0 / 1 (one slot) | 17 | 0 | 381 of 1 040 / 1 |
+| **`> 10`** | **0 / 1** (the same) | **22** | **0** | **425 / 1** (the same one, `ccir_moderate_m19`) |
+| `> 9` | 2 / 6 | 29 | 0 | 443 / 1 |
+
+The `ft4_sweep` gain is at the threshold cells only (20 trials a cell): `awgn_m17` 8 to 11, `ccir_good_m17` 6 to 10, `ccir_moderate_m14` 11 to 14,
+`ccir_poor_m14` 9 to 13, `ccir_poor_m15` 3 to 7; the strong cells did not move. The synthesised busy slots (`ft4_cells_busy_synthesised_slots`):
+**147 of 150** against 144, three gained (`AA5MNO PM95` slot 0, `K0YZA EM12` slot 2, `WB4JKL PM95` slot 5), none lost, none extra. The one AP phantom at
+`> 11` is the same at `> 10` and was not traced; the earlier 1 000-slot guard does not see it. The noise count is `decode_slot` and `decode_candidate` with the
+unpack check on, seeds 0-9999, one candidate list of 30. The earlier note of this document (section 7: `> 10` 0 / 1 in 1 000 slots, top 12 / top 30) is a
+different set of slots; the two are not reconciled.
+
+**On the board** (CoreS3, SIM, `ft4-cells-flow`, 150 s): 30 of 30 candidates, 14 decodes, **564-617 ms of 1 025** a slot (588-622 ms at `> 11` with 14 decodes),
+no panic: no cost shows. One looped slot only: a busy band would let more candidates through the gate, and no FT4 recording of one exists; the reply deadline
+cuts the loop, so a miss there is a candidate not tried, not a late reply.
+
+**Tests.** `ft4_cells_p0_preset` pins (30, 10); `BUSY_MISSED` is the three left. **The merge gate's feature set (`full,internal-testing`) does not include
+`fixed-point`, so the `ft4_cells*` tests ran zero tests there**; they were run with `full,internal-testing,fixed-point` (9 + 3 passed) and the whole crate with
+it (194 binaries, all ok). Tier C's `ft4` sweep (the faithful path) was not run; the corpus above was run through the cells flow in a probe that is not kept.
