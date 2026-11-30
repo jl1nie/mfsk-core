@@ -3016,7 +3016,7 @@ and differ only in which inner steps they enable:
   and `merge_cells_parts` merges the parts into the list `coarse_sync_gated_cells` returns, **bit for bit for any split** (two cores, half each); `candidate_ready` says whether every row a decode of a candidate
   reads is written (the early / late split of an emit before the slot's tail). **Resampling**: `resample_to_8k` and `LinearResamplerI16To8k` take `src_rate` to 8 kHz with a Kaiser low-pass (pass 3 200 Hz, stop 4 000 Hz, 40 dB;
   about 135 taps at 48 kHz, evaluated once per output); the 12 kHz functions are unchanged to the sample. Measured: the 22 recordings through 12 -> 48 -> 8 kHz decode 225 / 285 of `jt9`'s 402 at
-  15 / 30 candidates (the 12 -> 8 kHz ICAP model: 226 / 286). Host only; no board has run them.
+  15 / 30 candidates (the 12 -> 8 kHz model that preceded it: 226 / 286). Host only; no board has run them.
 * `osd_available()` — whether this build has FT8's OSD fallback. `DecodeDepth::osd` and `Tuning::osd` do something
   only if so (`fft-rustfft`, or the `osd` feature without it); otherwise they are ignored without an error, and an
   application that must have OSD asserts it at compile time.

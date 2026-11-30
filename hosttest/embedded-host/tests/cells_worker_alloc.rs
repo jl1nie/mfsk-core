@@ -10,7 +10,7 @@
 //! `SPIRAM_MALLOC_ALWAYSINTERNAL`, so it lands in internal DRAM and is the same one the board's stage 3 makes today). Making `engine::llr` allocation-free is a separate item.
 #![cfg(feature = "fixed-point")]
 
-use icap_app_hosttest::heap;
+use embedded_host_hosttest::heap;
 use mfsk_core::engine::scalar::Cmplx;
 use mfsk_core::engine::source::SliceSource;
 use mfsk_core::ft8::decode::DecodeDepth;
@@ -83,9 +83,10 @@ fn an_attempt_allocates_no_block_and_no_scratch() {
 /// candidates, 10.4 a candidate, 119 937 B in all, the largest block 696 B**: every block under the 2 KB of `SPIRAM_MALLOC_ALWAYSINTERNAL`, so internal DRAM, freed at once; a BP scratch or an OSD scratch made per attempt would show as a block of 12 KB or more).
 #[test]
 fn the_p0_window_round_allocates_small_blocks_only() {
-    let wav =
-        icap_app_hosttest::wav::load_i16(icap_app_hosttest::profile::asset_path("191111_110130"));
-    let slot = icap_app_hosttest::resample::resample(&wav, 12_000, 8_000);
+    let wav = embedded_host_hosttest::wav::load_i16(embedded_host_hosttest::profile::asset_path(
+        "191111_110130",
+    ));
+    let slot = embedded_host_hosttest::resample::resample(&wav, 12_000, 8_000);
     let (cands, cells) = coarse_sync_gated_cells(
         &mut SliceSource(&slot),
         Ft8Rate::Hz8000,

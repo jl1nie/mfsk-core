@@ -1,7 +1,10 @@
 # ICAP and the embedded line: why `ft8dec` and mfsk-core differ, and what to carry to the next mode
 
+> **Scope of this note.** ICAP (icap-sdk's app model on an IC-705 / IC-9700) is used here as **one example of the P1 class** (`PROFILES.md`): its numbers (Cortex-A9, 80 + 240 KiB, 8 kHz audio read forward from the SD card)
+> give the constraints. mfsk-core does not depend on icap-sdk, and nothing here was run on that hardware or with that SDK's build; `ft8dec.c` was built and run on a host for the comparison, and the code ported from it says so where it is used.
+
 2026-11-25. Written after the first measured comparison of the ICAP app's own FT8 decoder (`ft8dec.c`,
-icap-sdk `apps/ft8`) with mfsk-core's low-memory profile (`decode_block_low_mem`, `hosttest/icap-app`; it had a `_src` twin then, merged since).
+icap-sdk `apps/ft8`) with mfsk-core's low-memory profile (`decode_block_low_mem`, `hosttest/embedded-host`; it had a `_src` twin then, merged since).
 **Follow-up (same day): `MIDRANGE_EMBEDDED_EVAL.md`** carries out §6's "cheap subtraction" and "fewer reads" on one complex baseband of the whole band: the audio is read once, subtraction costs 18 ms a slot, and 345 of `jt9`'s 402 are decoded (`ft8dec`: 333). **Its code-size figures replace §3.5's**: built the same way as that note's crate was, A comes to 103.6 KB, not 74 KB, and the 74 KB below could not be reproduced.
 
 Everything below is **host** data (Apple silicon, one thread) unless it says otherwise: nothing here was run on a
@@ -37,9 +40,9 @@ root of most of what follows: **the ESP32 pipeline is a "slot in RAM" pipeline, 
 | code (decode only, Thumb-2) | | not measured | | 74 KB (`.text` 59 + `.rodata` 15); **103.6 KB when re-measured 2026-11-25, see the follow-up** |
 | wall, host | 12 ms | 38 ms | 35 ms (per file mean) | 47 ms |
 
-Measured with: `scratchpad` harnesses (`ft8dec` host driver with a `CountingSource`-equivalent model; `icap-profile`;
+Measured with: `scratchpad` harnesses (`ft8dec` host driver with a `CountingSource`-equivalent model; `embedded-profile`;
 `/usr/bin/time -l` instruction counts, difference of 21 and 1 repetitions). Reproduce the mfsk side with
-`cargo run --release -p icap-app-hosttest --features fixed-point --bin icap-profile -- --low-mem 4 --max-cand 30 --stream 4`.
+`cargo run --release -p embedded-host-hosttest --features fixed-point --bin embedded-profile -- --low-mem 4 --max-cand 30 --stream 4`.
 
 ## 3. Why: the differences, in order of effect on the radio
 
@@ -146,7 +149,7 @@ response test at the aliasing frequencies (`cd0_fir.rs`), and a weak-signal coun
    holds the whole band (ft8dec's u8 log waterfall) makes every later stage free of the SD; one that holds only
    candidates (mfsk-core's basebands) pays a read per group. Write the budget as `reads x slot bytes`, not as a heap
    size. The `CountingSource` model (read, skip to a read ahead, restart behind) is in
-   `engine/source.rs`; `hosttest/icap-app/tests/icap_budget.rs` holds it as a test.
+   `engine/source.rs`; `hosttest/embedded-host/tests/embedded_budget.rs` holds it as a test.
 2. **Hold a ceiling for the heap and the reads in a test from the start**, per recording, on the build the target
    ships (`fixed-point`). A heap meter is the process's allocator: such a test needs a binary of its own.
 3. **Subtract while reading**, not in a copy of the audio: ft8dec's pass 2 is the same read as its pass 1 with the

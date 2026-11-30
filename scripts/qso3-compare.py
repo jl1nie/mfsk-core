@@ -5,7 +5,7 @@ Usage: scripts/qso3-compare.py --jt9 PATH --ft8dec-work DIR
   --jt9          a jt9 binary (version not checked)
   --ft8dec-work  the work dir of scripts/compare-ft8dec-cells.sh (it holds ft8dec_drv and the 8 kHz raw of the vendored recordings); needs ft8dec built with -DFT8_DEBUG as
                  ft8dec_drv_dbg there (see design note section 27) for the `dec` lines
-Needs cargo (the host decoders run through `cargo test --ignored qso3_compare_host`; the cells flow through hosttest/icap-app's `icap-profile`)."""
+Needs cargo (the host decoders run through `cargo test --ignored qso3_compare_host`; the cells flow through hosttest/embedded-host's `embedded-profile`)."""
 import argparse, collections, os, re, subprocess, tempfile
 ap = argparse.ArgumentParser(); ap.add_argument("--jt9", required=True); ap.add_argument("--ft8dec-work", required=True); a = ap.parse_args()
 R = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
@@ -35,11 +35,11 @@ for mc in (15, 30, 60, 300):
                 if l.startswith("  dec"):
                     p = l.split(" "); i = [k for k, x in enumerate(p) if x.startswith("df")][0]; ms.append(" ".join(p[i + 1:]))
             add("ft8dec", f"ft8dec cand {mc} osd {osd} passes {ps}", ms)
-subprocess.run(["cargo", "build", "--release", "--features", "fixed-point", "--bin", "icap-profile"], cwd=f"{R}/hosttest/icap-app", check=True, capture_output=True)
+subprocess.run(["cargo", "build", "--release", "--features", "fixed-point", "--bin", "embedded-profile"], cwd=f"{R}/hosttest/embedded-host", check=True, capture_output=True)
 for mc in (15, 30, 60):
     for nos in (True, False):
         for ps in (1, 2, 3):
-            cmd = [f"{R}/target/release/icap-profile", "--s3", "--cells", "--native"] + (["--no-osd"] if nos else []) + ["--max-cand", str(mc)] + (["--passes", str(ps)] if ps > 1 else []) + ["--wav", W]
+            cmd = [f"{R}/target/release/embedded-profile", "--s3", "--cells", "--native"] + (["--no-osd"] if nos else []) + ["--max-cand", str(mc)] + (["--passes", str(ps)] if ps > 1 else []) + ["--wav", W]
             r = subprocess.run(cmd, capture_output=True, text=True)
             add("cells", f"cells cand {mc} osd {'off' if nos else 'on'} passes {ps}", [m.group(1) for l in r.stdout.splitlines() if (m := re.match(r"^\s*\d+\.\d\s+(.+)$", l))])
 print(f"reference: {len(ref)} known-real signals (WSJT-X's 8 of them)")

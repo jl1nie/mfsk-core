@@ -10,7 +10,7 @@
 //!
 //! The QSO machine is `qso_activator::QsoStep` (the `Activator` and the heard queue, which the late path in `cells_sic` also feeds). **What it does not do**: no cold acquisition and no grid trim (the sink's slot grid is used as it is),
 //! no FT8 A/B knobs. After the slot's end only the candidates the partial search found and did not decode (their rows had not arrived) are decoded, no second search: host, 60 slots, 1 019 decodes
-//! of the complete flow, 1 014 here (`icap-early` with `NO_FULL=1`: 6 lost, 1 gained) for 470 ms less on the board.
+//! of the complete flow, 1 014 here (`embedded-early` with `NO_FULL=1`: 6 lost, 1 gained) for 470 ms less on the board.
 //! The decode window (`CellsOptions::p0_window()`: 24 candidates (30 in the library; section 36d), `d` floor 16, `CELLS_GATE_OSD`, seeds `AD`, OSD capped at 6, one core) is the library's.
 
 use std::collections::VecDeque;

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Early abort of belief propagation, simulated on recorded traces: abort a BP call at pass k when the unsatisfied parity checks (ncheck) are still above T.
-Input: the TRACE lines of `icap-cands` built with scripts/probe/bp-trace.patch (a LOCAL probe, not committed code: `git apply scripts/probe/bp-trace.patch`
-in the repo, build icap-cands (`--no-default-features --features fixed-point`), run it over the slots of scripts/cands-corpus.py, split into big2/part_*.tsv; then
+Input: the TRACE lines of `embedded-cands` built with scripts/probe/bp-trace.patch (a LOCAL probe, not committed code: `git apply scripts/probe/bp-trace.patch`
+in the repo, build embedded-cands (`--no-default-features --features fixed-point`), run it over the slots of scripts/cands-corpus.py, split into big2/part_*.tsv; then
 `git checkout` the two files). One TRACE line per BP call, before its candidate's summary line.
 Counted: passes saved on failing calls (orig - k), and, pessimistically, a decode lost when the call that decoded is aborted (another variant may rescue it).
 Design note section 27."""

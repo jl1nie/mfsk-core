@@ -19,7 +19,7 @@
 //! pass, as before: 3.9 / 4.05 s); the decoded sets as before (11 / 5 / 5 at 2 passes, 12 at 3 on `qso3_busy`) and equal across the arms. The `2core` arm: as `storage`, less what core 1 takes of the rounds.
 //!
 //! **The OSD in the SIC (`sic_passes_osd`: every round runs the BP staircase, then the OSD for the best `K` attempts that failed it, and the OSD's decodes are subtracted for
-//! the next pass), predicted before its run:** two more arms, `osd6` and `osd8` (K = 6 / 8, seeds `a`, `d`, over the same `SicStorage` and worker as `storage`). Host `icap-sic` on the three
+//! the next pass), predicted before its run:** two more arms, `osd6` and `osd8` (K = 6 / 8, seeds `a`, `d`, over the same `SicStorage` and worker as `storage`). Host `embedded-sic` on the three
 //! recordings (OSD queued / run): 2 passes K = 6 51 / 32 / 41 queued, **12 / 8 / 12 run**, K = 8 **16 / 10 / 15 run**; 3 passes K = 6 16 / 8 / 12 run (`qso3_busy` queues 55), K = 8 20 / 10 / 15; the BP work +1 %.
 //! An OSD attempt on the board is about 36 ms (33 ms measured in `ft8-stage-bench`'s `osd ad` arm, plus the attempt's fill and BP pass: the `osd pass` line there, 0.22 s for 6). On the `storage`
 //! figures of the S2 run of 2026-11-27 (4.24 / 3.43 / 3.49 s at 2 passes, 6.53 s at 3 for `qso3_busy`): **`osd6`, 2 passes: 4.55-4.80 / 3.65-3.85 / 3.85-4.05 s; `osd8`: 4.75-4.95 / 3.75-3.95 / 4.0-4.2 s;

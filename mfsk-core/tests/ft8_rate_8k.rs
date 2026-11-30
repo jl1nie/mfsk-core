@@ -9,7 +9,7 @@
 //! down), the mixer at the wrong rate (every frequency is off by 1.5x).
 //!
 //! The `fixed-point` build has the 2560-point 16-bit plan (`Plan2560Sc16`): its 8 kHz tests are `an_8k_fixed_point_s3_flow_decodes_its_signals`
-//! below and `icap_profile.rs`'s floors.
+//! below and `embedded_profile.rs`'s floors.
 #![cfg(feature = "fft-rustfft")]
 
 use mfsk_core::engine::source::SliceSource;

@@ -1528,7 +1528,7 @@ impl Default for LowMem {
 /// and is never held. The reads are all forward sweeps of the source: one for the fixed-point build's gain,
 /// one per coarse band, one per group of candidates (`LowMem::group`); nothing else touches the audio, because
 /// the candidates are refined (`ft8b.f90`'s stages A-C, [`fine_refine_3stage`]) and decoded from their 200 Hz
-/// basebands (`hosttest/icap-app/tests/icap_budget.rs` pins the count and the bytes).
+/// basebands (`hosttest/embedded-host/tests/embedded_budget.rs` pins the count and the bytes).
 ///
 /// `search` is what is looked for (`GatedSearch::new(freq_min, freq_max, sync_min, max_cand)`: `keep` is the number of
 /// candidates decoded), `mem` how it is held (`LowMem`): the first changes what is found, the second only memory, SD reads
@@ -2131,7 +2131,7 @@ enum Prefetched<'a> {
     #[cfg(any(feature = "fft-rustfft", feature = "fixed-point-llr"))]
     Owned(alloc::boxed::Box<super::super::llr::LlrSet<f32>>),
     /// A build without `fft-rustfft` (the radios', and the host profile that measures them): the set is made, and used, inside [`osd_with_full_set`]'s own frame, **not boxed**: the heap
-    /// is the radio's budget (`hosttest/icap-app`'s method C ceiling), and the stack is only deep there for the length of that call.
+    /// is the radio's budget (`hosttest/embedded-host`'s method C ceiling), and the stack is only deep there for the length of that call.
     #[cfg(not(feature = "fft-rustfft"))]
     Full,
 }

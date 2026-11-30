@@ -5,10 +5,10 @@
 //! **Fails if** a weak reply to the operator (`MyCall DxCall RR73`, -20 dB, AWGN, 12 seeds) is not decoded with the context far more often than without it; the context puts a message
 //! with the locked calls out of 100 noise-only slots (more than one); or the reply is decoded with the partner put 200 Hz or 1.5 s away from it. (12 seeds and 100 noise slots: the test is the board build's smoke, `cells_ap.rs` has the sizes.)
 //!
-//! Run by package: `cargo test --release -p icap-app-hosttest --features fixed-point` (a workspace-wide run unifies `fft-rustfft` into mfsk-core and the test says so).
+//! Run by package: `cargo test --release -p embedded-host-hosttest --features fixed-point` (a workspace-wide run unifies `fft-rustfft` into mfsk-core and the test says so).
 #![cfg(feature = "fixed-point")]
 
-use icap_app_hosttest::{fft_shim, resample::resample};
+use embedded_host_hosttest::{fft_shim, resample::resample};
 use mfsk_core::engine::scalar::Cmplx;
 use mfsk_core::engine::source::SliceSource;
 use mfsk_core::engine::tx::{message_to_tones, synthesize_i16};
@@ -117,7 +117,7 @@ fn the_ap_rung_works_in_the_boards_build() {
     let (with, without) = (hits(&clean, ctx), hits(&clean, None));
     assert!(
         fft_shim::factory_calls() > 0,
-        "built with fft-rustfft: this ran the host driver (run `-p icap-app-hosttest` alone)"
+        "built with fft-rustfft: this ran the host driver (run `-p embedded-host-hosttest` alone)"
     );
     println!("board build, RR73 at -20 dB, 12 seeds: with the context {with}, without {without}");
     assert!(with >= 9, "with the context {with} of 12");

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Which OSD attempts are worth running: a gate (or a per-slot cap K) for the cells flow's OSD fallback, fitted on the attempts of 4 780 slots.
-Input: the `A` rows of `icap-cands` (OSD=1 OSD_SEEDS=ad) built with `scripts/probe/osd-attempts.patch` (a local probe, not in the tree): one row per `try_fallback` call with
+Input: the `A` rows of `embedded-cands` (OSD=1 OSD_SEEDS=ad) built with `scripts/probe/osd-attempts.patch` (a local probe, not in the tree): one row per `try_fallback` call with
 |llra| statistics, the hard sync, the BP's unsatisfied checks, whether OSD returned and whether the candidate is in the reference. The generated sets train, the 60 real slots judge.
 Usage: scripts/osd-gate-fit.py attempts.tsv   (needs numpy; design note section 28)"""
 import numpy as np, sys

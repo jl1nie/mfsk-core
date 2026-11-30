@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Instructions per stage of the CoreS3's FT8 flows on the host (valgrind --tool=callgrind), fixed-point build, OSD off, no AP pass (no fft-rustfft):
-# the build the board runs. Inclusive cost of the named functions, M instructions a slot, from `hosttest/icap-app`'s `icap-profile`.
+# the build the board runs. Inclusive cost of the named functions, M instructions a slot, from `hosttest/embedded-host`'s `embedded-profile`.
 #
 #   old     the shipped S3: 12 kHz, sync8 search on the spectrogram, fine sync, refine, Goertzel stage 3    (`--s3`)
 #   cells   the cells flow: 8 kHz, ft8_lib search on half-dB cells, stage 3 from the cells                  (`--s3 --native --cells`)
@@ -15,8 +15,8 @@ A="$ROOT/embedded-poc/assets"
 W="$(mktemp -d)"; [ -n "${KEEP:-}" ] || trap 'rm -rf "$W"' EXIT; [ -z "${KEEP:-}" ] || echo "kept: $W"
 FILES=("$@"); [ ${#FILES[@]} -gt 0 ] || FILES=(qso3_busy qso1 qso2)
 command -v valgrind >/dev/null && command -v callgrind_annotate >/dev/null || { echo "needs valgrind and callgrind_annotate"; exit 1; }
-(cd "$ROOT/hosttest/icap-app" && cargo build --release --no-default-features --features fixed-point --bin icap-profile 2>&1 | tail -1)
-BIN="$ROOT/target/release/icap-profile"; cp "$BIN" "$W/bin"
+(cd "$ROOT/hosttest/embedded-host" && cargo build --release --no-default-features --features fixed-point --bin embedded-profile 2>&1 | tail -1)
+BIN="$ROOT/target/release/embedded-profile"; cp "$BIN" "$W/bin"
 
 # tag|flags
 CFG=("old15|--s3 --max-cand 15" "old30|--s3 --max-cand 30"

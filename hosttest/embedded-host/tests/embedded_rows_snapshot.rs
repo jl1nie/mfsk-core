@@ -3,20 +3,20 @@
 //! (`fft-extern`, `fixed-point`, no `std` in `mfsk-core`), on the 22 recordings: the cells flow's two CoreS3 presets
 //! (`CellsOptions::p0_window()`, `p0_late()`, at 8 kHz), the old S3 flow (`profile::s3_results`, 12 kHz, 30 candidates, OSD on),
 //! and the library's public embedded entries `decode_block` (15 candidates) and `decode_block_low_mem` (4 bands, 30), on the
-//! 8 kHz -> 12 kHz round trip `icap_profile.rs` decodes.
+//! 8 kHz -> 12 kHz round trip `embedded_profile.rs` decodes.
 //! The snapshot was taken **before** the plan's first change, so the plan's steps S1-S5 (the BP kind, the step and xsnr2 made values,
 //! the feature split) must leave every row of it as it is.
 //!
 //! **Fails if** an embedded flow decodes anything differently (a decode more or less, or one bit of a frequency, DT or SNR). Seen to
 //! fail once (2026-11-30): with the min-sum BP's `NMS_ALPHA` moved from 0.75 to 0.80, 881 rows became 880.
 //!
-//! `MFSK_SNAPSHOT_WRITE=1 cargo test -p icap-app-hosttest --release --features fixed-point --test embedded_rows_snapshot` rewrites it.
+//! `MFSK_SNAPSHOT_WRITE=1 cargo test -p embedded-host-hosttest --release --features fixed-point --test embedded_rows_snapshot` rewrites it.
 #![cfg(feature = "fixed-point")]
 
 #[path = "../../../mfsk-core/tests/common/snapshot.rs"]
 mod snapshot;
 
-use icap_app_hosttest::{fft_shim, profile, resample::resample, wav};
+use embedded_host_hosttest::{fft_shim, profile, resample::resample, wav};
 use mfsk_core::engine::source::SliceSource;
 use mfsk_core::ft8::decode::DecodeDepth;
 use mfsk_core::ft8::decode_block::{
@@ -52,7 +52,7 @@ fn the_embedded_ft8_flows_decode_as_recorded() {
         }
         let out = profile::s3_results(&slot12, Ft8Rate::Hz12000, 30, true);
         rows.extend(out.iter().map(|r| snapshot::row("old_s3_30", &stem, r)));
-        // the library's public embedded entries the floors of `icap_profile.rs` run: added during S1, whose first version moved
+        // the library's public embedded entries the floors of `embedded_profile.rs` run: added during S1, whose first version moved
         // `decode_block`'s recall 131 -> 129 through this path (1 293 rows -> 1 291); these rows were written from 54086b9, before S1
         let slot_rt = resample(&slot8, 8_000, 12_000);
         let out = decode_block(

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Build the slot directory `icap-cands` reads: each slot a .wav (symlink) with its .ref (one reference message per line).
+"""Build the slot directory `embedded-cands` reads: each slot a .wav (symlink) with its .ref (one reference message per line).
 Usage: scripts/cands-corpus.py OUT_DIR [FT8_LIB_CHECKOUT]
   a_*      the 22 vendored recordings, references = jt9 beta6 (mfsk-core/tests/fixtures/ft8_lib_jt9_beta6.tsv)
   b_NN     ft8_lib's test/wav/20m_busy (kgoba/ft8_lib 9fec6ca3, MIT; needs the checkout), references = its .txt lists
   busy_*, dense_*   the generated tier-C sets with truth.csv (embedded-poc/assets, gitignored; scripts/gen_ft8_*_wavs.*)
   sweep_*, itu_*    the generated single-signal SNR ladders, reference "CQ JL1NIE PM95"
-Then:  icap-cands OUT_DIR/*.wav > probe.tsv ; scripts/cands-yield.py probe.tsv --by-corpus   (design note section 27)"""
+Then:  embedded-cands OUT_DIR/*.wav > probe.tsv ; scripts/cands-yield.py probe.tsv --by-corpus   (design note section 27)"""
 import collections, csv, os, re, shutil, sys
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 A = f"{ROOT}/embedded-poc/assets"

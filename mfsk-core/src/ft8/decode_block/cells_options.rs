@@ -6,7 +6,7 @@
 //!
 //! **The API is not frozen** (Issue #766, `PROFILES.md` D3: the owner has not agreed to defaults): the types are plain values so an application overrides a field, at the price of a field
 //! or a variant being a breaking change. Combinations outside the two presets and [`CellsOptions::PLAIN`] (an inline OSD in the SIC, `CELLS_GATE` with an OSD, a `k` of 0) are **not covered
-//! by a precision guard**; only `p0_window()` and `p0_late()` are (`hosttest/icap-app/tests/icap_profile.rs`).
+//! by a precision guard**; only `p0_window()` and `p0_late()` are (`hosttest/embedded-host/tests/embedded_profile.rs`).
 //!
 //! **Every option here but [`CellsOptions::PLAIN`] is a divergence from WSJT-X** (the cells flow's search and stage 3 above all; the gate, `OsdSeeds::AD` and the capped OSD each have their record in Issue #766).
 

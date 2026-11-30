@@ -1,6 +1,6 @@
 """Report of the staircase variants over the slot set (design note section 27): true decodes and BP passes per corpus, and the slots decoded on the SNR ladders.
-Input: var/<variant>.tsv, the `icap-cands` TSVs of one run per VARIANT (base nore nod a lowa dlow16 dlow21) built with scripts/probe/staircase-variants.patch
-(a LOCAL probe, not committed code: `git apply` it, build icap-cands, run `VARIANT=<v> icap-cands <slots>`), D below pointing at that directory."""
+Input: var/<variant>.tsv, the `embedded-cands` TSVs of one run per VARIANT (base nore nod a lowa dlow16 dlow21) built with scripts/probe/staircase-variants.patch
+(a LOCAL probe, not committed code: `git apply` it, build embedded-cands, run `VARIANT=<v> embedded-cands <slots>`), D below pointing at that directory."""
 import collections, re, sys
 V = ["base", "nore", "nod", "a", "lowa", "dlow16", "dlow21"]
 D = "/tmp/claude-1000/-home-minoru-src-mfsk-core/e27bf878-e039-4b3a-bc5f-f1e9bca3c1cc/scratchpad/var"

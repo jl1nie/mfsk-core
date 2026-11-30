@@ -118,7 +118,7 @@ pub(super) use crate::engine::protocol::SAMPLE_RATE_HZ;
 /// is resampled to one of them by the caller.
 ///
 /// **A deliberate divergence from WSJT-X**, which decodes FT8 at 12 kHz only: `Hz8000` is for a radio whose audio
-/// is 8 kHz (the ICAP), so that it need not resample to 12 kHz and pay 1.5x the samples. The analysis grid is the
+/// is 8 kHz (a P1-class radio app's, icap-sdk's for one), so that it need not resample to 12 kHz and pay 1.5x the samples. The analysis grid is the
 /// same (3.125 Hz a bin, 0.04 s a step, the tone step 2 bins: `NFFT` and `NSPS` scale with the rate), only the
 /// first stage of the 200 Hz cascade differs. `Hz12000` is every other path's rate and is bit-for-bit what these
 /// decoders did before the rate was an argument.
@@ -220,7 +220,7 @@ impl Ft8Rate {
 
     /// The cells flow's step between frames, samples: `NSPS / 2` (80 ms) at either rate, always. Its own value rather than
     /// [`nstep`](Self::nstep), which `nstep-half` chooses for the old flows: the cells flow was measured (the board, its floors,
-    /// `icap_profile.rs`) at this step, and a build without `nstep-half` (the Linux middle class,
+    /// `embedded_profile.rs`) at this step, and a build without `nstep-half` (the Linux middle class,
     /// `docs/notes/FIXED_POINT_DECOUPLING_PLAN.md` S2) must run it the same. **A deliberate divergence from WSJT-X**
     /// (`sync8.f90`'s `NSTEP = NSPS / 4`), like the cells flow itself.
     #[cfg(feature = "fixed-point")]

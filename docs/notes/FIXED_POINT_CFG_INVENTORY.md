@@ -27,7 +27,7 @@ were this 393-of-402 variant, not the host's pipeline. Which of the class-D swit
 
 | class | meaning | what the plan does with it |
 |---|---|---|
-| **A** old S3 flow | an entry or helper of the 12 kHz `sync8` / Goertzel flow of the boards (`PROFILES.md` section 9) | stays embedded-only; gated by the (narrowed) feature; **not** deleted first: `m5stack-s3-app`, `m5stack-core2-app`, `embedded-shared`, `hosttest/icap-app` use it (D6, D7) |
+| **A** old S3 flow | an entry or helper of the 12 kHz `sync8` / Goertzel flow of the boards (`PROFILES.md` section 9) | stays embedded-only; gated by the (narrowed) feature; **not** deleted first: `m5stack-s3-app`, `m5stack-core2-app`, `embedded-shared`, `hosttest/embedded-host` use it (D6, D7) |
 | **B** cells flow | an item only the cells flows (FT8, FT4) use, or an option field they alone set | stays embedded-only behind an additive feature; options keyed on the flow (`Ft8Rate::Hz8000`) rather than on the build |
 | **C** representation | the same algorithm with another number type or memory layout, chosen crate-wide | a type or const parameter the flow instantiates (the pattern exists: `CellOut`, `LlrScalar`, `SpecScalar`) |
 | **D** faithful behaviour | a cfg that changes what `Decoder<Ft8>` decodes | removed: the faithful pipeline always runs the host's; the embedded flows that want the other behaviour pass it as a parameter |
@@ -81,8 +81,8 @@ faithful spectrogram is `u16` under `fixed-point`), not yet apportioned.
 | site | what | users outside `mfsk-core` |
 |---|---|---|
 | `process_candidates.rs:952, 976` `decode_block_into*` | | none (`msg/decode_request.rs` and an `engine/dsp` test inside the crate) |
-| `process_candidates.rs:1089, 1099` `refine_candidates_into*` | | `m5stack-s3-app`, `embedded-shared` (`dual_core`, `gate_bench`, `old_s3_bench`), `hosttest/icap-app` |
-| `process_candidates.rs:1655-1737` `process_candidates_into*` | | `m5stack-cores3-app` and `m5stack-s3-app` `decode_pipeline.rs`, `embedded-shared`, `hosttest/icap-app` |
+| `process_candidates.rs:1089, 1099` `refine_candidates_into*` | | `m5stack-s3-app`, `embedded-shared` (`dual_core`, `gate_bench`, `old_s3_bench`), `hosttest/embedded-host` |
+| `process_candidates.rs:1655-1737` `process_candidates_into*` | | `m5stack-cores3-app` and `m5stack-s3-app` `decode_pipeline.rs`, `embedded-shared`, `hosttest/embedded-host` |
 | `process_candidates.rs:31` | `fill_symbol_spectra_goertzel` import (no `fft-rustfft`) | |
 
 The old flow's entries are fixed-point-only, but the flow itself also depends on class D (min-sum, NSPS/2): those must become
@@ -97,7 +97,7 @@ parameters it passes, not values it loses.
 | `m5stack-core2-app` | the same + **`fixed-point-llr`** | old S3 flow |
 | `m5stack-s3` | `fixed-point`, `nstep-half`, `fft-extern`, `internal-testing` | |
 | `embedded-shared` | `fixed-point`, `nstep-half`, `fft-extern`, `dotprod-extern` | benches, `dual_core` |
-| `hosttest/icap-app` | `fft-extern`, `internal-testing`, `fixed-point` behind its own feature | the board's flows on the host |
+| `hosttest/embedded-host` | `fft-extern`, `internal-testing`, `fixed-point` behind its own feature | the board's flows on the host |
 | skimmer, `mfsk-serve`, `mfsk-ffi` | no `fixed-point` | faithful |
 
 ## 5. Outside this inventory
@@ -116,7 +116,7 @@ Classifying those is the same exercise, not done here.
   `nstep-half` is no longer a feature (the "`fixed-point` implies `nstep-half`" trap of `CLAUDE.md` section 3 goes with it).
 - Acceptance: (i) `ft8_real_recordings_vs_jt9.rs` passes (402 / 402, no unattested extra) with its `not(nstep-half)` removed, in
   a `full,fixed-point` build, and its rows equal the f32 build's bit for bit; (ii) every embedded flow decodes bit-equal before and
-  after on the host's fixed-point build (`icap-app`, the pre-push fixed-point tests), and the CoreS3's flash size and window
+  after on the host's fixed-point build (`embedded-host`, the pre-push fixed-point tests), and the CoreS3's flash size and window
   time are compared on the board.
 - The pre-push "recall floors under fixed-point" measure the faithful pipeline in the fixed-point build, a combination that would no
   longer exist: re-pointing or retiring them moves a gate (reviewer, `AGENT_WORKFLOW.md` section 4).

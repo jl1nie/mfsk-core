@@ -4,10 +4,10 @@
 //! **One test in this binary, on purpose.** The heap meter is the process's global allocator, so a test running
 //! beside this one (the other test binaries are separate processes) would be counted in its peak.
 //!
-//! Run by package: `cargo test --release -p icap-app-hosttest --test icap_budget` (and again with
+//! Run by package: `cargo test --release -p embedded-host-hosttest --test embedded_budget` (and again with
 //! `--features fixed-point`, the numeric path the heap ceiling is for).
 
-use icap_app_hosttest::{profile, resample::resample, wav};
+use embedded_host_hosttest::{profile, resample::resample, wav};
 use mfsk_core::ft8::decode_block::LowMem;
 
 /// What the radio's interface allows the decoder to ask of the SD card, and of the heap, for one slot. The

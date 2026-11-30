@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! `icap-profile [--rate 8000|12000] [--max-cand N]`: the 22 real recordings through the embedded FT8
+//! `embedded-profile [--rate 8000|12000] [--max-cand N]`: the 22 real recordings through the embedded FT8
 //! path at the radio's input rate, against `jt9`. Prints per-file decodes, peak heap and time, then totals.
 
 use std::collections::BTreeMap;
 
-use icap_app_hosttest::{fft_shim, heap, profile, resample::resample, wav};
+use embedded_host_hosttest::{fft_shim, heap, profile, resample::resample, wav};
 use mfsk_core::ft8::decode_block::Ft8Rate;
 
 // `cells` is read by the fixed-point `--s3` branches only
@@ -122,7 +122,7 @@ fn main() {
                 i += 2;
             }
             x => panic!(
-                "unknown argument {x} (usage: icap-profile [--rate 8000|12000] [--max-cand N] [--low-mem BANDS] [--native] [--s3 [--cells [--passes N]]] [--reps N] [--stream GROUP] [--sic PASSES] [--dump FILE] [--wav FILE]... [--diag])"
+                "unknown argument {x} (usage: embedded-profile [--rate 8000|12000] [--max-cand N] [--low-mem BANDS] [--native] [--s3 [--cells [--passes N]]] [--reps N] [--stream GROUP] [--sic PASSES] [--dump FILE] [--wav FILE]... [--diag])"
             ),
         }
     }
@@ -486,7 +486,7 @@ fn main() {
     }
     if fft_shim::factory_calls() == 0 {
         eprintln!(
-            "WARNING: mfsk-core never asked for the extern FFT planner: it was built with fft-rustfft (run by package, `-p icap-app-hosttest`), so this is the host driver, not the embedded one"
+            "WARNING: mfsk-core never asked for the extern FFT planner: it was built with fft-rustfft (run by package, `-p embedded-host-hosttest`), so this is the host driver, not the embedded one"
         );
     }
 }

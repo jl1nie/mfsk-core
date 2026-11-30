@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! `icap-sic <slot.wav>...`: the cells flow's SIC (`sic_passes`, the board's build: 8 kHz, fixed-point, no AP pass) with the OSD fallback in one of four ways, over slots that have
+//! `embedded-sic <slot.wav>...`: the cells flow's SIC (`sic_passes`, the board's build: 8 kHz, fixed-point, no AP pass) with the OSD fallback in one of four ways, over slots that have
 //! `<slot>.ref` beside them (one reference message per line). Environment:
 //!
 //! - `PASSES` (default 2): SIC passes in all.
@@ -9,7 +9,7 @@
 //! - `OSD_CAP` (default 6), `OSD_SEEDS=ad|faithful` (default `ad`), `MAX_CAND` (default 30).
 //!
 //! TSV on stdout: `D <slot> <message> <in the reference>` for every decode, then `N <slot> <BP passes> <OSD attempts queued> <OSD attempts run>`. Design note section 29.
-use icap_app_hosttest::{fft_shim, resample::resample, wav};
+use embedded_host_hosttest::{fft_shim, resample::resample, wav};
 use mfsk_core::engine::scalar::Cmplx;
 use mfsk_core::engine::source::SliceSource;
 use mfsk_core::ft8::decode::DecodeDepth;

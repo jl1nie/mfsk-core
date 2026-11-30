@@ -5,7 +5,7 @@
 //! A snapshot judges "the same build decodes the same before and after a change"; it is not a fidelity reference (that is
 //! tier B against `jt9`). It is written once with `MFSK_SNAPSHOT_WRITE=1` and committed; a missing file fails.
 //!
-//! Shared by `mfsk-core/tests` and `hosttest/icap-app/tests` (there through `#[path]`), so both write the same format.
+//! Shared by `mfsk-core/tests` and `hosttest/embedded-host/tests` (there through `#[path]`), so both write the same format.
 
 use mfsk_core::engine::frame::DecodeResult;
 use mfsk_core::msg::wsjt77::unpack77;

@@ -18,7 +18,7 @@ attempt postmortem": PSRAM bandwidth) and which costs more instructions than Goe
 | V10 / **V9** | **the first `max_cand` by hard sync, no re-rank** | `fine_sync_12k` | Goertzel | no / **yes** |
 | V5 / V4 | gate | FIR baseband (`fine_refine_3stage`) | FIR baseband | no / yes (the ICAP profile) |
 
-## Results (`hosttest/icap-app/tests/s3_gate_osd.rs`, `icap-profile --variant vN`)
+## Results (`hosttest/embedded-host/tests/s3_gate_osd.rs`, `embedded-profile --variant vN`)
 
 | | 22 recordings (of 402), 15 / 30 cand. | `qso3_busy` (of 20), 15 / 30 | instructions, `qso3_busy`, 15 cand. |
 |---|---:|---:|---:|
@@ -43,7 +43,7 @@ attempt postmortem": PSRAM bandwidth) and which costs more instructions than Goe
 - Re-ranking the gate's list by block-0 quality (the pass-2 step of the boards) **costs** recall at 15 candidates: V7 185 against V9 221.
 - **V9 has 94 % / 91 % of V4's recall gain over V0 on the recordings and all of it on `qso3_busy`**, with no FIR baseband.
 
-**Cost** (reproduce: `/usr/bin/time -l target/fx/release/icap-profile --rate 12000 --max-cand 15 --variant vN --wav embedded-poc/assets/qso3_busy.wav` repeated 21 times and once, the difference over 20; instructions per slot, `qso3_busy`, 12 kHz input so the harness's resampler is not counted; host, not LX7): V9 283 M is
+**Cost** (reproduce: `/usr/bin/time -l target/fx/release/embedded-profile --rate 12000 --max-cand 15 --variant vN --wav embedded-poc/assets/qso3_busy.wav` repeated 21 times and once, the difference over 20; instructions per slot, `qso3_busy`, 12 kHz input so the harness's resampler is not counted; host, not LX7): V9 283 M is
 below V0's 308 M. The FIR variants are twice that (596-614 M). So the gate, `fine_sync_12k` and OSD do not raise the
 instruction count of the ESP32 driver, and the FIR path doubles it; this agrees with the operation count (the FIR cascade
 is about 3.0 M multiply-adds a candidate, Goertzel about 1.2 M iterations).
@@ -52,7 +52,7 @@ is about 3.0 M multiply-adds a candidate, Goertzel about 1.2 M iterations).
 
 The boards build the `u16` spectrogram while the slot is captured (`stage1_inc`) and search it about 0.9 s before the slot ends
 (`SPEC_EMIT_PAIR` 87: rows 0..173 of 184 are measured, the rest zero). `coarse_sync_gated_spec` reads the gate from such a
-spectrogram, no audio. `hosttest/icap-app/tests/s3_gate_osd.rs`, 22 recordings (of 402) and `qso3_busy` (of 20), 15 / 30 candidates:
+spectrogram, no audio. `hosttest/embedded-host/tests/s3_gate_osd.rs`, 22 recordings (of 402) and `qso3_busy` (of 20), 15 / 30 candidates:
 
 | | 22 recordings | `qso3_busy` | |
 |---|---:|---:|---|
@@ -187,7 +187,7 @@ reader instead of 4:1, not an extra stage. What the library now has for it (the 
 (`Plan2560Sc16`, 256 x 10: the 3840 plan's inner kernel, table and gain 1/256), the fixed-point spectrogram at a rate (the input scaled by 12000 / rate
 after the shift, so a cell is the 12 kHz one's for the same signal: `FP_SPEC_SHIFT`, `ratio_eps` and `cell_scale` carry over), `fine_sync_at`,
 `fill_symbol_spectra_goertzel_at` (scaled by 12000 / rate), `goertzel_window_end_sample_at`, `refine_candidates_into_at`. Stage 3 needs nothing new: it takes the fill closure.
-`hosttest/icap-app` runs the V9 flow at a rate: `icap-profile --rate 8000 --native --low-mem 1 --s3` (`--reps N` for the decode's instructions alone).
+`hosttest/embedded-host` runs the V9 flow at a rate: `embedded-profile --rate 8000 --native --low-mem 1 --s3` (`--reps N` for the decode's instructions alone).
 
 Host, fixed-point, the 22 recordings (of 402) and `qso3_busy` (of 20), V9 (gate, first `max_cand` by hard sync, fine sync, block-0 refine, stage 3 with OSD):
 

@@ -12,7 +12,7 @@
 //! time, calls, passes, decodes, and the least-squares line of time on passes over the candidates (`us = a + b * passes`: **b is the time of one BP pass**, `a` what a candidate
 //! costs apart from BP). Logged: heap minima and the thread's stack high-water mark.
 //!
-//! **Predictions, written before the first run** (from the host's instruction counts of `scripts/s3-stage-instr.sh` and `icap-cands`, at the 8.8-10.7 ns per M instruction the
+//! **Predictions, written before the first run** (from the host's instruction counts of `scripts/s3-stage-instr.sh` and `embedded-cands`, at the 8.8-10.7 ns per M instruction the
 //! earlier board runs gave; a BP pass is about 65 000 instructions in the cells flow, measured per slot on x86):
 //!
 //! | | qso3_busy | qso1 | qso2 |
@@ -40,13 +40,13 @@
 //! The board spent 0.69-0.75 ms a pass. **Predicted: one BP pass 0.35-0.48 ms** (if the time follows the instructions 0.36-0.39, the removed bounds checks are branches too: toward 0.35);
 //! stage 3 at floor 16 **0.50-0.67 / 0.38-0.51 / 0.39-0.52 s** (it was 0.927 / 0.708 / 0.741), at floor 0 0.75-1.0 / 0.65-0.85 / 0.70-0.95 s. Decodes 9 / 4 / 5. The `band` and the demux unchanged.
 //!
-//! **The gate before BP (`CELLS_GATE`), predicted before its run:** a third stage-3 arm, `floor 16 gate 1` (the `d` floor of the flow and the gate). Host `icap-cands`, 30 candidates, decodes unchanged
+//! **The gate before BP (`CELLS_GATE`), predicted before its run:** a third stage-3 arm, `floor 16 gate 1` (the `d` floor of the flow and the gate). Host `embedded-cands`, 30 candidates, decodes unchanged
 //! (9 / 4 / 5): BP passes 1 360 -> 954 (-30 %), 899 -> 297 (-67 %), 1 012 -> 267 (-74 %). Applied to the board's passes of the floor-16 arm (1 240 / 951 / 995, whose host counts differ by up to 9 %):
 //! **passes 870 (800-950) / 314 (280-360) / 263 (240-300)**, at 0.43 ms a pass and the non-BP 1.5-2.5 ms a candidate unchanged: **stage 3 at floor 16 with the gate 0.47 (0.42-0.52) / 0.22
 //! (0.17-0.28) / 0.17 (0.12-0.22) s** (it is 0.623 / 0.484 / 0.464 s without); decodes 9 / 4 / 5. The gate's own cost (the statistics of 174 values, two passes) is under 0.1 ms a candidate.
 //!
 //! **The OSD fallback in stage 3 (`osd_emb`, `OsdSeeds`), predicted before its run:** two more arms at the flow's floor, no gate, `DecodeDepth { osd: true, .. }`: `osd faithful` (`ft8b.f90`'s ten runs a candidate)
-//! and `osd ad` (variants `a` and `d`, four runs: none of the other six ever returned on 4 780 slots; the same decodes on all 143 400 candidates of the host corpora). Host `icap-cands`
+//! and `osd ad` (variants `a` and `d`, four runs: none of the other six ever returned on 4 780 slots; the same decodes on all 143 400 candidates of the host corpora). Host `embedded-cands`
 //! (30 candidates, OSD on): decodes 13 / 5 / 5, both arms; BP passes 1 296 / 868 / 1 003. Instructions over OSD off (callgrind): **faithful +352 / +315 / +371 M, ad +116 / +102 / +122 M**.
 //! `ft8-osd-bench` measured one `osd174_91_into` at 7.26 ms, 0.76 M host instructions, i.e. 9.6 ns an instruction; the BP pass is 10.9. At 9.6-10.9 ns:
 //! **stage 3, `osd ad`: 1.75-1.9 / 1.42-1.55 / 1.63-1.8 s; `osd faithful`: 4.0-4.4 / 3.4-3.8 / 4.1-4.5 s** (the floor-16 arm without OSD is 0.625 / 0.442 / 0.464 s). Decodes 13 / 5 / 5 in both.
@@ -54,7 +54,7 @@
 //! on the heap, so the stack free should stay within 2 KB of the OSD-off arms' figure.
 //!
 //! **The OSD capped per slot (`OsdMode::Defer`, `CellsWorker::osd_pass`), predicted before its run:** two more arms, `osd ad-cap6` and `osd ad-cap8`: the 30 candidates run with the OSD queued, then
-//! `osd_pass` runs the best 6 / 8 queued attempts by `OsdRank` score (timed on its own, the `osd pass` line); the stage-3 total includes it. Host (4 780 slots, `icap-cands`): of the 124 902
+//! `osd_pass` runs the best 6 / 8 queued attempts by `OsdRank` score (timed on its own, the `osd pass` line); the stage-3 total includes it. Host (4 780 slots, `embedded-cands`): of the 124 902
 //! queued attempts 15 / 23 / 31 % are run at K = 4 / 6 / 8, 33 / 38 of the 50 OSD decodes of the real slots are kept at K = 6 / 8, and the BP work is +1 % (an `Only` attempt runs one BP pass).
 //! The OSD attempt costs about 33 ms on the board (the `osd ad` arm's extra over OSD off, 1.16-1.26 s over about 35 attempts), plus the attempt's own fill and BP pass (about 3 ms): with 36 / 37 / 37
 //! queued, **`osd pass`, K = 6: 0.21-0.26 s; K = 8: 0.28-0.34 s**, and **stage 3 at K = 6: 0.80-0.95 / 0.65-0.80 / 0.65-0.80 s, at K = 8: 0.88-1.02 / 0.72-0.88 / 0.72-0.88 s** (OSD off 0.62 / 0.49 / 0.47).

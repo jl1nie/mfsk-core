@@ -72,7 +72,7 @@ unsafe impl GlobalAlloc for Meter {
 // ---- diagnostic: who holds the heap at its peak --------------------------------------------------------
 //
 // Off unless [`diag_start`] is called. Every allocation of at least `DIAG_MIN` bytes is recorded with where
-// it was allocated (the innermost mfsk-core / icap-app frames); each time the recorded live total passes its
+// it was allocated (the innermost mfsk-core / embedded-host frames); each time the recorded live total passes its
 // previous peak the recorded set is copied. The totals are those of the recorded set, not of the meter, which
 // the diagnostic's own allocations would inflate. [`diag_report`] names what held the memory at the peak, and at the
 // highest point **after coarse sync** (once nothing allocated in `coarse_sync.rs` / `spectrogram.rs` is
@@ -242,7 +242,7 @@ fn frames(bt: &str) -> String {
     for l in bt.lines() {
         let l = l.trim();
         if let Some(at) = l.strip_prefix("at ") {
-            let ours = (at.contains("mfsk-core/src/") || at.contains("icap-app/src/"))
+            let ours = (at.contains("mfsk-core/src/") || at.contains("embedded-host/src/"))
                 && !at.contains("heap.rs");
             if ours {
                 let file = at.rsplit('/').next().unwrap_or(at);

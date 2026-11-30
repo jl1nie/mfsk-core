@@ -1,5 +1,5 @@
 //! The cells flow's QSO-context AP rung on the CoreS3: what `CellsWorker::with_ap_context` and `decode_partner` cost on the LX7, and whether they decode what the host says they do
-//! (`docs/notes/PI3_JT9_GAP.md` sections 22-24, `mfsk-core/tests/cells_ap.rs`, `hosttest/icap-app/tests/icap_ap.rs`). One core, no WiFi / USB host, the audio made on the board.
+//! (`docs/notes/PI3_JT9_GAP.md` sections 22-24, `mfsk-core/tests/cells_ap.rs`, `hosttest/embedded-host/tests/embedded_ap.rs`). One core, no WiFi / USB host, the audio made on the board.
 //!
 //! The slots are AWGN with a synthetic reply to the operator (`K1JT HA0DU RR73` for the Rogers stage, `K1JT HA0DU -15` for Replying) at 1 500 Hz, 0.5 s in (the generator of the host tests);
 //! the search runs once for a slot and the rounds on its cells, so the numbers compare like with like. Per slot:

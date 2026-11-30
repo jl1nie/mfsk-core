@@ -9,12 +9,12 @@
 //! (`process_candidates_into`).
 //!
 //! Fixed-point only (the per-candidate entry points are `fixed-point` code, the numeric path the boards ship).
-//! Run: `cargo test --release -p icap-app-hosttest --features fixed-point --test s3_gate_osd`.
+//! Run: `cargo test --release -p embedded-host-hosttest --features fixed-point --test s3_gate_osd`.
 #![cfg(feature = "fixed-point")]
 
 use std::collections::BTreeMap;
 
-use icap_app_hosttest::{fft_shim, profile, profile::Variant, resample::resample, wav};
+use embedded_host_hosttest::{fft_shim, profile, profile::Variant, resample::resample, wav};
 
 #[path = "../../../mfsk-core/tests/common/ft8_qso3.rs"]
 #[allow(dead_code)]
@@ -43,7 +43,7 @@ fn hits(v: Variant, max_cand: usize) -> (profile::Score, usize) {
     }
     assert!(
         fft_shim::factory_calls() > 0,
-        "built with fft-rustfft: this ran the host driver (run `-p icap-app-hosttest` alone)"
+        "built with fft-rustfft: this ran the host driver (run `-p embedded-host-hosttest` alone)"
     );
     let s = profile::score(&runs);
     let h = s.hits;
@@ -71,7 +71,7 @@ fn qso3(v: Variant, max_cand: usize) -> usize {
 /// | `V0` ESP32 driver (score order, no fine, no OSD) | 131 | 144 | 7 / 7 |
 /// | `V10` gate order + `fine_sync_12k`, no OSD | 211 | 248 | 10 / 10 |
 /// | **`V9`** + OSD | **221** | **267** | **13 / 14** |
-/// | `V4` the FIR baseband path (the ICAP profile) | 227 | 279 | 13 / 14 |
+/// | `V4` the FIR baseband path (the P1-class profile) | 227 | 279 | 13 / 14 |
 ///
 /// So `V9` has 94 % / 91 % of `V4`'s recall gain over `V0` on the recordings and all of it on the busy slot.
 #[test]

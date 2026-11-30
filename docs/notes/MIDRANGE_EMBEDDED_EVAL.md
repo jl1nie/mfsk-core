@@ -65,7 +65,7 @@ All at 8 kHz input (12 -> 8 -> 12 kHz), band 200-3000 Hz, `sync_min` 1.3, OSD on
 | **C**, 3 passes, 15 cand., f32 / fixed | **334 / 342** (345 before the unification below) | 4 / 4 | 240 KB | 0.59 / 0.33 MB |
 | **C**, 3 passes, 30 cand., f32 / fixed | **353 / 350** | 4 / 5 | 240 KB | 0.59 / 0.33 MB |
 
-Measured (`icap-profile --band 4 --band-coarse`, `--band-sic 3`, `tests/band_baseband.rs`). The audio is read exactly
+Measured (`embedded-profile --band 4 --band-coarse`, `--band-sic 3`, `tests/band_baseband.rs`). The audio is read exactly
 once for every file. Two checks separate the pieces: with the coarse search still on the audio and only the
 candidates' `cd0` cut from the baseband, the decoded messages are **identical** to A's (30 candidates, f32 and
 fixed-point, every file), so the cut loses nothing; with the coarse search on the baseband too, the sets differ by a
@@ -183,7 +183,7 @@ Each new test was made to fail once by mutating the code it guards (`band_bb.rs`
 | `the_sliding_window_is_the_direct_convolution` (2 LSB, measured 0) | the same last four |
 | `subtracting_without_f64_is_the_f64_subtraction` (2 LSB, measured 1) | a flipped window rotation, a leaving sample off by one, no end correction |
 | `the_baseband_does_not_depend_on_how_the_audio_arrives` | a phasor restarted per chunk |
-| `tests/band_baseband.rs`, `icap_budget.rs` | floors on the 22 recordings and `qso3_busy`; one read, no restart, no skipped sample; the heap ceiling |
+| `tests/band_baseband.rs`, `embedded_budget.rs` | floors on the 22 recordings and `qso3_busy`; one read, no restart, no skipped sample; the heap ceiling |
 
 The merge gate (tier A+B) is 1422 passed, 0 failed (1417 before, plus these 5). The embedded configuration (no
 `fft-rustfft`, f32 and fixed-point) passes its tests, the 7 `no_std` feature rows tried build, clippy
@@ -214,8 +214,8 @@ The merge gate (tier A+B) is 1422 passed, 0 failed (1417 before, plus these 5). 
 
 - **Any figure on a real Cortex-A9, A53 or RP2350.** The instruction counts are the only portable number; the cache
   and DRAM effects that decide a Pi 3B are not in them. The one measurement worth asking for is
-  `FT8_SLOT_PROFILE.md` §1's three commands on a Pi 3B, plus `cargo run --release -p icap-app-hosttest --bin
-  icap-profile -- --max-cand 15 --low-mem 4 --band 4 --band-sic 3 --wav embedded-poc/assets/qso3_busy.wav --rate 8000`.
+  `FT8_SLOT_PROFILE.md` §1's three commands on a Pi 3B, plus `cargo run --release -p embedded-host-hosttest --bin
+  embedded-profile -- --max-cand 15 --low-mem 4 --band 4 --band-sic 3 --wav embedded-poc/assets/qso3_busy.wav --rate 8000`.
 - Whether C's 0.33 MB (fixed-point) / 0.59 MB (f32) fits a Pi 3B's L2 (512 KB, shared): the baseband is read through
   twice per candidate and per pass, so probably the working set is smaller than the peak; **a guess**.
 - The FT4, FST4 and WSPR forms. FT4's `NDOWN` is 18 at 32 samples a symbol, FST4's DDC configs exist unused
@@ -238,9 +238,9 @@ The merge gate (tier A+B) is 1422 passed, 0 failed (1417 before, plus these 5). 
 
 ## Files
 
-- New: `mfsk-core/src/ft8/decode_block/band_bb.rs` (`#[doc(hidden)] pub`, experimental), `hosttest/icap-app/tests/band_baseband.rs`.
+- New: `mfsk-core/src/ft8/decode_block/band_bb.rs` (`#[doc(hidden)] pub`, experimental), `hosttest/embedded-host/tests/band_baseband.rs`.
 - Changed: `ft8/decode_block/{coarse_sync,process_candidates,spectrogram,cd0_fir}.rs` (the candidate loop and the band
   scorer are now shared by A and C; A's output is bit-identical), `engine/dsp/gfsk.rs` (`peek_complex`, `skip`),
-  `hosttest/icap-app/{src/profile.rs,src/bin/icap-profile.rs,tests/icap_budget.rs}` (`--band`, `--band-coarse`,
+  `hosttest/embedded-host/{src/profile.rs,src/bin/embedded-profile.rs,tests/embedded_budget.rs}` (`--band`, `--band-coarse`,
   `--band-sic`; method C's budget). The plan said a new `hosttest/midrange-eval` crate; the heap meter, FFT shim,
-  WAV loader and scoring are in `icap-app-hosttest`, so C went there instead of copying them.
+  WAV loader and scoring are in `embedded-host-hosttest`, so C went there instead of copying them.

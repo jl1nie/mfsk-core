@@ -37,10 +37,10 @@ change the order of work. So three levels:
   f32 build on x86-64 Linux, checked on that target only. **Fails if** the faithful pipeline in a build with the embedded flows is not
   the host's: today it fails in `full,fixed-point` (393 / 402, seen 2026-11-30).
 - **T2 cells backends**: `p0_window`, `p0_late` and FT4 `p0()` on the vendored recordings, rows digest, in the host's `fft-extern` build
-  (`icap-app`) and its `fft-rustfft` build, the same resampled input. **Fails if** a backend feature changes the cells flow's
+  (`embedded-host`) and its `fft-rustfft` build, the same resampled input. **Fails if** a backend feature changes the cells flow's
   behaviour: expected to fail today (the AP rung under `fft-rustfft`); to be seen failing before S4.
 - **T3 embedded snapshot**: rows digests, taken **before** any change, of the cells flows (the three presets) and the old S3 flow
-  (`process_candidates_into` / `refine_candidates_into` as `icap-app` drives them) in the host fixed-point build. **Fails if** S1-S5
+  (`process_candidates_into` / `refine_candidates_into` as `embedded-host` drives them) in the host fixed-point build. **Fails if** S1-S5
   change an embedded flow's decodes; seen to fail once by flipping the BP kind of the old flow to sum-product in a scratch build.
 
 **S1. The BP kind as a value.** `PassCtx` carries the kind (`BpKind` already exists, `engine/protocol.rs:412`, and
@@ -48,7 +48,7 @@ change the order of work. So three levels:
 `Decoder<Ft8>` (`ft8::decode`) sets sum-product, the cells flow min-sum (`NMS_ALPHA`); every other caller (the public
 `decode_block` family, `decode_block_low_mem`, the old S3 flow's entries) keeps what its build chose (`StaircaseBp::BUILD_DEFAULT`):
 a first version that set sum-product in the `decode_block` family moved the boards' `decode_block` from 131 to 129 of `jt9`'s 402
-(`icap_profile.rs`), and T3 now covers that entry and `decode_block_low_mem`. Sum-product needs `f32` LLRs: with
+(`embedded_profile.rs`), and T3 now covers that entry and `decode_block_low_mem`. Sum-product needs `f32` LLRs: with
 `LlrT = Q11i16` (`fixed-point-llr`, Core2) asking for it is a compile-time error, not a fallback. Judged by T3 (unchanged). **Measured
 2026-11-30:** T1 does not move (403 rows in `full,fixed-point` before and after; sum-product and min-sum give the same rows in both
 builds on the 22 recordings): S1 makes the faithful BP WSJT-X's by construction, the corpus does not tell them apart. Cost: one match per BP call (0.41 ms a pass on the S3): predicted not measurable; the CoreS3 `.stack_sizes` of the
@@ -102,7 +102,7 @@ as measured with the fixed-point faithful pipeline, and the hybrid's table re-ru
 | consumer | acceptance |
 |---|---|
 | `m5stack-cores3-app`, `m5stack-s3-app`, `m5stack-core2-app`, `embedded-shared` | build unchanged (`fixed-point` alias); T3; the CoreS3 flashed and its window time, `.stack_sizes` and flash size compared (on the machine the board is attached to: not this container) |
-| `hosttest/icap-app` | its tests and floors unchanged |
+| `hosttest/embedded-host` | its tests and floors unchanged |
 | skimmer, `mfsk-serve`, `mfsk-ffi`, Kotlin / Swift | no `fixed-point`: nothing changes; CI as usual |
 | crates.io users of `nstep-half` / `fixed-point` on a host | results change (toward the host's): **a minor release** (`CLAUDE.md` section 6: structural), `CHANGELOG` says so |
 
@@ -126,7 +126,7 @@ Branch `claude/happy-fermat-v2tzsm`, on `main` at 8594e1e. Done and pushed: the 
 
 | test | now | becomes green at |
 |---|---|---|
-| T3 `hosttest/icap-app/tests/embedded_rows_snapshot.rs` (1 293 FT8 rows), `ft4_cells_decode_as_recorded` (60: 59 at `nsync > 11`, one row added at P0's gate 10, `1ac11e7`) | green | (must stay green) |
+| T3 `hosttest/embedded-host/tests/embedded_rows_snapshot.rs` (1 293 FT8 rows), `ft4_cells_decode_as_recorded` (60: 59 at `nsync > 11`, one row added at P0's gate 10, `1ac11e7`) | green | (must stay green) |
 | T1 `ft8_real_recordings_vs_jt9.rs` in `full` | green (24) | |
 | T1 in `full,fixed-point` | 21 fail, 403 rows | S5, in a `full,cells-flow` build (`full,fixed-point` = the alias with `old-s3-flow` stays non-host by design) |
 | T2 `cells_backend_parity.rs` (`full,fixed-point`) | green since S4 (611 rows), in pre-push | |

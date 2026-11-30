@@ -1,7 +1,7 @@
-diff --git a/hosttest/icap-app/src/bin/icap-cands.rs b/hosttest/icap-app/src/bin/icap-cands.rs
+diff --git a/hosttest/embedded-host/src/bin/embedded-cands.rs b/hosttest/embedded-host/src/bin/embedded-cands.rs
 index 3d15d8c1..9b649c16 100644
---- a/hosttest/icap-app/src/bin/icap-cands.rs
-+++ b/hosttest/icap-app/src/bin/icap-cands.rs
+--- a/hosttest/embedded-host/src/bin/embedded-cands.rs
++++ b/hosttest/embedded-host/src/bin/embedded-cands.rs
 @@ -3,6 +3,11 @@
  //! Each slot has `<slot>.ref` beside it (one reference message per line). TSV on stdout: slot, rank, freq, dt, score, hard sync, decoded,
  //! in the reference, message, BP calls the candidate cost, BP message-update passes ([`BpStats`](mfsk_core::fec::ldpc::bp::BpStats)). `scripts/cands-yield.py`
@@ -11,7 +11,7 @@ index 3d15d8c1..9b649c16 100644
 +fn fhook(f: &[f32]) {
 +    FE.lock().unwrap().push(f.to_vec());
 +}
- use icap_app_hosttest::{fft_shim, resample::resample, wav};
+ use embedded_host_hosttest::{fft_shim, resample::resample, wav};
  use mfsk_core::engine::scalar::Cmplx;
  use mfsk_core::engine::source::SliceSource;
 @@ -14,6 +19,10 @@ use mfsk_core::ft8::decode_block::{

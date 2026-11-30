@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! `icap-cands <slot.wav>...`: every candidate of the cells flow (30 of them, the board's build: no AP pass, OSD off), one decode attempt each.
+//! `embedded-cands <slot.wav>...`: every candidate of the cells flow (30 of them, the board's build: no AP pass, OSD off), one decode attempt each.
 //! Each slot has `<slot>.ref` beside it (one reference message per line). TSV on stdout: slot, rank, freq, dt, score, hard sync, decoded,
 //! in the reference, message, BP calls the candidate cost, BP message-update passes ([`BpStats`](mfsk_core::fec::ldpc::bp::BpStats)). `scripts/cands-yield.py`
 //! reads it (design note section 27).
-use icap_app_hosttest::{fft_shim, resample::resample, wav};
+use embedded_host_hosttest::{fft_shim, resample::resample, wav};
 use mfsk_core::engine::scalar::Cmplx;
 use mfsk_core::engine::source::SliceSource;
 use mfsk_core::ft8::decode::DecodeDepth;

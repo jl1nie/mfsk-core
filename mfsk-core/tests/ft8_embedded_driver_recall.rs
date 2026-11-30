@@ -194,7 +194,7 @@ fn low_mem_messages(max_cand: usize, bands: usize) -> Vec<(String, bool)> {
 /// `true_ship_driver_meets_fixed_golden_floor`, at the ship setting (15 candidates) and at 30. It picks its
 /// candidates by hard sync (`coarse_sync_gated`) and refines them (`fine_sync_12k`), which `decode_block`
 /// does not, so it is held to its own floor, not to `decode_block`'s. Measured 2026-11-25 (without OSD, which
-/// the ICAP profile adds on top: `hosttest/icap-app`):
+/// the P1-class profile adds on top: `hosttest/embedded-host`):
 ///
 /// | max_cand | f32 | fixed-point |
 /// |---|---:|---:|

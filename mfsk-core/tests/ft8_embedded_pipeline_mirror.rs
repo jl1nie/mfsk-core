@@ -3017,7 +3017,7 @@ fn jt9_messages(stem: &str) -> Vec<String> {
 
 /// **The S3 plan's stage 0 on the board's own pipeline** (`docs/notes/S3_GATE_OSD_ABLATION.md`): the gate, the board's
 /// `fine_sync_12k` and OSD, added to `run_speculative_slot`'s flow one at a time, over the recording's phases. The
-/// ablation in `hosttest/icap-app` runs one pass over the whole slot; this runs the board's: the spectrogram with its last
+/// ablation in `hosttest/embedded-host` runs one pass over the whole slot; this runs the board's: the spectrogram with its last
 /// rows zero, `coarse_sync` split at 100-3000 Hz with the board's lag window and `sync_min` 1.0, the early half on the
 /// 168 000-sample prefix and the late half on the slot, 15 candidates between them, the dedupe by message.
 ///

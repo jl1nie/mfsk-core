@@ -1,27 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! The ICAP profile's floors: mfsk-core's embedded FT8 path (no `fft-rustfft`) on ft8_lib's 22 real
+//! The P1-class profile's floors: mfsk-core's embedded FT8 path (no `fft-rustfft`) on ft8_lib's 22 real
 //! recordings at the radio's 8 kHz input rate, against `jt9`'s 402 decodes (the tier-B reference).
 //!
 //! Two paths, two floors, both regression floors rather than targets:
 //! - `decode_block`, the ESP32 driver: single pass, no subtraction, no OSD (both are `fft-rustfft` code),
 //!   candidates by coarse score cut to 30 then 15 by block-0 sync. About a third of `jt9`'s decodes, no extras.
-//! - `decode_block_low_mem`, the ICAP profile: candidates by hard sync, refined, a band of the spectrogram at
+//! - `decode_block_low_mem`, the P1-class profile: candidates by hard sync, refined, a band of the spectrogram at
 //!   a time. About half, and 60 % at 30 candidates; its extras must each be an attested real signal.
 //!
 //! A floor is the measured figure: a change that lowers it fails, one that raises it asks for the constant
 //! to be raised with it. `banding_the_low_memory_profile_changes_no_decode` pins that the bands change memory
 //! and time only.
 //!
-//! Run by package: `cargo test --release -p icap-app-hosttest` (and again with `--features fixed-point`). A
+//! Run by package: `cargo test --release -p embedded-host-hosttest` (and again with `--features fixed-point`). A
 //! workspace-wide run unifies `fft-rustfft` into mfsk-core and the tests say so instead of measuring the
 //! wrong driver.
 
 use std::collections::BTreeMap;
 
-use icap_app_hosttest::{fft_shim, profile, resample::resample, wav};
+use embedded_host_hosttest::{fft_shim, profile, resample::resample, wav};
 use mfsk_core::ft8::decode_block::Ft8Rate;
 
-/// Measured 2026-11-24 (`icap-profile --rate 8000 --max-cand 15`): f32 143 of 402, fixed-point 131 of 402
+/// Measured 2026-11-24 (`embedded-profile --rate 8000 --max-cand 15`): f32 143 of 402, fixed-point 131 of 402
 /// (what the ESP32 boards ship), no extras either way; f32 gives the same figure at 12 kHz input, so the
 /// 8 kHz path costs nothing here.
 #[cfg(not(feature = "fixed-point"))]
@@ -54,7 +54,7 @@ fn decode_all(low_mem: Option<usize>, max_cand: usize) -> BTreeMap<String, Vec<(
 fn assert_embedded_path() {
     assert!(
         fft_shim::factory_calls() > 0,
-        "mfsk-core never asked for the extern FFT planner: it was built with fft-rustfft (run `-p icap-app-hosttest` alone), so this ran the host driver"
+        "mfsk-core never asked for the extern FFT planner: it was built with fft-rustfft (run `-p embedded-host-hosttest` alone), so this ran the host driver"
     );
 }
 
@@ -271,10 +271,10 @@ const CELLS_FLOOR_30: usize = 286;
 const CELLS_MAX_EXTRAS: usize = 5;
 
 /// The cells flow on the 22 recordings **through the radio's USB path**: a 12 kHz recording up-converted to 48 kHz (the model of the IC-705's 48 kHz audio) and brought to
-/// 8 kHz by the library's new 6:1 decimator (`mfsk_core::engine::dsp::resample_to_8k`), in place of the 12 -> 8 kHz model of `icap-app/src/resample.rs` (the ICAP radio's own 8 kHz).
-/// Measured 2026-11-26: **225 / 285 of `jt9`'s 402 at 15 / 30 candidates, extras 2 and 3, none unexplained**, against the ICAP model's 226 / 286 (extras 3 and 5): one hit less at each, the
+/// 8 kHz by the library's new 6:1 decimator (`mfsk_core::engine::dsp::resample_to_8k`), in place of the 12 -> 8 kHz model of `embedded-host/src/resample.rs` (the radio's own 8 kHz: icap-sdk's).
+/// Measured 2026-11-26: **225 / 285 of `jt9`'s 402 at 15 / 30 candidates, extras 2 and 3, none unexplained**, against the 12 -> 8 kHz model that preceded it's 226 / 286 (extras 3 and 5): one hit less at each, the
 /// difference of two filters (a Kaiser low-pass to 3 200 / 4 000 Hz against the model's windowed sinc), no worse than the margin of a hit. The floors are the measured figures.
-/// **Fails if** the decimator's band, aliasing or level costs recall against the ICAP model.
+/// **Fails if** the decimator's band, aliasing or level costs recall against the 12 -> 8 kHz model that preceded it.
 #[cfg(feature = "fixed-point")]
 #[test]
 fn the_cells_flow_through_the_48k_to_8k_path_meets_the_floor() {

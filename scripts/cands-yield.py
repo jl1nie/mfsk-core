@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Yield of the cells flow's candidates: what each score / hard-sync / rank bucket decodes, and what a floor would save and lose.
-Input: the TSV of `icap-cands` (hosttest/icap-app), one row per candidate.
+Input: the TSV of `embedded-cands` (hosttest/embedded-host), one row per candidate.
 Usage: scripts/cands-yield.py probe.tsv [--by-corpus]
 `--by-corpus` repeats the report per corpus, the corpus being the slot name's prefix up to the first "_"
 (a_ / b_: the real recordings, busy / dense / sweep / itu: the generated tier-C sets)."""

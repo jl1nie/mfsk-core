@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fit the gate before BP for a flow *with OSD* (and judge the OSD-off gate on OSD-on data): the 6-input logistic model of `cands-gate-analysis.py`, labels = candidates that decode
 (BP or OSD) and are in the reference, cost = BP passes and OSD runs in host instructions. The generated sets train, the 60 real slots judge.
-Input: the TSV of `icap-cands` run with OSD=1 FEATS=1 over the slots of scripts/cands-corpus.py, built with the local probe scripts/probe/gate-features.patch (columns: ... calls, passes,
+Input: the TSV of `embedded-cands` run with OSD=1 FEATS=1 over the slots of scripts/cands-corpus.py, built with the local probe scripts/probe/gate-features.patch (columns: ... calls, passes,
 osd_runs, six features). Usage: scripts/cands-gate-fit.py osdfeat_all.tsv   (needs numpy)"""
 import sys
 import numpy as np

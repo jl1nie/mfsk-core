@@ -8,12 +8,12 @@
 //! be raised with it. The decodes `jt9` lacks must be attested (`profile::ATTESTED_EXTRAS`) or counted in
 //! `MAX_UNEXPLAINED`, which is documented debt: two decodes no other decoder lists (below).
 //!
-//! Run by package, f32 and `--features fixed-point`: `cargo test --release -p icap-app-hosttest --test
+//! Run by package, f32 and `--features fixed-point`: `cargo test --release -p embedded-host-hosttest --test
 //! band_baseband`.
 
 use std::collections::BTreeMap;
 
-use icap_app_hosttest::{fft_shim, profile, resample::resample, wav};
+use embedded_host_hosttest::{fft_shim, profile, resample::resample, wav};
 use mfsk_core::__internal::ft8_band_bb::SubMode;
 
 #[path = "../../../mfsk-core/tests/common/ft8_qso3.rs"]
@@ -38,7 +38,7 @@ const ONE_PASS_30: usize = 279;
 /// the cascade stages were unified with `engine::dsp::nco::Rotor` and `FirStage`: those moved by 0 and -3 and every other count in the
 /// panel (the audio-reading path, one pass, 30 candidates) did not, which is how borderline decodes respond to a perturbation of the
 /// baseband at the 1e-5 level, not a loss of accuracy: the Rotor's refresh interval was swept from 1 to 4096 samples with the same
-/// counts). The `f32` subtraction at 15 candidates gives f32 333, fixed-point 342 (`subtraction_without_f64_keeps_the_recall`); ICAP's `ft8dec` (three passes, exact
+/// counts). The `f32` subtraction at 15 candidates gives f32 333, fixed-point 342 (`subtraction_without_f64_keeps_the_recall`); icap-sdk's `ft8dec` (three passes, exact
 /// subtraction in its own way) has 333.
 #[cfg(not(feature = "fixed-point"))]
 const THREE_PASS_15: usize = 333;
@@ -87,7 +87,7 @@ fn slots() -> Vec<(String, Vec<i16>)> {
 fn assert_embedded_path() {
     assert!(
         fft_shim::factory_calls() > 0,
-        "mfsk-core never asked for the extern FFT planner: it was built with fft-rustfft (run `-p icap-app-hosttest` alone)"
+        "mfsk-core never asked for the extern FFT planner: it was built with fft-rustfft (run `-p embedded-host-hosttest` alone)"
     );
 }
 
@@ -118,7 +118,7 @@ fn one_read_of_the_audio_meets_the_floor() {
     assert_only_known_debt(&s, "one pass");
 }
 
-/// Three passes with the subtraction on the baseband: more of `jt9`'s decodes than ICAP's own decoder finds
+/// Three passes with the subtraction on the baseband: more of `jt9`'s decodes than icap-sdk's `ft8dec` finds
 /// (333), from one read of the audio.
 #[test]
 fn subtraction_on_the_baseband_meets_the_floor() {
@@ -146,7 +146,7 @@ fn subtraction_on_the_baseband_meets_the_floor() {
 
 /// The busy slot: 19 of WSJT-X's and JTDX's 20, none outside them, at 15 and at 30 candidates. The one missed,
 /// `WA2FZW DL5AXX RR73`, is the entry the golden marks as possibly a JTDX false positive; the exact audio-path
-/// subtraction (`run_slot_sic`) misses the same one. ICAP's `ft8dec` decodes 16.
+/// subtraction (`run_slot_sic`) misses the same one. icap-sdk's `ft8dec` decodes 16.
 #[test]
 fn the_busy_slot_gives_19_of_20() {
     let slot12 = wav::load_i16(profile::asset_path("qso3_busy"));

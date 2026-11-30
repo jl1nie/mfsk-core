@@ -1,7 +1,7 @@
-diff --git a/hosttest/icap-app/src/bin/icap-cands.rs b/hosttest/icap-app/src/bin/icap-cands.rs
+diff --git a/hosttest/embedded-host/src/bin/embedded-cands.rs b/hosttest/embedded-host/src/bin/embedded-cands.rs
 index 113b6faa..8c9fb38b 100644
---- a/hosttest/icap-app/src/bin/icap-cands.rs
-+++ b/hosttest/icap-app/src/bin/icap-cands.rs
+--- a/hosttest/embedded-host/src/bin/embedded-cands.rs
++++ b/hosttest/embedded-host/src/bin/embedded-cands.rs
 @@ -8,7 +8,7 @@ use mfsk_core::engine::scalar::Cmplx;
  use mfsk_core::engine::source::SliceSource;
  use mfsk_core::ft8::decode::DecodeDepth;

@@ -1,7 +1,7 @@
-diff --git a/hosttest/icap-app/src/bin/icap-cands.rs b/hosttest/icap-app/src/bin/icap-cands.rs
+diff --git a/hosttest/embedded-host/src/bin/embedded-cands.rs b/hosttest/embedded-host/src/bin/embedded-cands.rs
 index ea3438dc..1ecfac1b 100644
---- a/hosttest/icap-app/src/bin/icap-cands.rs
-+++ b/hosttest/icap-app/src/bin/icap-cands.rs
+--- a/hosttest/embedded-host/src/bin/embedded-cands.rs
++++ b/hosttest/embedded-host/src/bin/embedded-cands.rs
 @@ -67,6 +67,7 @@ fn main() {
              .to_string_lossy()
              .to_string();

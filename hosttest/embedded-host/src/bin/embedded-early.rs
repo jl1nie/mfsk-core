@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! `icap-early <fill-rows> <slot.wav>...`: the P0 window path's **early emit** on a store that is still being written (design note section 31). Per slot: the complete flow
+//! `embedded-early <fill-rows> <slot.wav>...`: the P0 window path's **early emit** on a store that is still being written (design note section 31). Per slot: the complete flow
 //! (`CellsOptions::p0_window()`: 30 candidates, `CELLS_GATE_OSD`, `OsdSeeds::AD`, the OSD capped at 6) against the early one: the cells of the first `fill-rows` rows only are
 //! searched, the candidates whose rows are all written (`candidate_ready`) are decoded from that partial store, then the store is completed, the full search runs and the candidates
 //! with no early counterpart (within 1 cell and 0.12 s) are decoded, then the capped OSD pass over everything queued. Each slot has `<slot>.ref` beside it. One TSV row a slot:
 //! slot, complete decodes, of them in the reference, early decodes, of them in the reference, partial-search candidates, ready of them, decoded from the full store after the fill, complete decodes the early flow lost, ones it gained, **decodes at the emit** (the ready candidates alone, before the fill completes), of them in the reference.
-use icap_app_hosttest::{fft_shim, resample::resample, wav};
+use embedded_host_hosttest::{fft_shim, resample::resample, wav};
 use mfsk_core::engine::scalar::Cmplx;
 use mfsk_core::engine::source::SliceSource;
 use mfsk_core::ft8::decode::DecodeDepth;

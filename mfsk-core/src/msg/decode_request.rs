@@ -599,7 +599,7 @@ pub trait FrameDecodable: SyncFrontEnd {
     ///
     /// Re-measured on 2026-11-26 on **real** busy-band recordings, because a station was being refused: `ft8_lib/test/wav/20m_busy`
     /// (38 recordings, 936 `jt9`-format reference decodes), the 22 recordings against `jt9` beta6 (402), `qso1`, `qso2`, `qso3_busy`
-    /// and two more, 65 files in all, through five decoder profiles (the S3 flow, the ICAP low-memory profile at two candidate
+    /// and two more, 65 files in all, through five decoder profiles (the S3 flow, the P1-class low-memory profile at two candidate
     /// counts, the band-baseband SIC profile), the verdict on against off. With the verdict as it was, **off gained 12 to 31
     /// decodes** a profile, 31 distinct (file, message) pairs: 27 name the special-event stations `DM100ZM` and `LZ365BM`
     /// (`CQ DM100ZM`, `<...> DM100ZM RR73`; the references hold 28 decodes of the two, 25 of them refused; two more are `CQ`s of

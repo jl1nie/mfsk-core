@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! `icap-p0 <window|late> <slot.wav>...`: the P0 presets (`CellsOptions::p0_window()` / `p0_late()`) over 12 kHz slots resampled to 8 kHz, in **the board's build** (`fft-extern`, no
+//! `embedded-p0 <window|late> <slot.wav>...`: the P0 presets (`CellsOptions::p0_window()` / `p0_late()`) over 12 kHz slots resampled to 8 kHz, in **the board's build** (`fft-extern`, no
 //! `fft-rustfft`: no AP rung), for the calibration of `docs/notes/PI3_JT9_GAP.md` section 21 against `pi3_sweep`'s cells flow (`full`: with the blind-CQ AP). Each slot has `<slot>.ref` beside it
 //! (one message a line). stdout: `S <slot> <decodes> <in the reference> <ms>` per slot, `D <slot> <message>` per decode, `T <decodes> <hits> <extras> <ms>`.
-use icap_app_hosttest::{fft_shim, profile, resample::resample, wav};
+use embedded_host_hosttest::{fft_shim, profile, resample::resample, wav};
 use mfsk_core::ft8::decode_block::{CellsOptions, Ft8Rate};
 use std::collections::HashSet;
 

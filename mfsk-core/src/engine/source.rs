@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Where the audio comes from, for a decoder that cannot hold the slot: **any mode's**, not FT8's.
 //!
-//! The ICAP radios hand an app 8 kHz audio that it has captured to the SD card (233 KB a slot), and the app
-//! reads it back through `icap_read`: forward only, in calls of a few hundred samples, with no seek (a read
+//! A P1-class radio app (the example: icap-sdk's, on an IC-705 / IC-9700) is handed 8 kHz audio that it has captured to the SD card (233 KB a slot), and the app
+//! reads it back through that SDK's `icap_read`: forward only, in calls of a few hundred samples, with no seek (a read
 //! behind the file position closes and reopens the file and skips forward again; a read ahead of it skips by
 //! reading). The decoder's data region is 240 KiB, so the slot cannot be resident, and *how many times and
 //! how far the decoder reads* is a cost of its own (`apps/digi-common/digiapp.c`: on a slow card the call

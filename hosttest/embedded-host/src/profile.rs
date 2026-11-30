@@ -29,7 +29,7 @@ pub const FTOL_HZ: f32 = 10.0;
 /// build reads. `max_cand` is the one that moves the result (see [`Run`]).
 pub const SYNC_MIN: f32 = 1.3;
 
-/// The depth the ICAP profile decodes at: `EMBEDDED`'s cheap LLR effort, with the OSD fallback when the
+/// The depth the P1-class profile decodes at: `EMBEDDED`'s cheap LLR effort, with the OSD fallback when the
 /// `osd` feature is on (it is a no-op without it).
 pub const LOW_MEM_DEPTH: DecodeDepth = DecodeDepth {
     llr_effort: mfsk_core::engine::frame::LlrEffort::Minimal,
@@ -194,7 +194,7 @@ pub const ATTESTED_EXTRAS: &[(&str, &str, &str)] = &[
     (
         "191111_110700",
         "<...> DF1XG JO53",
-        "ICAP's own decoder (`ft8dec`) lists it at 2111 Hz, -21 dB; found by the baseband path's subtraction passes",
+        "icap-sdk's `ft8dec` lists it at 2111 Hz, -21 dB; found by the baseband path's subtraction passes",
     ),
     (
         "websdr_test2",
@@ -560,7 +560,7 @@ pub fn run_slot_band_sic_with(
 /// | `V1` | hard-sync gate | none | Goertzel | no |
 /// | `V2` | hard-sync gate | none | Goertzel | yes |
 /// | `V3` | coarse score order | none | Goertzel | yes |
-/// | `V4` | hard-sync gate | FIR baseband (`fine_refine_3stage`) | FIR baseband | yes (the ICAP profile) |
+/// | `V4` | hard-sync gate | FIR baseband (`fine_refine_3stage`) | FIR baseband | yes (the P1-class profile) |
 /// | `V5` | hard-sync gate | FIR baseband | FIR baseband | no |
 /// | `V6` | hard-sync gate | `fine_sync_12k` (Goertzel; the board's `fine_sync_split`) | Goertzel | no |
 /// | `V7` | hard-sync gate | `fine_sync_12k` | Goertzel | yes |
@@ -617,7 +617,7 @@ pub const UNMEASURED_ROWS: usize = 10;
 /// Candidates kept by the gate before the pass-2 re-rank: `pass1_limit` of the ESP32 driver.
 pub const GATE_KEEP: usize = 30;
 
-/// `icap-profile --no-osd`: the S3 flows (`run_slot_s3`, `_sic`, `_cells`) run without the OSD fallback, as the board ships (`S3_GATE_OSD_ABLATION.md`).
+/// `embedded-profile --no-osd`: the S3 flows (`run_slot_s3`, `_sic`, `_cells`) run without the OSD fallback, as the board ships (`S3_GATE_OSD_ABLATION.md`).
 pub static NO_OSD: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// [`run_slot_s3`]'s decodes in full (the `DecodeResult`s, not the unpacked texts), with the OSD fallback on or off: what the

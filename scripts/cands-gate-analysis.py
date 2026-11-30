@@ -1,5 +1,5 @@
 """A pre-BP gate from the statistics of llra: can the cells flow tell a candidate that will not decode before it runs BP? (design note section 27)
-Input: feat_all.tsv = the `icap-cands` TSV (scripts/cands-corpus.py slots) built with scripts/probe/llr-features.patch (a LOCAL probe: `git apply` it, build icap-cands,
+Input: feat_all.tsv = the `embedded-cands` TSV (scripts/cands-corpus.py slots) built with scripts/probe/llr-features.patch (a LOCAL probe: `git apply` it, build embedded-cands,
 run it over the slots, `git checkout` the files): the 12th column is the first BP attempt's llra statistics (mean, std, median, p10, p90, share under half the mean,
 share over twice the mean, max of |llr|). Needs numpy. Trains a small logistic model and judges it: the generated sets train, the 60 real slots judge (and
 leave-one-family-out); the threshold is the lowest score of any true decode of the training sets (so none of them is lost)."""

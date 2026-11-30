@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Windowed-sinc rate conversion (Hann, 48 taps each side), double precision, deterministic.
 //!
-//! ICAP delivers 8 kHz audio (`icap_audio_read`), mfsk-core's FT8 is built on 12 kHz. This is the
+//! A P1-class radio app (icap-sdk's) gets 8 kHz audio (`icap_audio_read`), mfsk-core's FT8 is built on 12 kHz. This is the
 //! conversion the profile puts between them: 12 -> 8 kHz models what the radio hands the app (the band
 //! stays inside 0.2-3.5 kHz), 8 -> 12 kHz is what a decode path on mfsk-core's rate would have to add. It
 //! is this crate's own filter, not the radio's, so the figures it gives are a model of the input, not of
