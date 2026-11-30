@@ -685,7 +685,7 @@ pub fn sic_passes_with<A: PcmSource>(
         sic_signal_capacity(max_cand, passes)
     );
     let df = SAMPLE_RATE_HZ / super::types::NFFT_SPEC as f32;
-    let (nstep, fs) = (rate.nstep() as i64, rate.hz() as f32);
+    let (nstep, fs) = (rate.cells_nstep() as i64, rate.hz() as f32);
     let mut known: Vec<Found> = Vec::new();
     let mut sigs: Vec<SubSig> = Vec::new();
 
@@ -891,7 +891,7 @@ mod tests {
         names.extend((1..=13).map(|i| format!("websdr_test{i}")));
         let rate = Ft8Rate::Hz8000;
         let df = SAMPLE_RATE_HZ / super::super::types::NFFT_SPEC as f32;
-        let (nstep, fs) = (rate.nstep() as i64, rate.hz() as f32);
+        let (nstep, fs) = (rate.cells_nstep() as i64, rate.hz() as f32);
         // (snr, depth cells, depth faithful)
         let mut rows: Vec<(f32, f64, f64)> = Vec::new();
         // by symbol position bucket: (energy before, after cells, after faithful), signals of +0 dB and up

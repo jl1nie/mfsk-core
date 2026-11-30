@@ -54,9 +54,14 @@ a first version that set sum-product in the `decode_block` family moved the boar
 builds on the 22 recordings): S1 makes the faithful BP WSJT-X's by construction, the corpus does not tell them apart. Cost: one match per BP call (0.41 ms a pass on the S3): predicted not measurable; the CoreS3 `.stack_sizes` of the
 staircase and the window time are checked on the board (the frame is tight: 11 kB).
 
-**S2. The step as a value.** `NSTEP` becomes what the flow passes (`Ft8Rate::nstep()` exists and the cells flow already calls it;
-`Spectrogram` is sized at run time). The faithful path uses NSPS/4 always; the old S3 flow passes NSPS/2 and keeps its `round()` of
-`jstrt` / `jz` (`coarse_sync.rs:565`). `ft8::params::NSTEP` / `NHSYM` are public: they stay as WSJT-X's values (NSPS/4). Judged by T1, T3.
+**S2. The cells flow's step is its own.** *Revised 2026-11-30 before implementing:* `Spectrogram` does not carry its step; its
+readers (`coarse_sync`, `NSSY`) take the build's `NSTEP`, so a per-flow step for the faithful pipeline and the old S3 flow in one
+binary would thread a new field through a public struct. That pair in one binary is not a target (section 4, as for class C), so
+their step stays the build's and is re-keyed with class C in S5 (`nstep-half` -> `old-s3-flow`). What a build without `nstep-half`
+(the Linux middle class) does need is the **cells flow** at its measured step: `Ft8Rate::cells_nstep()` (NSPS/2, no cfg) now feeds
+its framer (`spectrogram_cells*` take the step), producer, search, SIC and SNR; the u16 path passes `nstep()`. Same value in every
+build that has the cells flow today, so judged by T3 (1 293 rows unchanged), T2 (still 611 against 635: the AP rung, S4) and the
+cells flow's tests. `ft8::params::NSTEP` / `NHSYM` are untouched.
 
 **S3. xsnr2 belongs to the faithful callers.** `sbase` / `compute_xsig_wsjtx` / `apply_wsjtx_xsnr2` lose `not(fixed-point)`
 (`decode.rs` 10 sites, `process_candidates.rs:392-538, 716-838`) and run where the faithful pipeline calls them; the old flow's entries

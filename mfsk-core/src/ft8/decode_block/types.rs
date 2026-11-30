@@ -218,6 +218,16 @@ impl Ft8Rate {
         cfg!(feature = "fixed-point") && matches!(self, Ft8Rate::Hz8000)
     }
 
+    /// The cells flow's step between frames, samples: `NSPS / 2` (80 ms) at either rate, always. Its own value rather than
+    /// [`nstep`](Self::nstep), which `nstep-half` chooses for the old flows: the cells flow was measured (the board, its floors,
+    /// `icap_profile.rs`) at this step, and a build without `nstep-half` (the Linux middle class,
+    /// `docs/notes/FIXED_POINT_DECOUPLING_PLAN.md` S2) must run it the same. **A deliberate divergence from WSJT-X**
+    /// (`sync8.f90`'s `NSTEP = NSPS / 4`), like the cells flow itself.
+    #[cfg(feature = "fixed-point")]
+    pub(super) const fn cells_nstep(self) -> usize {
+        self.nsps() / 2
+    }
+
     /// The spectrogram's step between frames, samples (`NSPS / 4`, or `NSPS / 2` under `nstep-half`).
     pub(super) const fn nstep(self) -> usize {
         #[cfg(not(feature = "nstep-half"))]

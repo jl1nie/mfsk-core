@@ -52,7 +52,7 @@ impl CellsProducer {
         }
         let (ia, ib) = carrier_bins_of(search.freq_min, search.freq_max, rate)?;
         let (lo, hi) = (ia, ib + TONE_BINS);
-        let (nfft, n_time) = (rate.nfft(), rate.nmax() / rate.nstep() - 3);
+        let (nfft, n_time) = (rate.nfft(), rate.nmax() / rate.cells_nstep() - 3);
         assert!(
             n_time % 2 == 0,
             "the producer makes pairs of rows: an even slot"
@@ -111,7 +111,7 @@ impl CellsProducer {
 
     /// The last sample (exclusive) the frames of pair `jj` read.
     fn pair_end(&self, jj: usize) -> usize {
-        let nstep = self.rate.nstep();
+        let nstep = self.rate.cells_nstep();
         let lead = if self.rate.coarse_hann_2t() {
             self.rate.nsps() / 2
         } else {
@@ -122,7 +122,7 @@ impl CellsProducer {
     }
 
     fn make_pair(&mut self, audio: &[i16], jj: usize) {
-        let nstep = self.rate.nstep();
+        let nstep = self.rate.cells_nstep();
         let hann = self.rate.coarse_hann_2t();
         let lead = if hann { self.rate.nsps() / 2 } else { 0 };
         let (gain_num, gain_den) = self.rate.input_gain();

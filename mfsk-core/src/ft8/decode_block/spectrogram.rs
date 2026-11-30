@@ -484,8 +484,15 @@ pub(super) fn compute_spectrogram_bins_src<A: PcmSource>(
     hi: usize,
     shift: Gain,
 ) -> Spectrogram {
-    let (n_freq, n_time, data) =
-        spectrogram_cells::<A, LinearShift, u16>(src, rate, lo, hi, shift, LinearShift);
+    let (n_freq, n_time, data) = spectrogram_cells::<A, LinearShift, u16>(
+        src,
+        rate,
+        rate.nstep(),
+        lo,
+        hi,
+        shift,
+        LinearShift,
+    );
     Spectrogram {
         n_freq,
         n_time,
@@ -505,7 +512,7 @@ pub(super) fn compute_half_db_bytes_src<A: PcmSource>(
     shift: Gain,
 ) -> ByteCells {
     let (n_freq, n_time, data) =
-        spectrogram_cells::<A, HalfDb, u8>(src, rate, lo, hi, shift, HalfDb);
+        spectrogram_cells::<A, HalfDb, u8>(src, rate, rate.cells_nstep(), lo, hi, shift, HalfDb);
     ByteCells {
         n_freq,
         n_time,
@@ -524,7 +531,16 @@ pub(super) fn compute_half_db_bytes_into<A: PcmSource>(
     shift: Gain,
     out: &mut [u8],
 ) -> (usize, usize) {
-    spectrogram_cells_into::<A, HalfDb, u8>(src, rate, lo, hi, shift, HalfDb, out)
+    spectrogram_cells_into::<A, HalfDb, u8>(
+        src,
+        rate,
+        rate.cells_nstep(),
+        lo,
+        hi,
+        shift,
+        HalfDb,
+        out,
+    )
 }
 
 /// What the demux writes a cell as: a `u16` (the shipped spectrogram: `min(u16::MAX)`) or a byte (the half-dB cells, at most 193).
@@ -715,6 +731,7 @@ pub(crate) fn demux_pair<C: Copy, T: CellOut>(
 fn spectrogram_cells_into<A: PcmSource, C: Copy, T: CellOut>(
     src: &mut A,
     rate: Ft8Rate,
+    nstep: usize,
     lo: usize,
     hi: usize,
     shift: Gain,
@@ -728,7 +745,7 @@ where
 
     // The frame, the FFT and the step in samples of `rate` (the 2560-point plan at 8 kHz has the 3840 one's inner kernel and
     // gain `1/256`, so `FP_SPEC_SHIFT` is the same); the bins and rows are the same at either rate.
-    let (nsps, nfft, nstep, nmax) = (rate.nsps(), rate.nfft(), rate.nstep(), rate.nmax());
+    let (nsps, nfft, nmax) = (rate.nsps(), rate.nfft(), rate.nmax());
     // A frame of `nsps` samples has a tone `amp x nsps` strong, so 8 kHz frames give cells 4/9 of 12 kHz's at the same
     // amplitude. The input is scaled by 12000 / rate (3/2 at 8 kHz) after the shift, which makes a cell the same at either
     // rate for the same signal (and, at the same noise density, for noise): `FP_SPEC_SHIFT`, `ratio_eps` and the SNR's
@@ -858,6 +875,7 @@ where
 fn spectrogram_cells<A: PcmSource, C: Copy, T: CellOut>(
     src: &mut A,
     rate: Ft8Rate,
+    nstep: usize,
     lo: usize,
     hi: usize,
     shift: Gain,
@@ -866,9 +884,9 @@ fn spectrogram_cells<A: PcmSource, C: Copy, T: CellOut>(
 where
     u32: core::ops::Shr<C, Output = u32>,
 {
-    let (n_freq, n_time) = (hi - lo, rate.nmax() / rate.nstep() - 3);
+    let (n_freq, n_time) = (hi - lo, rate.nmax() / nstep - 3);
     let mut data: Vec<T> = vec![T::ZERO; n_freq * n_time];
-    spectrogram_cells_into(src, rate, lo, hi, shift, conv, &mut data);
+    spectrogram_cells_into(src, rate, nstep, lo, hi, shift, conv, &mut data);
     (n_freq, n_time, data)
 }
 
@@ -1125,7 +1143,7 @@ mod tests_fixed {
     #[test]
     fn the_8_khz_rows_keep_the_time_of_the_rectangular_ones() {
         let rate = Ft8Rate::Hz8000;
-        let (nsps, nstep) = (rate.nsps(), rate.nstep());
+        let (nsps, nstep) = (rate.nsps(), rate.cells_nstep());
         for row in [40usize, 61, 100] {
             let mut v = vec![0i16; rate.nmax()];
             let f = 1500.0f32;

@@ -554,7 +554,7 @@ fn finish(
     rate: Ft8Rate,
 ) -> Vec<(SyncCandidate, u8)> {
     let df = SAMPLE_RATE_HZ / super::types::NFFT_SPEC as f32;
-    let tstep = rate.nstep() as f32 / rate.hz() as f32;
+    let tstep = rate.cells_nstep() as f32 / rate.hz() as f32;
     let all = merge(all, keep_raw);
     let mut kept = suppress(&all, pool);
     if order == Order::PoolThenHardSync {
@@ -745,7 +745,7 @@ const ROWS_READ: i32 = 2 * 78 + 1;
 /// Whether every row the decode of `cand` reads is already written in `store` (`j0 + 157 < filled_rows`): the early / late split of the board's emit, which decodes the
 /// candidates whose symbols have all arrived and defers the rest to the slot's end.
 pub fn candidate_ready(store: &HalfDbCells, cand: &SyncCandidate) -> bool {
-    let tstep = store.rate.nstep() as f32 / store.rate.hz() as f32;
+    let tstep = store.rate.cells_nstep() as f32 / store.rate.hz() as f32;
     let j0 = ((cand.dt_sec + 0.5) / tstep).round() as i32;
     j0 + ROWS_READ < store.filled as i32
 }

@@ -734,7 +734,7 @@ impl<'a> CellsWorker<'a> {
         depth: DecodeDepth,
     ) -> Option<Found> {
         let df = SAMPLE_RATE_HZ / super::types::NFFT_SPEC as f32;
-        let tstep = cells.rate().nstep() as f32 / cells.rate().hz() as f32;
+        let tstep = cells.rate().cells_nstep() as f32 / cells.rate().hz() as f32;
         let place = a.p.unwrap_or(ON_GRID);
         let mut d = self.attempt(cells, &a.cand, a.g, place, Some(a.hs), depth, OsdMode::Only)?;
         if a.p.is_some() {
@@ -752,7 +752,7 @@ impl<'a> CellsWorker<'a> {
         min_shift: f32,
     ) -> Option<Found> {
         let df = SAMPLE_RATE_HZ / super::types::NFFT_SPEC as f32;
-        let tstep = cells.rate().nstep() as f32 / cells.rate().hz() as f32;
+        let tstep = cells.rate().cells_nstep() as f32 / cells.rate().hz() as f32;
         let g = Grid {
             j0: ((cand.dt_sec + 0.5) / tstep).round() as i32,
             k: (cand.freq_hz / df).round() as i64,
