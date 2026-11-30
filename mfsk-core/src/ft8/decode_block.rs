@@ -152,7 +152,9 @@ pub(in crate::ft8) use process_candidates::process_one_candidate_inner;
 pub(in crate::ft8) use process_candidates::{
     TRACE_NSYNC_FAIL, TRACE_NSYNC_PASS, TRACE_OSD_ATTEMPT, stage_trace_enabled,
 };
-#[cfg(all(feature = "fft-rustfft", not(feature = "fixed-point")))]
+// Called in every build with `fft-rustfft`, `fixed-point` included, by the faithful pipeline (`ft8::decode`) and by the `decode_block` family's loop
+// (`FIXED_POINT_DECOUPLING_PLAN.md` S3). The boards (`fft-extern`, no `fft-rustfft`) compile neither.
+#[cfg(feature = "fft-rustfft")]
 pub(in crate::ft8) use process_candidates::{apply_wsjtx_xsnr2, compute_xsig_wsjtx};
 pub use spectrogram::{SpecCell, Spectrogram, compute_spectrogram};
 

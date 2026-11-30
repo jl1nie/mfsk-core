@@ -162,6 +162,23 @@ RUSTFLAGS="-D warnings" MFSK_REQUIRE_CORPUS=1 cargo test -p mfsk-core --release 
   --test cells_backend_parity \
   --test ft4_cells \
   --test ft4_cells_alloc
+# S3 of `docs/notes/FIXED_POINT_DECOUPLING_PLAN.md`: the faithful pipeline has WSJT-X's xsnr2 SNR and gate under `fixed-point`. T1 (`ft8_real_recordings_vs_jt9`) still fails
+# 12 of 24 there (the half-step search and class C: S5), so no whole-file gate exists yet; the 12 that pass are run by name, and nine of them failed before S3 (eight on
+# the SNR tolerance, `websdr_test11` on a phantom the gate drops): put `not(feature = "fixed-point")` back on `decode.rs`'s xsnr2 sites and this fails. Whole-file at the end of S5.
+RUSTFLAGS="-D warnings" MFSK_REQUIRE_CORPUS=1 cargo test -p mfsk-core --release --no-default-features \
+  --features full,fixed-point,internal-testing --test ft8_real_recordings_vs_jt9 -- --exact \
+  recording_191111_110130_matches_jt9 \
+  recording_191111_110145_matches_jt9 \
+  recording_191111_110200_matches_jt9 \
+  recording_191111_110215_matches_jt9 \
+  recording_191111_110615_matches_jt9 \
+  recording_191111_110630_matches_jt9 \
+  recording_websdr_test11_matches_jt9 \
+  recording_websdr_test12_matches_jt9 \
+  recording_websdr_test7_matches_jt9 \
+  recording_websdr_test8_matches_jt9 \
+  recording_websdr_test9_matches_jt9 \
+  the_fixture_is_the_22_recordings
 # The fixed-point *unit* tests (`--lib`: `coarse_lib`'s `carrier_scores_are_the_scores_at_every_position`, the cells flow's) exist only under `fixed-point`, which no CI job
 # runs with `--lib`; this is where they run.
 RUSTFLAGS="-D warnings" MFSK_REQUIRE_CORPUS=1 cargo test -p mfsk-core --release --no-default-features \
