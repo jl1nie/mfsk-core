@@ -144,6 +144,39 @@ fn subtraction_on_the_baseband_meets_the_floor() {
     }
 }
 
+/// The public entry (`mfsk_core::ft8::decode_block::decode_band_low_mem`) decodes what the measured path (`profile::run_slot_band_sic`: the floors
+/// above are its) decodes, message for message, on real recordings: so the floors and the noise guard are the public entry's too.
+#[test]
+fn the_public_entry_decodes_what_the_floors_measure() {
+    use mfsk_core::engine::source::SliceSource;
+    use mfsk_core::ft8::decode_block::{BandMem, GatedSearch, decode_band_low_mem};
+    use mfsk_core::msg::wsjt77::unpack77;
+    let mut checked = 0;
+    for (stem, slot) in slots().into_iter().step_by(4) {
+        let measured: std::collections::BTreeSet<String> =
+            profile::run_slot_band_sic(&slot, 30, 4, 4, 3)
+                .run
+                .decodes
+                .into_iter()
+                .map(|(m, _)| m)
+                .collect();
+        let got: std::collections::BTreeSet<String> = decode_band_low_mem(
+            &mut SliceSource(&slot),
+            &GatedSearch::new(200.0, 3000.0, profile::SYNC_MIN, 30),
+            profile::LOW_MEM_DEPTH,
+            BandMem::default(),
+        )
+        .iter()
+        .filter_map(|d| unpack77(d.message77()).map(|m| profile::norm(&m)))
+        .collect();
+        assert!(!got.is_empty(), "{stem}: nothing decoded");
+        assert_eq!(got, measured, "{stem}");
+        checked += 1;
+    }
+    assert_embedded_path();
+    assert!(checked >= 5, "only {checked} recordings checked");
+}
+
 /// The busy slot: 19 of WSJT-X's and JTDX's 20, none outside them, at 15 and at 30 candidates. The one missed,
 /// `WA2FZW DL5AXX RR73`, is the entry the golden marks as possibly a JTDX false positive; the exact audio-path
 /// subtraction (`run_slot_sic`) misses the same one. icap-sdk's `ft8dec` decodes 16.

@@ -8,6 +8,12 @@
 - **Measured**: the whole `mfsk-core` suite in `full,cells-flow`: every test that passes in `full` passes (1 442), 100 more run (the cells flows'); before the two 8 kHz choices were keyed to `old-s3-flow` a public 8 kHz function changed under the feature (found by a reviewer; `ft8_rate_8k`). Unchanged under the boards' build (`fixed-point` + `old-s3-flow`): the FT8 floors, `--lib`, the T3 rows, the no-`fft-rustfft` driver.
 - **Not measured**: a board flashed after this change; `cargo check` of the four board crates is the check so far.
 
+### `ft8::decode_block::decode_band_low_mem`: the band baseband decode as a public low-memory entry (the P1 path; host)
+
+- **What**: `decode_band_low_mem(src, &GatedSearch, DecodeDepth, BandMem)` and `BandMem { coarse_bands, group, passes }` (default 4, 4, 3), the shape of `decode_block_low_mem` / `LowMem`: the whole band as one 3 kHz baseband (180 KB), the audio read **once**, the coarse search, every candidate's baseband and the subtraction between passes from it; no Goertzel, no 192 000-point FFT. **12 kHz `i16` input** (8 kHz is not read as it is). A divergence from WSJT-X, off by default, not reached by `Decoder<Ft8>`. Was `__internal::ft8_band_bb` (experimental); that stays for the pieces.
+- **Measured (x86-64 only)**: 22 recordings against `jt9`'s 402: 334-353 in three passes against `decode_block_low_mem`'s 274; 60 slots 1 241 of 1 338. **Phantoms in noise, now measured and not filtered** (the application filters): 10 000 noise slots, f32 21 / fixed-point 17 (one in about 480; all OSD, first pass, sync 1.33-1.46; `decode_block_low_mem` has the same rate); the true OSD decodes start at sync 1.79 (99 of them). Guard: `band_noise_guard.rs`, a ceiling. Detail: `docs/notes/BAND_BB_P1_PATH.md`.
+- **Not measured**: any Cortex-A9 / A53 (`scripts/arm-profile.sh` is for an Apple Silicon run: instruction ratios, not a Pi's time).
+
 ### Deprecated: the per-candidate Goertzel (`fill_symbol_spectra_goertzel`, `goertzel_window_end_sample`, and their `_at` forms)
 
 - **What**: `#[deprecated(since = "0.17.0")]` on the four, removed with the old S3 flow (`PROFILES.md` section 9, D6 / D7: the boards and the `embedded-host` P1 example still call it, so it goes when they move). The Goertzel was the ESP32 line's way around FT8's 192 000-point FFT, not a speed choice: on the old S3 flow it is about 63 % of a candidate's cost, which is what the cells flow was built to avoid. The `_at` forms are new in this release and born deprecated; the 12 kHz pair is in 0.16.2.

@@ -110,6 +110,7 @@ mod types;
 // file so external callers (`embedded-shared`, integration tests,
 // sibling modules under `ft8/`) see the same
 // `mfsk_core::ft8::decode_block::*` paths.
+pub use band_bb::{BandMem, decode_band_low_mem};
 pub use coarse_sync::{
     GatedSearch, HARD_SYNC_POOL, PartialBlock2, SpecFill, coarse_allsum_len, coarse_sync,
     coarse_sync_banded, coarse_sync_gated, coarse_sync_gated_spec, coarse_sync_with_allsum,
