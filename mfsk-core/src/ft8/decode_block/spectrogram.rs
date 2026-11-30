@@ -24,15 +24,21 @@ use num_traits::Float;
 use super::super::params::NTONES;
 // the 12 kHz constants: `compute_spectrogram_f32_timed` and the fixed-point gain are still in them; the builders take
 // everything else from their `Ft8Rate`
-#[cfg(any(feature = "fixed-point", feature = "internal-testing"))]
+#[cfg(any(
+    any(feature = "cells-flow", feature = "old-s3-flow"),
+    feature = "internal-testing"
+))]
 use super::super::params::NMAX;
 #[cfg(feature = "internal-testing")]
 use super::super::params::NSPS;
-#[cfg(any(feature = "fixed-point", feature = "internal-testing"))]
+#[cfg(any(
+    any(feature = "cells-flow", feature = "old-s3-flow"),
+    feature = "internal-testing"
+))]
 use super::types::NFFT_SPEC;
 #[cfg(feature = "internal-testing")]
 use super::types::NSTEP;
-#[cfg(any(not(feature = "fixed-point"), feature = "internal-testing"))]
+#[cfg(any(not(feature = "old-s3-flow"), feature = "internal-testing"))]
 use super::types::SAMPLE_RATE_HZ;
 use super::types::{AudioSample, Ft8Rate, TONE_SPACING_HZ};
 use crate::engine::source::{PcmSource, SliceSource, Window};
@@ -40,7 +46,7 @@ use crate::engine::source::{PcmSource, SliceSource, Window};
 // Needed by the f32 builder below, which exists in a `fixed-point`
 // build too — `compute_spectrogram_f32_timed` is how such a build
 // measures what it would otherwise have paid.
-#[cfg(any(not(feature = "fixed-point"), feature = "internal-testing"))]
+#[cfg(any(not(feature = "old-s3-flow"), feature = "internal-testing"))]
 use crate::engine::fft::default_planner;
 
 /// Spectrogram cell type. f32 (4 bytes) by default; u16 (2 bytes)
@@ -48,9 +54,9 @@ use crate::engine::fft::default_planner;
 /// `FP_SPEC_SHIFT` to fit u16. `Spectrogram::power` returns f32 in
 /// either case so downstream code (coarse_sync score division,
 /// allsum) stays uniform. **Halves PSRAM bandwidth in stage 2.**
-#[cfg(not(feature = "fixed-point"))]
+#[cfg(not(feature = "old-s3-flow"))]
 pub type SpecCell = f32;
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 pub type SpecCell = u16;
 
 /// Right-shift applied to `(re² + im²)` before storing as u16.
@@ -67,7 +73,7 @@ pub type SpecCell = u16;
 /// **overflows u16** — extremely rare in practice (independent stations
 /// virtually never align both freq and dt-grid bin), but watch for
 /// truncation if the busy-band recall regresses.
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 pub(super) const FP_SPEC_SHIFT: u32 = 12;
 
 /// Power spectrogram emitted by [`compute_spectrogram`] and consumed
@@ -238,7 +244,7 @@ pub fn compute_spectrogram_f32_timed<S: AudioSample>(
 /// FT8 spectrogram builder for both the embedded path and the host
 /// `decode_frame*` pipeline (the latter routes coarse-sync through
 /// this module after #46 / #48 step B).
-#[cfg(not(feature = "fixed-point"))]
+#[cfg(not(feature = "old-s3-flow"))]
 pub fn compute_spectrogram<S: AudioSample>(audio: &[S], max_freq_hz: f32) -> Spectrogram {
     let _stage = crate::ft8::stage_timing::scope(crate::ft8::stage_timing::Stage::Spectrogram);
     compute_spectrogram_bins(audio, 0, spectrogram_n_freq(max_freq_hz, Ft8Rate::Hz12000))
@@ -248,7 +254,7 @@ pub fn compute_spectrogram<S: AudioSample>(audio: &[S], max_freq_hz: f32) -> Spe
 /// the result is bin `bin_lo + j` of the full one). Every cell is the one the full spectrogram holds: the
 /// frame's FFT is the same, only the rows kept differ. This is what lets coarse sync run a band at a
 /// time (`coarse_sync_banded`) with the spectrogram's memory cut to the band.
-#[cfg(not(feature = "fixed-point"))]
+#[cfg(not(feature = "old-s3-flow"))]
 pub(super) fn compute_spectrogram_bins<S: AudioSample>(
     audio: &[S],
     bin_lo: usize,
@@ -264,15 +270,15 @@ pub(super) fn compute_spectrogram_bins<S: AudioSample>(
 }
 
 /// What a band's spectrogram needs from the whole slot before it can be built: nothing in the f32 build.
-#[cfg(not(feature = "fixed-point"))]
+#[cfg(not(feature = "old-s3-flow"))]
 pub(super) type Gain = ();
 
 /// The slot-wide gain of the spectrogram (the fixed-point build scans the slot for its peak).
-#[cfg(not(feature = "fixed-point"))]
+#[cfg(not(feature = "old-s3-flow"))]
 pub(super) fn spectrogram_gain<A: PcmSource>(_src: &mut A) -> Gain {}
 
 /// [`compute_spectrogram_bins`] from an [`PcmSource`]: the frames are read forward, one window at a time.
-#[cfg(not(feature = "fixed-point"))]
+#[cfg(not(feature = "old-s3-flow"))]
 pub(super) fn compute_spectrogram_bins_src<A: PcmSource>(
     src: &mut A,
     rate: Ft8Rate,
@@ -351,7 +357,7 @@ pub(super) fn compute_spectrogram_bins_src<A: PcmSource>(
 /// an empty spectrogram. We compute the slot's peak once and shift
 /// the i16 input left enough to reach ~ ¼ of i16 range, leaving
 /// headroom for FFT growth in tone-rich slots.
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 pub fn compute_spectrogram<S: AudioSample>(audio: &[S], max_freq_hz: f32) -> Spectrogram {
     let _stage = crate::ft8::stage_timing::scope(crate::ft8::stage_timing::Stage::Spectrogram);
     compute_spectrogram_bins(audio, 0, spectrogram_n_freq(max_freq_hz, Ft8Rate::Hz12000))
@@ -361,7 +367,7 @@ pub fn compute_spectrogram<S: AudioSample>(audio: &[S], max_freq_hz: f32) -> Spe
 /// `lo + j` of the full one). Every cell is the one the full spectrogram holds: the auto-gain `shift` is
 /// taken from the whole slot as before, the frame's FFT is the same, only the rows kept differ. This is
 /// what lets coarse sync run a band at a time (`coarse_sync_banded`).
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 pub(super) fn compute_spectrogram_bins<S: AudioSample>(
     audio: &[S],
     lo: usize,
@@ -374,11 +380,11 @@ pub(super) fn compute_spectrogram_bins<S: AudioSample>(
 
 /// The slot-wide gain of the fixed-point spectrogram: the left shift that brings the slot's peak to
 /// `2 x NFFT` (see [`compute_spectrogram_bins_src`]).
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 pub(crate) type Gain = u32;
 
 /// Scan the slot (the first `NMAX` samples) for its peak and return the shift. One pass over the source.
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 pub(super) fn spectrogram_gain<A: PcmSource>(src: &mut A) -> Gain {
     let mut peak_abs: i32 = 1;
     let n_scan = src.len().min(NMAX);
@@ -397,7 +403,7 @@ pub(super) fn spectrogram_gain<A: PcmSource>(src: &mut A) -> Gain {
 
 /// The left shift that brings a slot peak of `peak_abs` to `2 x NFFT` (at most 8). The peak is the one thing
 /// the gain needs from the slot, so a capture that tracks it can hand it over instead of a read.
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 pub(super) fn gain_for_peak(peak_abs: i32) -> Gain {
     let target_peak: i32 = (NFFT_SPEC * 2) as i32;
     let mut shift: u32 = 0;
@@ -410,7 +416,7 @@ pub(super) fn gain_for_peak(peak_abs: i32) -> Gain {
 /// The periodic Hann window over `n` samples, `sin^2(pi k / n)`, in Q15 (peak 32767 at `n / 2`, 0 at `k = 0`). Symmetric by
 /// construction (`w[k] == w[n - k]`: the first half is computed, the second mirrors it), so an `f32` `sin` that rounds
 /// differently on another target moves a pair of entries together, never one.
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 pub(super) fn hann_q15(n: usize) -> Vec<i16> {
     (0..n)
         .map(|k| {
@@ -425,14 +431,14 @@ pub(super) fn hann_q15(n: usize) -> Vec<i16> {
 /// is the power in 0.5 dB units, `20 log10 p` from the leading-zero count and a 16-entry table (0..~190, so it fits the u16
 /// cell and the demux's `min(u16::MAX)` leaves it alone). The `Shr` impls are the way the demux's `>> conv` takes either one
 /// without a second copy of its unrolled loop; both are zero-sized and inline.
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 #[derive(Clone, Copy)]
 pub(super) struct LinearShift;
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 #[derive(Clone, Copy)]
 pub(crate) struct HalfDb;
 
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 impl core::ops::Shr<LinearShift> for u32 {
     type Output = u32;
     #[inline(always)]
@@ -444,13 +450,13 @@ impl core::ops::Shr<LinearShift> for u32 {
 /// `round(4 x 20 log10(1 + (m + 1/2) / 16))` for `m` = 0..15: [`half_db`]'s fractional octave in quarter units of 0.5 dB, at the middle of
 /// the four-bit step it stands for (the top four bits after the leading one are truncated, so the middle halves the error); the
 /// quarter units keep the rounding to one place, at the end.
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 const HALF_DB_TABLE: [u8; 16] = [1, 3, 5, 7, 9, 10, 12, 13, 15, 16, 18, 19, 20, 21, 22, 24];
 
 /// `20 log10 p` for a 32-bit power `p` (the power in 0.5 dB units: 6.02 per octave), by `6.02 x floor(log2 p)` plus the table at
 /// the next four bits (both in quarter units, rounded once); 0 for `p` = 0. Within 0.82 units (0.41 dB) of the exact value, at most 193
 /// (`the_half_db_cell_is_twenty_log10`).
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 #[inline(always)]
 pub(super) fn half_db(p: u32) -> u32 {
     if p == 0 {
@@ -465,7 +471,7 @@ pub(super) fn half_db(p: u32) -> u32 {
     (((l * 12332) >> 9) + HALF_DB_TABLE[m] as u32 + 2) >> 2
 }
 
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 impl core::ops::Shr<HalfDb> for u32 {
     type Output = u32;
     #[inline(always)]
@@ -476,7 +482,7 @@ impl core::ops::Shr<HalfDb> for u32 {
 
 /// [`compute_spectrogram_bins`] from an [`PcmSource`], with the slot's gain given: the frames are read
 /// forward, one window at a time.
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 pub(super) fn compute_spectrogram_bins_src<A: PcmSource>(
     src: &mut A,
     rate: Ft8Rate,
@@ -503,7 +509,7 @@ pub(super) fn compute_spectrogram_bins_src<A: PcmSource>(
 /// The same frames and FFT as [`compute_spectrogram_bins_src`], the cells in 0.5 dB units of the **32-bit power** ([`half_db`]) instead
 /// of the power right-shifted into a u16, whose `>> FP_SPEC_SHIFT` throws the noise floor away: what `ft8_lib`'s differential score
 /// reads (`coarse_lib::search`). A cell is at most 193, so a byte: the demux writes it as one (no `u16` band in between).
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 pub(super) fn compute_half_db_bytes_src<A: PcmSource>(
     src: &mut A,
     rate: Ft8Rate,
@@ -522,7 +528,7 @@ pub(super) fn compute_half_db_bytes_src<A: PcmSource>(
 
 /// [`compute_half_db_bytes_src`] into the caller's buffer (`n_freq x n_time` bytes, row-major: [`HalfDbCells`](super::HalfDbCells)'s storage, which a board owns and
 /// reuses for every pass): the same cells bit for bit. Returns `(n_freq, n_time)`.
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 pub(super) fn compute_half_db_bytes_into<A: PcmSource>(
     src: &mut A,
     rate: Ft8Rate,
@@ -544,13 +550,13 @@ pub(super) fn compute_half_db_bytes_into<A: PcmSource>(
 }
 
 /// What the demux writes a cell as: a `u16` (the shipped spectrogram: `min(u16::MAX)`) or a byte (the half-dB cells, at most 193).
-#[cfg(feature = "fixed-point")]
+#[cfg(any(feature = "cells-flow", feature = "old-s3-flow"))]
 pub(crate) trait CellOut: Copy {
     const ZERO: Self;
     fn pack(v: u32) -> Self;
 }
 
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 impl CellOut for u16 {
     const ZERO: Self = 0;
     #[inline(always)]
@@ -559,7 +565,7 @@ impl CellOut for u16 {
     }
 }
 
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 impl CellOut for u8 {
     const ZERO: Self = 0;
     #[inline(always)]
@@ -570,7 +576,7 @@ impl CellOut for u8 {
 
 /// The half-dB cells of a band of carriers, as bytes (`n_time` rows of `n_freq` bins, row-major): what [`compute_half_db_bytes_src`] makes and
 /// `coarse_lib` scores. The same demux as the shipped `u16` spectrogram's, the cell written as a byte.
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 pub(super) struct ByteCells {
     pub(super) n_freq: usize,
     pub(super) n_time: usize,
@@ -579,7 +585,7 @@ pub(super) struct ByteCells {
 
 /// How the audio of one or two frames becomes the FFT input: pre-scaled by `shift`, weighted by the Q15 Hann (8 kHz) and brought to 12 kHz's level (`input_gain`), the second frame in
 /// the imaginary part (the two-for-one transform). Taken out of [`spectrogram_cells_into`] so that [`CellsProducer`](super::CellsProducer) frames its audio with the same code.
-#[cfg(feature = "fixed-point")]
+#[cfg(any(feature = "cells-flow", feature = "old-s3-flow"))]
 pub(crate) struct Framer<'a> {
     pub(crate) flen: usize,
     pub(crate) shift: Gain,
@@ -589,7 +595,7 @@ pub(crate) struct Framer<'a> {
     pub(crate) gain_den: i32,
 }
 
-#[cfg(feature = "fixed-point")]
+#[cfg(any(feature = "cells-flow", feature = "old-s3-flow"))]
 impl Framer<'_> {
     /// `buf` (the FFT size) from the frame `fa` (`flen` samples) and, if there is one, `fb`; the rest of `buf` is zero.
     #[inline(always)]
@@ -623,7 +629,7 @@ impl Framer<'_> {
 /// The demux of one transformed pair of frames (`buf` holds `Y = X_a + j X_b`): the cells of carriers `lo..hi` of frame a into `row_a` and of frame b into `row_b`
 /// (`hi - lo` each). The body of the loop of [`spectrogram_cells_into`], taken out so that a producer which has the audio a pair at a time
 /// ([`CellsProducer`](super::CellsProducer)) runs the very same code: the cells are bit for bit the whole-slot demux's.
-#[cfg(feature = "fixed-point")]
+#[cfg(any(feature = "cells-flow", feature = "old-s3-flow"))]
 #[inline(always)]
 pub(crate) fn demux_pair<C: Copy, T: CellOut>(
     buf: &[Complex<i16>],
@@ -727,7 +733,7 @@ pub(crate) fn demux_pair<C: Copy, T: CellOut>(
 }
 
 /// The demux behind both: `conv` is [`LinearShift`] (`p >> FP_SPEC_SHIFT`, the shipped cell, bit for bit) or [`HalfDb`].
-#[cfg(feature = "fixed-point")]
+#[cfg(any(feature = "cells-flow", feature = "old-s3-flow"))]
 fn spectrogram_cells_into<A: PcmSource, C: Copy, T: CellOut>(
     src: &mut A,
     rate: Ft8Rate,
@@ -871,7 +877,7 @@ where
 }
 
 /// [`spectrogram_cells_into`] into a fresh buffer: `(n_freq, n_time, cells)`.
-#[cfg(feature = "fixed-point")]
+#[cfg(any(feature = "cells-flow", feature = "old-s3-flow"))]
 fn spectrogram_cells<A: PcmSource, C: Copy, T: CellOut>(
     src: &mut A,
     rate: Ft8Rate,
@@ -890,7 +896,7 @@ where
     (n_freq, n_time, data)
 }
 
-#[cfg(all(test, not(feature = "fixed-point")))]
+#[cfg(all(test, not(feature = "old-s3-flow")))]
 mod tests {
     use super::*;
 
@@ -950,7 +956,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, feature = "fixed-point"))]
+#[cfg(all(test, feature = "old-s3-flow"))]
 mod tests_fixed {
     use super::*;
 

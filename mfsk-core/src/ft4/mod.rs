@@ -58,7 +58,7 @@ use crate::msg::Wsjt77Message;
 // carries none of the FFT gating the rest of this module does.
 // The cells flow (a P0 option, `docs/notes/FT4_CELLS_DESIGN.md`): the FT8 cells' framer and demux, and the fixed-point FFT.
 #[cfg(all(
-    feature = "fixed-point",
+    feature = "cells-flow",
     feature = "ft8",
     any(feature = "fft-rustfft", feature = "fft-extern")
 ))]

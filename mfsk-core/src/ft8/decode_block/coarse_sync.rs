@@ -437,7 +437,7 @@ fn fill_allsum_row(spec: &Spectrogram, ia: usize, n_freq: usize, m: usize, dst: 
     let upper = nh1 - 1;
     let n_time = spec.n_time;
 
-    #[cfg(feature = "fixed-point")]
+    #[cfg(feature = "old-s3-flow")]
     {
         // Sliding window: two independent chains (even / odd fi).
         let mut prev = [CoarseAcc::default(); 2];
@@ -466,7 +466,7 @@ fn fill_allsum_row(spec: &Spectrogram, ia: usize, n_freq: usize, m: usize, dst: 
         }
     }
 
-    #[cfg(not(feature = "fixed-point"))]
+    #[cfg(not(feature = "old-s3-flow"))]
     {
         // Direct sum: no f32 drift for host tests.
         for fi in 0..n_freq {
@@ -1313,7 +1313,7 @@ pub fn coarse_sync_gated<A: PcmSource>(
     } = *search;
     let _stage = crate::ft8::stage_timing::scope(crate::ft8::stage_timing::Stage::CoarseSync);
     // `ft8_lib`'s statistic at 8 kHz in the fixed-point build (`Ft8Rate::coarse_ft8lib`); `sync_min` is `sync8`'s scale and is not read
-    #[cfg(feature = "fixed-point")]
+    #[cfg(any(feature = "cells-flow", feature = "old-s3-flow"))]
     if rate.coarse_ft8lib() {
         return super::coarse_lib::search(
             src,
