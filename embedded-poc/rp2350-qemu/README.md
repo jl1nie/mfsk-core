@@ -36,11 +36,11 @@ The path is the window path of the cells flow as the firmware here drives it: th
 
 | | host (`embedded-p0 window`) | M33 under QEMU, f32 front end | M33, i16 front end |
 |---|---:|---:|---:|
-| messages, 26 slots | 303 | **301**, none that the host lacks | 303 (the same set, slot by slot, on the two slots that differ) |
+| messages, 26 slots | 303 | **301**, none that the host lacks | 303 (the same set as the host, slot by slot) |
 | peak heap | | **max 292 KB** (273-292), no allocation failure | 282 / 291 on the two slots |
 | instructions per slot | | median 196 M, max 228 M | 217 M / 221 M on the two slots (+12 %) |
 
-The f32 front end loses one message on each of two slots (`191111_110700`: `CQ M0NPT IO92`; `websdr_test7`: `DK7LE DO5HOK JO42`): a candidate at the edge, not a failure of the flow. Those two slots have no `.ref` file, so whether the messages were real signals is **not known**. It is a trade, 0.7 % of the host's messages against 12 % of the instructions; `FRONT=i16` is the other side of it. Not measured: time on a Pico 2, the second core, any slot with a `.ref` count of the recall (the host's own recall of this path is 71.8 % of the references on 60 slots).
+Against **`jt9`** (`mfsk-core/tests/fixtures/ft8_lib_jt9_beta6.tsv`, the 22 of these slots it covers, 402 messages), which is the reference that counts: host `embedded-p0 window` 280 (69.7 %), M33 with the i16 front end 280 (69.7 %), M33 with the f32 front end **278 (69.2 %)**; decodes that `jt9` does not list: 2 in each. The two messages the f32 front end loses against the i16 one are both in `jt9`'s list (`191111_110700`: `CQ M0NPT IO92`; `websdr_test7`: `DK7LE DO5HOK JO42`), candidates at the edge: 2 of 402 is not enough to say that either front end is the better one. **The integer front end is our deviation from WSJT-X (`sync8` is float), not a fidelity to keep**, so the f32 front end is the default here: 12 % fewer instructions (the path is bound by compute, not memory), the same recall within 2 messages. `FRONT=i16` is the other side. The comparison with `embedded-p0 window` in `run-slots.sh` is a comparison with our own i16 flow, not with WSJT-X. Not measured: time on a Pico 2, the second core, the 60-slot recall of this path with the f32 front end (the host's own recall of the window path is 71.8 % on 60 slots).
 
 Not measured: a Pico 2's time (no board), the late path, CMSIS-DSP's q15 (SIMD) against this Rust i16 kernel (it could reverse the comparison), 60 slots with an
 f32 front end (one slot here).
