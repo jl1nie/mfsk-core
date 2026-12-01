@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Per-slot cost of the FT8 pipelines on THIS machine: instructions retired (macOS `/usr/bin/time -l`; Linux `perf stat` where the machine has counters)
 # and wall time, on the vendored busy slot `embedded-poc/assets/qso3_busy.wav`. Run it on an ARM machine (an Apple Silicon Mac) to see whether the
-# cost RATIOS between the pipelines are the x86 ones (`docs/notes/P1_P2_DECODER_DESIGN.md` section 7, `docs/notes/BAND_BB_P1_PATH.md`).
+# cost RATIOS between the pipelines are the x86 ones (`docs/notes/PROFILES.md` section 8, which holds the Apple M5 figures).
 #
 #   scripts/arm-profile.sh [out.tsv]        (about 10 minutes; nothing is written outside `target/` and the out file; needs python3)
 #   REPS=10 (default): each row is (cost of REPS+1 slots - cost of 1 slot) / REPS, so the process start-up and the one-off FFT planning cancel.

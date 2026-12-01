@@ -144,6 +144,23 @@ The cells rows beyond the first two are the least certain (the SIC's passes were
 - **How much the cells flow gives up against the faithful pipeline**: on the 60 real slots the cells flow with a 3-pass SIC and the OSD finds 1 206 of the 1 338 references (about 90 %); the faithful pipeline is the reference (on `qso3_busy` 21 decodes against 16-17).
   That is the price of the cells flow's divergences (the search, 30 candidates, no AP); P1 / P2 can avoid it by running the faithful pipeline whenever the reply deadline allows.
 
+**Measured on an ARM core: Apple M5 (2026-12-01).** `scripts/arm-profile.sh` (macOS `/usr/bin/time -l`, instructions retired; `qso3_busy`, 10 repeats, the cost of one slot is (11 slots - 1 slot) / 10, AC power, branch `impl/decouple-s5` at 1d2137d3 plus the `embedded-profile --reps` fix). Run twice: the rows agree within 2 %. Instructions are the figure; the time is an M-series core's (wide, out of order) and is **not** an A9's or a Pi 3B's.
+
+| flow | M instructions (AArch64) | ms on the M5 |
+|---|---|---|
+| cells `p0_window` (the CoreS3's window path) | 262 | 8 |
+| cells `p0_late` | 500 | 15-16 |
+| cells, 3-pass SIC and OSD (`sic3osd`) | 1 139 | 39-40 |
+| `decode_block_low_mem`, 8 kHz, 15 / 30 candidates | 633 / 855 | 24 / 32 |
+| `band_bb`, 1 pass, 30 candidates | 1 154 | 35 |
+| `band_bb`, 3 passes, 15 / 30 candidates | 1 883 / 2 458 | 61 / 79 |
+| faithful `Decoder<Ft8>`, Fast / Normal / Deep | 1 203 / 4 039 / 7 584 | 54-55 / 154-156 / 296-298 |
+| hybrid (cells pass, then 10 faithful candidates) | 893 | 33-35 |
+
+- **The "ARM needs 20-40 % more instructions than x86" above is not seen here.** The cells 3-pass SIC with the OSD is 1 139 M against the table's 1 000-1 200 M (x86, callgrind): the same. The faithful Normal is **4 039 M against 7 280 M**. The two are **not the same configuration** (the table's candidate count and its callgrind count against `pi3_sweep`'s defaults and instructions retired), so this is a pointer to re-measure the table on one tool, not a correction of it. Until then the 1.0-1.6 ns per instruction above stays as written; only its instruction count has a measured ARM neighbour.
+- **Ratios between the pipelines** on AArch64: `p0_window` is 1/4.6 of faithful Fast; `band_bb` 3 passes is 2.1 times its 1 pass; `low_mem` 30 candidates is 1.35 times 15.
+- **Not measured**: the same script on the Ryzen 9 (the x86 column is the table's); a 32-bit ARM core; the decodes (this run is for cost).
+
 ## 9. Replacing the old S3 flow wholesale
 
 Decision of the owner (2026-11-27): the old S3 flow (12 kHz spectrogram, `sync8`, fine sync, Goertzel stage 3, `dual_core.rs`, `decode_pipeline.rs`) is replaced by the cells flow, not kept beside it, because the cells flow is already faster (312 against 423 M
