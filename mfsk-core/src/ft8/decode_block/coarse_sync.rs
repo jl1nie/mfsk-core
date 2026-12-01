@@ -437,7 +437,7 @@ fn fill_allsum_row(spec: &Spectrogram, ia: usize, n_freq: usize, m: usize, dst: 
     let upper = nh1 - 1;
     let n_time = spec.n_time;
 
-    #[cfg(feature = "fixed-point")]
+    #[cfg(feature = "old-s3-flow")]
     {
         // Sliding window: two independent chains (even / odd fi).
         let mut prev = [CoarseAcc::default(); 2];
@@ -466,7 +466,7 @@ fn fill_allsum_row(spec: &Spectrogram, ia: usize, n_freq: usize, m: usize, dst: 
         }
     }
 
-    #[cfg(not(feature = "fixed-point"))]
+    #[cfg(not(feature = "old-s3-flow"))]
     {
         // Direct sum: no f32 drift for host tests.
         for fi in 0..n_freq {
@@ -1294,7 +1294,7 @@ pub const HARD_SYNC_POOL: usize = 300;
 /// and FFT are in samples of it; its bins and rows are not, so the candidates are the same list at either rate for the
 /// same signal), the form the radio needs: the slot is
 /// never held. Only `search`'s band, `sync_min` and `keep` are read (`lag_s` and `fill` are [`coarse_sync_gated_spec`]'s;
-/// set here they are ignored). **At `Hz8000` in the `fixed-point` build** (`Ft8Rate::coarse_ft8lib`) the search is `ft8_lib`'s
+/// set here they are ignored). **At `Hz8000` in the `old-s3-flow` build** (`Ft8Rate::coarse_ft8lib`; the cells flow has its own entries) the search is `ft8_lib`'s
 /// (`coarse_lib`): `sync_min` is not read (the minimum is `ft8_lib`'s score of 8 in 0.5 dB units), `SyncCandidate::score` is that integer
 /// score (8..127), not the `sync8` ratio, the candidates are on a 3.125 Hz x 80 ms grid, and `bands` changes memory only. It is read forward `bands` times (the spectrogram is built a band of carriers at a time), plus once more in the fixed-point build for the slot's
 /// peak (a value the capture could hand over instead).
@@ -1312,8 +1312,10 @@ pub fn coarse_sync_gated<A: PcmSource>(
         ..
     } = *search;
     let _stage = crate::ft8::stage_timing::scope(crate::ft8::stage_timing::Stage::CoarseSync);
-    // `ft8_lib`'s statistic at 8 kHz in the fixed-point build (`Ft8Rate::coarse_ft8lib`); `sync_min` is `sync8`'s scale and is not read
-    #[cfg(feature = "fixed-point")]
+    // `ft8_lib`'s statistic at 8 kHz in the `old-s3-flow` build (`Ft8Rate::coarse_ft8lib`); `sync_min` is `sync8`'s scale and is not read
+    // `old-s3-flow` only: the cells flow has its own entries (`coarse_sync_gated_cells`, `search_cells`) and this public one keeps `sync8` in a
+    // `cells-flow` build, so adding the feature to a `full` build changes nothing here (`cells-flow` is additive).
+    #[cfg(feature = "old-s3-flow")]
     if rate.coarse_ft8lib() {
         return super::coarse_lib::search(
             src,
@@ -1337,7 +1339,7 @@ pub fn coarse_sync_gated<A: PcmSource>(
 
 /// Score every carrier of the band `freq_min..freq_max` a band at a time (the spectrogram of each is built,
 /// scored and dropped before the next), with the hard-sync count when `hard_sync`. Reads `src` once for the
-/// slot's gain (fixed-point build) and once for each band, forward.
+/// slot's gain (`old-s3-flow` build) and once for each band, forward.
 fn banded_peaks<A: PcmSource>(
     src: &mut A,
     rate: Ft8Rate,
@@ -1385,7 +1387,7 @@ impl SpecFill {
 
 /// What the hard-sync gate searches: the carrier band, the score floor, how many candidates it keeps, and,
 /// for the form that needs them, how the spectrogram is read. (How it is *held*, bands of it at a time, is the
-/// caller's memory budget, [`LowMem`](super::LowMem): not part of what is searched.) One value serves
+/// caller's memory budget, `LowMem`: not part of what is searched.) One value serves
 /// [`coarse_sync_gated`] (from a [`PcmSource`]), [`coarse_sync_gated_spec`] (from a spectrogram you hold) and
 /// the band baseband's; each reads the fields that are its own and says which.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1396,7 +1398,7 @@ pub struct GatedSearch {
     /// Upper edge of the carrier search, Hz.
     pub freq_max: f32,
     /// Minimum normalised Costas score (`sync8`'s ratio; **not read** by the `ft8_lib` search `coarse_sync_gated` runs at `Hz8000` in
-    /// the `fixed-point` build, `Ft8Rate::coarse_ft8lib`).
+    /// the `old-s3-flow` build, `Ft8Rate::coarse_ft8lib`).
     pub sync_min: f32,
     /// Candidates kept, after the reorder by hard sync.
     pub keep: usize,
@@ -1437,7 +1439,7 @@ impl GatedSearch {
 /// spectrogram while the slot is captured, and the gate only reads it (the score, the lazy per-carrier `allsum`
 /// and the hard-sync count), so nothing is read from the audio and nothing is rebuilt. On a whole slot
 /// (`fill == None`, default lag window) the candidates are [`coarse_sync_gated`]'s, bit for bit **except** at `Hz8000` in the
-/// `fixed-point` build, where that function runs the `ft8_lib` search (`Ft8Rate::coarse_ft8lib`) and this one is still `sync8`'s.
+/// `old-s3-flow` build, where that function runs the `ft8_lib` search (`Ft8Rate::coarse_ft8lib`) and this one is still `sync8`'s.
 ///
 /// `search.lag_s` is the lag window (`None`: the crate's default, as the audio version uses; the boards pass
 /// theirs, `coarse_sync_with_lag`'s). `search.fill` describes a streaming spectrogram: the hard-sync count skips rows

@@ -2,7 +2,7 @@
 //! first pass's decodes subtracted from the audio (`ft4::subtract::subtract_signal`, and the cells flow's own float and fixed-point
 //! subtractions, `FT4_SIC_CHEAP` / `FT4_SIC_FIXED`), then a second pass on the residual: A the first pass's failed candidates again, B those and the search's next 30, C the rows
 //! and the search made again on the residual (the reference). Tool, `#[ignore]`d.
-#![cfg(all(feature = "ft4", feature = "ft8", feature = "fixed-point"))]
+#![cfg(all(feature = "ft4", feature = "ft8", feature = "cells-flow"))]
 
 #[allow(dead_code)]
 mod common;

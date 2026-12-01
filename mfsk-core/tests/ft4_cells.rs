@@ -3,7 +3,7 @@
 //! against `jt9`, a synthesised busy slot, the noise-only precision guard, SNR accuracy).
 //!
 //! Needs `fixed-point` (the cells' FFT is the sc16 one): run by `scripts/pre-push-check.sh`'s fixed-point line.
-#![cfg(all(feature = "ft4", feature = "ft8", feature = "fixed-point"))]
+#![cfg(all(feature = "ft4", feature = "ft8", feature = "cells-flow"))]
 
 #[allow(dead_code)]
 mod common;

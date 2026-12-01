@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! **Experimental** (`docs/notes/MIDRANGE_EMBEDDED_EVAL.md`): the whole band as one complex baseband, built in
+//! The whole band as one complex baseband (`docs/notes/MIDRANGE_EMBEDDED_EVAL.md`, `docs/notes/BAND_BB_P1_PATH.md`), built in
 //! a single forward pass over the audio, from which every candidate's 200 Hz baseband (`cd0`) is cut.
 //!
 //! `cd0_fir` makes a candidate's `cd0` from the 12 kHz audio: mix to DC, 12 kHz -> 200 Hz in
@@ -15,7 +15,8 @@
 //! the centre) puts the last ~100 Hz of each end at less than full gain, and the audio's own band is 0-6 kHz.
 //!
 //! Not WSJT-X: `ft8_downsample.f90` makes each `cd0` from one big FFT of the slot.
-// Experimental, reached through `__internal::ft8_band_bb` (the `internal-testing` feature): without it nothing outside
+// The entry `decode_band_low_mem` (with `BandMem`) and the pieces under it (`BandStream`, `BandBaseband`, `decode_band_sic`, the subtraction) stay
+// experimental, reached through `__internal::ft8_band_bb` (the `internal-testing` feature): without it nothing outside
 // this module uses the parts of it that are for the host measurements.
 #![cfg_attr(not(feature = "internal-testing"), allow(dead_code))]
 
@@ -71,14 +72,14 @@ impl CellScale {
     /// f32 build: the audio cell is `|X|^2 / 300^2` of the `i16` frame's real FFT. Fixed-point build: the
     /// `i16` FFT of the frame scaled up by the slot's gain (`gain_for_peak`), divided by `NFFT_SPEC`, squared
     /// and `>> FP_SPEC_SHIFT`.
-    #[cfg(not(feature = "fixed-point"))]
+    #[cfg(not(feature = "old-s3-flow"))]
     fn new(_peak: i32) -> Self {
         Self {
             k: 16.0 / (300.0 * 300.0),
         }
     }
 
-    #[cfg(feature = "fixed-point")]
+    #[cfg(feature = "old-s3-flow")]
     fn new(peak: i32) -> Self {
         let g = (1u32 << super::spectrogram::gain_for_peak(peak)) as f32;
         Self {
@@ -89,12 +90,12 @@ impl CellScale {
         }
     }
 
-    #[cfg(not(feature = "fixed-point"))]
+    #[cfg(not(feature = "old-s3-flow"))]
     fn of(&self, p: f32) -> SpecCell {
         p * self.k
     }
 
-    #[cfg(feature = "fixed-point")]
+    #[cfg(feature = "old-s3-flow")]
     fn of(&self, p: f32) -> SpecCell {
         (p * self.k).min(u16::MAX as f32) as u16
     }
@@ -103,7 +104,7 @@ impl CellScale {
 /// The total scale-down of the 3840-point `i16` spectrogram FFT: esp-dsp's 256-point `sc16` kernel halves at
 /// each of its 8 stages, the 15-point step of the mixed-radix plan (`Plan3840Sc16`) does not scale. Measured:
 /// with it the band spectrogram's main-lobe cells are the audio's to 3 % (`the_band_spectrogram_is_the_audios`), measured against the **host's** fixed-point spectrogram (`Plan3840Sc16`, documented as bit-exact to the board's esp-dsp kernel but not checked on one).
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 const FIXED_FFT_SCALE: f32 = 256.0;
 
 /// The filters of the band baseband and of the cut, built once per decode.
@@ -601,7 +602,7 @@ impl BandStream {
 }
 
 /// Decode the candidates `gated` from the band baseband (their `cd0`s cut from it, nothing read from the
-/// audio): [`decode_block_low_mem`](super::decode_block_low_mem)'s candidate loop.
+/// audio): `decode_block_low_mem`'s candidate loop.
 pub fn decode_band(
     bb: &BandBaseband,
     f: &BandFilters,
@@ -686,6 +687,83 @@ pub fn decode_band_sic(
     (all, rep)
 }
 
+/// How [`decode_band_low_mem`] trades memory, time and passes: the shape of `LowMem` for the band baseband.
+///
+/// `coarse_bands` and `group` change memory and time only (the decodes are the same for any value); `passes` changes what is decoded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct BandMem {
+    /// Bands the coarse search's spectrogram is built in, from the baseband (no audio is read again).
+    pub coarse_bands: usize,
+    /// Candidates whose 200 Hz basebands (25.6 KB each) are cut from the band baseband and held together.
+    pub group: usize,
+    /// Rounds of coarse search and decode, each on what the rounds before left after their decoded messages were subtracted from the
+    /// baseband; `1` is no subtraction. Stops early when a round finds nothing new.
+    pub passes: usize,
+}
+
+impl BandMem {
+    /// `coarse_bands` bands of coarse spectrogram, basebands held `group` candidates at a time, `passes` rounds.
+    pub const fn new(coarse_bands: usize, group: usize, passes: usize) -> Self {
+        Self {
+            coarse_bands,
+            group,
+            passes,
+        }
+    }
+}
+
+impl Default for BandMem {
+    /// The configuration that was measured: 4 bands, groups of 4, 3 passes (`docs/notes/BAND_BB_P1_PATH.md`).
+    fn default() -> Self {
+        Self::new(4, 4, 3)
+    }
+}
+
+/// **Internal** (`__internal::ft8_band_bb`, no semver; not public API since 2026-12-01, `docs/notes/BAND_BB_P1_PATH.md` and
+/// `P1_P2_DECODER_DESIGN.md` section 0: the MCU class's floor runs the cells flow, and this is a `std`-free option above it).
+///
+/// FT8's low-memory decode **without the per-candidate Goertzel and without re-reading the audio**: the whole band becomes one complex
+/// 3 kHz baseband (`i16` pairs, 180 KB) in **one forward read** of `src`, and the coarse search, every candidate's 200 Hz baseband and the
+/// subtraction between the passes all work from it. For a class of hardware that has an FPU, hundreds of MB and no 192 000-point-FFT budget to
+/// spare (a Cortex-A9 or a Pi 3B); the sibling of `decode_block_low_mem`, which reads the audio again per
+/// group of candidates.
+///
+/// **`src` is 12 kHz mono `i16`** (resample first, as WSJT-X's own flow does; `Ft8Rate::Hz8000` is not read as it is here: 8000 / 3000 is not
+/// an integer). Only `search`'s band (`freq_min` .. `freq_max`), `sync_min` and `keep` are read. `passes` rounds of search and decode, each on
+/// the baseband minus what the rounds before decoded (`ft8_decode.f90`'s passes, with no second copy of the audio).
+///
+/// **A divergence from WSJT-X** (`ft8_downsample.f90` makes each candidate's baseband from one big FFT of the slot), off by default like every
+/// divergence: not reached by [`Decoder`](crate::decoder::Decoder). Measured on the host only (`docs/notes/BAND_BB_P1_PATH.md`,
+/// `MIDRANGE_EMBEDDED_EVAL.md`), 22 recordings against `jt9`'s 402 at 8 kHz input: 334-353 of them in three passes at 15-30 candidates
+/// (`decode_block_low_mem`: 274); the band's last ~100 Hz at each end are at less than full gain. **Phantom decodes are not filtered here**: in 10 000
+/// slots of noise it makes about one in 480 (all from the OSD, at a sync score under 1.5, in the first pass; `decode_block_low_mem` has the
+/// same rate), and the application filters. Nothing has been run on a Cortex-A.
+pub fn decode_band_low_mem<A: PcmSource>(
+    src: &mut A,
+    search: &super::GatedSearch,
+    depth: DecodeDepth,
+    mem: BandMem,
+) -> Vec<DecodeResult> {
+    let f = BandFilters::new();
+    let mut bb = BandBaseband::from_source(&f, src);
+    decode_band_sic(
+        &mut bb,
+        &f,
+        search.freq_min,
+        search.freq_max,
+        search.sync_min,
+        depth,
+        search.keep,
+        mem.coarse_bands,
+        mem.group,
+        mem.passes.max(1),
+        SubMode::F64,
+        &mut || 0.0,
+    )
+    .0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -703,6 +781,77 @@ mod tests {
         let at = ((0.5 + dt) * 12_000.0).round() as usize;
         slot[at..at + pcm.len()].copy_from_slice(&pcm);
         slot
+    }
+
+    /// The public entry decodes a clean signal and is `decode_band_sic`'s result, whatever the memory knobs: the same messages, bit for bit
+    /// the same places. Fails if the entry changes a parameter on the way (a band edge, `keep`, `passes`) or the knobs change what is decoded.
+    #[test]
+    fn the_public_entry_is_decode_band_sic() {
+        let slot = slot_with(1234.5, 0.2);
+        let search = super::super::GatedSearch::new(200.0, 3000.0, 1.3, 30);
+        let key = |v: &[DecodeResult]| -> Vec<(Vec<u8>, u32, u32)> {
+            v.iter()
+                .map(|d| (d.info.to_vec(), d.freq_hz.to_bits(), d.dt_sec.to_bits()))
+                .collect()
+        };
+        let direct = {
+            let f = BandFilters::new();
+            let mut bb = BandBaseband::from_source(&f, &mut SliceSource(&slot));
+            decode_band_sic(
+                &mut bb,
+                &f,
+                200.0,
+                3000.0,
+                1.3,
+                DecodeDepth::EMBEDDED,
+                30,
+                4,
+                4,
+                3,
+                SubMode::F64,
+                &mut || 0.0,
+            )
+            .0
+        };
+        assert!(
+            direct.iter().any(|d| {
+                crate::msg::wsjt77::unpack77(d.message77()).as_deref() == Some("CQ K1ABC FN42")
+            }),
+            "the clean signal is not decoded: {} results",
+            direct.len()
+        );
+        for mem in [
+            BandMem::default(),
+            BandMem::new(1, 1, 3),
+            BandMem::new(8, 16, 3),
+        ] {
+            let got =
+                decode_band_low_mem(&mut SliceSource(&slot), &search, DecodeDepth::EMBEDDED, mem);
+            assert_eq!(key(&got), key(&direct), "{mem:?}");
+        }
+        // the search's fields reach the search: a band that does not hold the signal, and no candidates kept, decode nothing
+        for (name, s) in [
+            (
+                "band above the signal",
+                super::super::GatedSearch::new(1500.0, 3000.0, 1.3, 30),
+            ),
+            (
+                "band below the signal",
+                super::super::GatedSearch::new(200.0, 1000.0, 1.3, 30),
+            ),
+            (
+                "keep none",
+                super::super::GatedSearch::new(200.0, 3000.0, 1.3, 0),
+            ),
+        ] {
+            let got = decode_band_low_mem(
+                &mut SliceSource(&slot),
+                &s,
+                DecodeDepth::EMBEDDED,
+                BandMem::default(),
+            );
+            assert!(got.is_empty(), "{name}: {} decodes", got.len());
+        }
     }
 
     /// The `cd0` cut from the band baseband is the one built from the audio, on a clean signal: the same

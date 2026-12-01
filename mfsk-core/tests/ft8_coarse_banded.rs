@@ -19,10 +19,11 @@
 mod common;
 use common::load_wav_i16;
 
+use mfsk_core::__internal::ft8_low_mem::{LowMem, decode_block_low_mem};
 use mfsk_core::engine::source::{CountingSource, SliceSource};
 use mfsk_core::ft8::decode_block::{
-    Ft8Rate, GatedSearch, HARD_SYNC_POOL, LowMem, coarse_sync, coarse_sync_banded,
-    coarse_sync_gated, coarse_sync_gated_spec, compute_spectrogram, decode_block_low_mem,
+    Ft8Rate, GatedSearch, HARD_SYNC_POOL, coarse_sync, coarse_sync_banded, coarse_sync_gated,
+    coarse_sync_gated_spec, compute_spectrogram,
 };
 
 /// The gate over a slot in memory.
@@ -154,7 +155,7 @@ fn gated_coarse_sync_through_a_counting_source_is_unchanged_and_reads_forward() 
             };
         assert_eq!(key(&want), key(&got), "{bands} bands");
         let c = src.cost();
-        let passes = bands + usize::from(cfg!(feature = "fixed-point"));
+        let passes = bands + usize::from(cfg!(feature = "old-s3-flow"));
         println!(
             "{bands} bands: {} KB moved in {} calls, {} restarts ({passes} passes of {} KB)",
             c.bytes_moved() / 1000,

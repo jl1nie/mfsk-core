@@ -10,7 +10,7 @@
 //! FT8_LIB_BUSY_DIR=... FT8_LIB_BUSY_REF=... cargo test -p mfsk-core --release --features full,fixed-point,internal-testing --test cells_tail_ablation -- --ignored --nocapture
 //! ```
 
-#![cfg(all(feature = "fixed-point", feature = "internal-testing"))]
+#![cfg(all(feature = "cells-flow", feature = "internal-testing"))]
 
 #[allow(dead_code)]
 mod common;

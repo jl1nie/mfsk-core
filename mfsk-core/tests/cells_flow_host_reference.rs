@@ -6,7 +6,7 @@
 //! the measured counts, the retry or the subtraction passes decoding fewer than the plain flow.
 //!
 //! `cells_flow_one_call_for_valgrind` is the entry point of `scripts/compare-ft8dec-cells.sh` (ignored: it asserts nothing).
-#![cfg(all(feature = "fixed-point", feature = "internal-testing"))]
+#![cfg(all(feature = "cells-flow", feature = "internal-testing"))]
 use mfsk_core::engine::dsp::resample::resample_to_8k;
 use mfsk_core::ft8::decode::DecodeDepth;
 use mfsk_core::ft8::decode_block::{

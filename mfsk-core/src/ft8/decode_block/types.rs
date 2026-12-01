@@ -110,7 +110,7 @@ pub(super) fn ratio_eps() -> f32 {
 /// 12 kHz fixed sample rate.
 pub(super) use crate::engine::protocol::SAMPLE_RATE_HZ;
 
-/// The sample rate of the audio the **low-memory** decoders ([`decode_block_low_mem`](super::decode_block_low_mem),
+/// The sample rate of the audio the **low-memory** decoders (`decode_block_low_mem`,
 /// [`coarse_sync_gated`](super::coarse_sync_gated)) read.
 ///
 /// An enum and not a number: the rates this is built for are those whose symbol (0.16 s) is a whole number of
@@ -123,7 +123,7 @@ pub(super) use crate::engine::protocol::SAMPLE_RATE_HZ;
 /// first stage of the 200 Hz cascade differs. `Hz12000` is every other path's rate and is bit-for-bit what these
 /// decoders did before the rate was an argument.
 ///
-/// Not in the `fixed-point` build at `Hz8000` (it has no 2560-point 16-bit plan, and `FP_SPEC_SHIFT` is calibrated
+/// Not in the `old-s3-flow` build at `Hz8000` (it has no 2560-point 16-bit plan, and `FP_SPEC_SHIFT` is calibrated
 /// for 3840): the spectrogram panics there. With `fft-extern`, the binary's planner must give a **2560-point** real
 /// FFT at `Hz8000` (a planner that has 3840 only, as the ESP32 one does, panics at the first 8 kHz decode).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -177,30 +177,31 @@ impl Ft8Rate {
     /// the hard-sync count at `ft8dec`'s own place for the signals the shipped frame loses is 10 of 21 rectangular, 17 Hann,
     /// because the rectangular frame's sidelobes bury the Costas array of a signal that is not on the bin grid (a strong tone
     /// leaves 260 of 30 000 in the cell 25 Hz away, a Hann frame 0). `docs/notes/FT8_WINDOW_AND_COARSE_DESIGN.md`. It also moves
-    /// the public `decode_block_low_mem` / `coarse_sync_gated` at `Hz8000` in this build (22 recordings, 30 candidates: 280 ->
+    /// the public `decode_block_low_mem` / `coarse_sync_gated` at `Hz8000` in the `old-s3-flow` build (not under `cells-flow` alone, where they keep `sync8`) (22 recordings, 30 candidates: 280 ->
     /// 284 of 402, one more decode `jt9` lacks, a copy of a signal 100 Hz away, attested in `profile::ATTESTED_EXTRAS`). `Hz12000` and the f32 build are
     /// not measured and keep the rectangular frame.
-    #[cfg(feature = "fixed-point")]
+    #[cfg(any(feature = "cells-flow", feature = "old-s3-flow"))]
     pub(super) const fn coarse_hann_2t(self) -> bool {
         matches!(self, Ft8Rate::Hz8000)
     }
 
     /// Whether the audio-source gated search (`coarse_sync_gated`) scores the slot with **`ft8_lib`'s statistic** on 0.5 dB cells of the
-    /// demux's 32-bit power (`coarse_lib`) instead of `sync8`'s: `Hz8000` in the `fixed-point` build, the rate and build of the two
+    /// demux's 32-bit power (`coarse_lib`) instead of `sync8`'s: `Hz8000` in the `old-s3-flow` build, the rate and build of the two
     /// windows ([`coarse_hann_2t`](Self::coarse_hann_2t), [`symbol_hann_2t`](Self::symbol_hann_2t)), whose frame it reads.
     ///
     /// **A deliberate divergence from WSJT-X** (`sync8.f90`). On 60 real slots (38 `20m_busy` + the 22 recordings, 1 338 `jt9` decodes;
     /// `ft8dec`'s 1 026 messages as the yardstick) it takes the S3 flow with both windows from 982 to 1 001 of those at 60 candidates (hits 997 -> 1 011; 15 candidates 737 -> 761); see
     /// `docs/notes/FT8_WINDOW_AND_COARSE_DESIGN.md` for the measurement and the cost. `Hz12000`, the f32 build and the streamed
     /// spectrogram's gate (`coarse_sync_gated_spec`) keep `sync8`.
-    #[cfg(feature = "fixed-point")]
+    #[cfg(any(feature = "cells-flow", feature = "old-s3-flow"))]
     pub(super) const fn coarse_ft8lib(self) -> bool {
         matches!(self, Ft8Rate::Hz8000)
     }
 
     /// Whether the **stage-3 symbol DFT** (the Goertzel of `fill_symbol_spectra_goertzel_at`) weights its window with a Hann window
     /// over two symbols (`2 x nsps` samples centred on the symbol) instead of leaving it rectangular over the symbol: `Hz8000` in
-    /// the `fixed-point` build only (the numeric path the boards ship, and the one it was measured in), the same rate and build as
+    /// the `old-s3-flow` build only (the numeric path the boards ship, and the one it was measured in; **not `cells-flow`: the cells flow reads its symbols from
+    /// the half-dB cells and never calls this DFT, so keying it on `cells-flow` changed the public `fill_symbol_spectra_goertzel_at` of a `full,cells-flow` build**), the same rate and build as
     /// [`coarse_hann_2t`](Self::coarse_hann_2t), whose frame it matches.
     ///
     /// **A deliberate divergence from WSJT-X** (`ft8b.f90:153-161`: `cs(0:7,k)=csymb(1:8)/1e3`, the symbol's 32 samples of the 200 Hz
@@ -215,7 +216,7 @@ impl Ft8Rate {
     /// these cells: a tone of one symbol in the window has 0.82 of its rectangular amplitude (power 0.67) and noise 0.75 of its
     /// power, which would put it about 0.5 dB low (**computed, not measured**; the neighbours' tones leak in and move it).
     pub(super) const fn symbol_hann_2t(self) -> bool {
-        cfg!(feature = "fixed-point") && matches!(self, Ft8Rate::Hz8000)
+        cfg!(feature = "old-s3-flow") && matches!(self, Ft8Rate::Hz8000)
     }
 
     /// The cells flow's step between frames, samples: `NSPS / 2` (80 ms) at either rate, always. Its own value rather than
@@ -223,7 +224,7 @@ impl Ft8Rate {
     /// `embedded_profile.rs`) at this step, and a build without `nstep-half` (the Linux middle class,
     /// `docs/notes/FIXED_POINT_DECOUPLING_PLAN.md` S2) must run it the same. **A deliberate divergence from WSJT-X**
     /// (`sync8.f90`'s `NSTEP = NSPS / 4`), like the cells flow itself.
-    #[cfg(feature = "fixed-point")]
+    #[cfg(feature = "cells-flow")]
     pub(super) const fn cells_nstep(self) -> usize {
         self.nsps() / 2
     }
@@ -249,7 +250,7 @@ impl Ft8Rate {
     /// avoids it and was **worse** (the 22 recordings, mean difference to 12 kHz over 15 candidate counts -1.7 against -0.4:
     /// an input of 2/3 the size is rounded 1.5x coarser), and the loud recordings lose no more than the quiet ones
     /// (-0.22 and -0.23 decodes a file at 15 candidates).
-    #[cfg(feature = "fixed-point")]
+    #[cfg(any(feature = "cells-flow", feature = "old-s3-flow"))]
     pub(super) const fn input_gain(self) -> (i32, i32) {
         match self {
             Ft8Rate::Hz12000 => (1, 1),
@@ -351,7 +352,7 @@ pub(in crate::ft8) enum StaircaseBp {
     /// **A deliberate divergence from WSJT-X** (`bpdecode174_91.f90`), kept for those flows only. Not constructed in a host build
     /// without `fixed-point` (no cells flow there, and its default is sum-product).
     #[cfg_attr(
-        all(feature = "fft-rustfft", not(feature = "fixed-point")),
+        all(feature = "fft-rustfft", not(feature = "old-s3-flow")),
         allow(dead_code)
     )]
     MinSum,
@@ -370,9 +371,9 @@ impl StaircaseBp {
     /// `decode_block` family (`decode_block`, `decode_block_with_ap`, `process_candidate_with_scratch`, ...: the boards' entries
     /// under `fixed-point`, the host's under `fft-rustfft`), `decode_block_low_mem`, `decode_from_basebands`, the old S3 flow's
     /// entries. `Decoder<Ft8>` (`ft8::decode`) names [`FAITHFUL`](Self::FAITHFUL), the cells flow `MinSum`.
-    #[cfg(all(feature = "fft-rustfft", not(feature = "fixed-point")))]
+    #[cfg(all(feature = "fft-rustfft", not(feature = "old-s3-flow")))]
     pub(in crate::ft8) const BUILD_DEFAULT: Self = Self::SumProduct;
-    #[cfg(not(all(feature = "fft-rustfft", not(feature = "fixed-point"))))]
+    #[cfg(not(all(feature = "fft-rustfft", not(feature = "old-s3-flow"))))]
     pub(in crate::ft8) const BUILD_DEFAULT: Self = Self::MinSum;
 }
 
@@ -408,10 +409,10 @@ pub(in crate::ft8) struct PassCtx {
     /// own QSO-context rung, which [`ap`](Self::ap) and `ap_ctx` gate.
     pub ladder_ap: bool,
     /// The cells flow's gate before BP (`BpGate`) and the candidate's hard-sync count it reads; `None` everywhere else.
-    #[cfg(feature = "fixed-point")]
+    #[cfg(feature = "cells-flow")]
     pub gate: Option<GateCtx>,
     /// The operator's QSO ([`ApContext`](super::ap_context::ApContext)): the cells flow's AP rung runs its passes on the candidates near the partner's frequency. `None` everywhere else.
-    #[cfg(feature = "fixed-point")]
+    #[cfg(feature = "cells-flow")]
     pub ap_ctx: Option<super::ap_context::ApContext>,
 }
 
@@ -443,20 +444,20 @@ pub enum OsdMode {
 }
 
 /// A gate and the hard-sync count of the candidate it is asked about. Equal when they are the same gate (by address) and the same count.
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 #[derive(Clone, Copy, Debug)]
 pub(in crate::ft8) struct GateCtx {
     pub gate: &'static super::pre_bp_gate::BpGate,
     pub hs: u8,
 }
 
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 impl PartialEq for GateCtx {
     fn eq(&self, other: &Self) -> bool {
         core::ptr::eq(self.gate, other.gate) && self.hs == other.hs
     }
 }
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 impl Eq for GateCtx {}
 
 impl PassCtx {
@@ -472,14 +473,14 @@ impl PassCtx {
         hs: 0,
         bp: StaircaseBp::BUILD_DEFAULT,
         ladder_ap: true,
-        #[cfg(feature = "fixed-point")]
+        #[cfg(feature = "cells-flow")]
         gate: None,
-        #[cfg(feature = "fixed-point")]
+        #[cfg(feature = "cells-flow")]
         ap_ctx: None,
     };
 
     /// This context with the faithful ladder's AP step on or off ([`ladder_ap`](Self::ladder_ap)).
-    #[cfg(feature = "fixed-point")]
+    #[cfg(feature = "cells-flow")]
     pub(in crate::ft8) const fn with_ladder_ap(self, ladder_ap: bool) -> PassCtx {
         PassCtx { ladder_ap, ..self }
     }
@@ -490,13 +491,13 @@ impl PassCtx {
     }
 
     /// This context with the gate before BP (the cells flow).
-    #[cfg(feature = "fixed-point")]
+    #[cfg(feature = "cells-flow")]
     pub(in crate::ft8) const fn with_gate(self, gate: Option<GateCtx>) -> PassCtx {
         PassCtx { gate, ..self }
     }
 
     /// This context with the QSO's AP rung (the cells flow).
-    #[cfg(feature = "fixed-point")]
+    #[cfg(feature = "cells-flow")]
     pub(in crate::ft8) const fn with_ap_context(
         self,
         ap_ctx: Option<super::ap_context::ApContext>,
@@ -505,7 +506,7 @@ impl PassCtx {
     }
 
     /// This context with the OSD fallback's timing and the candidate's search hard-sync count set.
-    #[cfg(feature = "fixed-point")]
+    #[cfg(feature = "cells-flow")]
     pub(in crate::ft8) const fn with_osd_mode(self, osd_mode: OsdMode, hs: u8) -> PassCtx {
         PassCtx {
             osd_mode,
@@ -515,13 +516,13 @@ impl PassCtx {
     }
 
     /// This context with the OSD fallback's runs chosen.
-    #[cfg(feature = "fixed-point")]
+    #[cfg(feature = "cells-flow")]
     pub(in crate::ft8) const fn with_osd_seeds(self, osd_seeds: OsdSeeds) -> PassCtx {
         PassCtx { osd_seeds, ..self }
     }
 
     /// This context without the staircase's variant `d` when `skip` is set.
-    #[cfg(feature = "fixed-point")]
+    #[cfg(feature = "cells-flow")]
     pub(in crate::ft8) const fn skip_d(self, skip: bool) -> PassCtx {
         PassCtx {
             skip_d: skip,

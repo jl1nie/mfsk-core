@@ -15,6 +15,8 @@
 //!
 //! ε.5 of the `docs/CLEANUP_2026_05.md` `decode_block` split.
 
+// The old S3 flow and the low-memory decode still call the deprecated Goertzel family (`fill_symbol_spectra_goertzel*`).
+#![allow(deprecated)]
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
@@ -28,7 +30,7 @@ use super::super::llr::sync_quality;
 use super::super::params::{COSTAS, DEFAULT_BP_MAX_ITER, LDPC_N, NSPS, NTONES};
 use super::coarse_sync::coarse_sync;
 use super::coarse_sync::{GatedSearch, coarse_sync_gated};
-#[cfg(all(feature = "fixed-point", not(feature = "fft-rustfft")))]
+#[cfg(all(feature = "old-s3-flow", not(feature = "fft-rustfft")))]
 use super::fill_symbol_spectra::fill_symbol_spectra_goertzel;
 use super::fill_symbol_spectra::{SymMask, fill_symbol_spectra, symbol_spectra_direct};
 use super::spectrogram::{Spectrogram, compute_spectrogram};
@@ -473,7 +475,7 @@ fn decode_block_multipass<S: AudioSample>(
                 None,
                 PassCtx::FIRST.round(ipass),
             );
-            #[cfg_attr(feature = "fixed-point", allow(unused_mut))]
+            #[cfg_attr(feature = "old-s3-flow", allow(unused_mut))]
             for mut r in single_results {
                 if crate::engine::pipeline::has_message77(&all, &r) {
                     // Subtracted before it is dropped: `ft8b.f90:463-467` subtracts every
@@ -942,7 +944,7 @@ pub(super) fn fine_refine_pass1<S: AudioSample>(
 /// Same recall / depth / staircase as `decode_block`; kept as a
 /// distinct name for API stability with existing embedded callers
 /// (`embedded-shared::dual_core`).
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 pub fn decode_block_into<S: AudioSample>(
     audio: &[S],
     freq_min: f32,
@@ -966,7 +968,7 @@ pub fn decode_block_into<S: AudioSample>(
 /// `bp_max_iter`. The recommended top-level entry point for embedded
 /// LX6 / LX7 callers — `bp_max_iter` is the dominant time-scaling
 /// knob in the post-SlotEnd budget.
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 pub fn decode_block_into_tuned<S: AudioSample>(
     audio: &[S],
     freq_min: f32,
@@ -1079,7 +1081,7 @@ pub(super) fn refine_candidates<S: AudioSample>(
 ///
 /// Public as of v0.6 (#49 cat C): used by the embedded
 /// `embedded-shared::dual_core` worker.
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 pub fn refine_candidates_into<S: AudioSample>(
     audio: &[S],
     cands: Vec<SyncCandidate>,
@@ -1089,7 +1091,7 @@ pub fn refine_candidates_into<S: AudioSample>(
 }
 
 /// [`refine_candidates_into`] on audio at `rate` ([`Ft8Rate`]).
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 pub fn refine_candidates_into_at<S: AudioSample>(
     audio: &[S],
     rate: Ft8Rate,
@@ -1460,7 +1462,8 @@ pub(super) fn process_candidates_tuned_with_ap_scratch<S: AudioSample>(
     )
 }
 
-/// How the low-memory profile trades memory, SD reads and time (see [`decode_block_low_mem`]).
+/// How the low-memory profile trades memory, SD reads and time (see [`decode_block_low_mem`]). Internal (`__internal::ft8_low_mem`) since 2026-12-01.
+#[cfg_attr(not(feature = "internal-testing"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LowMem {
@@ -1472,6 +1475,7 @@ pub struct LowMem {
     pub group: usize,
 }
 
+#[cfg_attr(not(feature = "internal-testing"), allow(dead_code))]
 impl LowMem {
     /// `coarse_bands` bands of coarse spectrogram, and basebands held `group` candidates at a time.
     pub const fn new(coarse_bands: usize, group: usize) -> Self {
@@ -1518,7 +1522,7 @@ impl Default for LowMem {
 ///
 /// The audio comes from a [`PcmSource`](crate::engine::source::PcmSource) (a slot in memory is
 /// [`SliceSource`](crate::engine::source::SliceSource)): the form the radio needs, where the slot is on the SD card
-/// and is never held. The reads are all forward sweeps of the source: one for the fixed-point build's gain,
+/// and is never held. The reads are all forward sweeps of the source: one for the `old-s3-flow` build's gain,
 /// one per coarse band, one per group of candidates (`LowMem::group`); nothing else touches the audio, because
 /// the candidates are refined (`ft8b.f90`'s stages A-C, [`fine_refine_3stage`]) and decoded from their 200 Hz
 /// basebands (`hosttest/embedded-host/tests/embedded_budget.rs` pins the count and the bytes).
@@ -1531,9 +1535,10 @@ impl Default for LowMem {
 /// `LowMem::coarse_bands` changes memory and time only: the decodes are the same for any number of bands.
 ///
 /// `rate` is the audio's ([`Ft8Rate`]): `Hz8000` reads a radio's 8 kHz as it is, with no resample to 12 kHz in front
-/// (a divergence from WSJT-X, which is 12 kHz only; in the `fixed-point` build it runs on the 2560-point 16-bit plan, with the Hann coarse frame of `Ft8Rate::coarse_hann_2t`).
+/// (a divergence from WSJT-X, which is 12 kHz only; in the `old-s3-flow` build it runs on the 2560-point 16-bit plan, with the Hann coarse frame of `Ft8Rate::coarse_hann_2t`).
 ///
 /// [`fine_refine_3stage`]: crate::ft8::refine_fine::fine_refine_3stage
+#[cfg_attr(not(feature = "internal-testing"), allow(dead_code))]
 pub fn decode_block_low_mem<A: crate::engine::source::PcmSource>(
     src: &mut A,
     rate: Ft8Rate,
@@ -1633,7 +1638,7 @@ where
 ///
 /// **Pub for benchmarking + manually-staged callers** (e.g.
 /// m5stack-core2 main.rs which logs per-stage wall-clock).
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 #[doc(hidden)]
 pub fn process_candidates_into<S: AudioSample>(
     audio: &[S],
@@ -1647,7 +1652,7 @@ pub fn process_candidates_into<S: AudioSample>(
 /// Variant of [`process_candidates_into`] that accepts a runtime
 /// `bp_max_iter`. Same role as [`process_candidates_tuned`] but for
 /// the embedded fixed-point path.
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 #[doc(hidden)]
 pub fn process_candidates_into_tuned<S: AudioSample>(
     audio: &[S],
@@ -1686,7 +1691,7 @@ pub fn process_candidates_into_tuned<S: AudioSample>(
 /// rather than `pub(crate)` because `embedded-poc` depends on this
 /// crate as an external path dependency, not a workspace member.
 #[doc(hidden)]
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 pub fn process_candidates_into_with_cs_scratch<S: AudioSample>(
     audio: &[S],
     cands: Vec<RefinedCandidate>,
@@ -1715,7 +1720,7 @@ pub fn process_candidates_into_with_cs_scratch<S: AudioSample>(
 /// (issue #203) — stays `pub` since `embedded-shared::dual_core` (an
 /// external path dependency) calls this directly.
 #[doc(hidden)]
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 pub fn process_candidates_into_with_cs_scratch_tuned<S: AudioSample>(
     audio: &[S],
     cands: Vec<RefinedCandidate>,
@@ -2156,7 +2161,7 @@ fn full_set(
     llrb: Option<[LlrT; LDPC_N]>,
     llrc: Option<[LlrT; LDPC_N]>,
 ) -> super::super::llr::LlrSet<f32> {
-    #[cfg(not(feature = "fixed-point"))]
+    #[cfg(not(feature = "old-s3-flow"))]
     {
         match (llrb, llrc) {
             (Some(llrb), Some(llrc)) => super::super::llr::LlrSet {
@@ -2169,7 +2174,7 @@ fn full_set(
             _ => super::super::llr::compute_llr_metric(cs_scratch, pass.squared()),
         }
     }
-    #[cfg(feature = "fixed-point")]
+    #[cfg(feature = "old-s3-flow")]
     {
         // The `llrb` / `llrc` of Steps 1-2 are not the f32 `LlrSet` the OSD needs here: recompute.
         super::super::llr::compute_llr_metric(cs_scratch, pass.squared())
@@ -2308,7 +2313,7 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
         super::super::llr::compute_llr_fast_metric(cs_scratch, pass.squared());
     // The cells flow's gate before BP (`BpGate`): a candidate the model gives no chance is not decoded, nor tried by OSD. The caller sets the gate that was fitted for its depth
     // (`CELLS_GATE` without OSD: OSD rescues candidates BP fails on, which that fit never saw).
-    #[cfg(feature = "fixed-point")]
+    #[cfg(feature = "cells-flow")]
     if let Some(g) = pass.gate
         && !g.gate.passes(&llr_a_fast.llra, cand.score, g.hs)
     {
@@ -2378,9 +2383,9 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
     // function's own `#[allow(unused_assignments)]`.
     // Only the build without `fixed-point` reads `llrb_arr` / `llrc_arr` back (`prefetch_full`); with it the OSD's LLRs are made again, so the array stays in its block and the
     // function's frame has no slot for it (0.7 kB each of the 11 kB on the CoreS3).
-    #[cfg(not(feature = "fixed-point"))]
+    #[cfg(not(feature = "old-s3-flow"))]
     let mut llrb_arr: Option<[LlrT; LDPC_N]> = None;
-    #[cfg(feature = "fixed-point")]
+    #[cfg(feature = "old-s3-flow")]
     let llrb_arr: Option<[LlrT; LDPC_N]> = None;
     if accepted.is_none() && run_b {
         let arr: [LlrT; LDPC_N] =
@@ -2391,7 +2396,7 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
         {
             accepted = Some((bp, 1));
         }
-        #[cfg(not(feature = "fixed-point"))]
+        #[cfg(not(feature = "old-s3-flow"))]
         {
             llrb_arr = Some(arr);
         }
@@ -2402,9 +2407,9 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
     // busy-band reference WAVs (see `LlrEffort`'s doc comment). Same
     // `Option`-hoist (and `fft-rustfft`-only readback) as `llrb_arr`
     // above, for the same reason.
-    #[cfg(not(feature = "fixed-point"))]
+    #[cfg(not(feature = "old-s3-flow"))]
     let mut llrc_arr: Option<[LlrT; LDPC_N]> = None;
-    #[cfg(feature = "fixed-point")]
+    #[cfg(feature = "old-s3-flow")]
     let llrc_arr: Option<[LlrT; LDPC_N]> = None;
     if accepted.is_none() && run_c {
         let arr: [LlrT; LDPC_N] =
@@ -2415,7 +2420,7 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
         {
             accepted = Some((bp, 2));
         }
-        #[cfg(not(feature = "fixed-point"))]
+        #[cfg(not(feature = "old-s3-flow"))]
         {
             llrc_arr = Some(arr);
         }
@@ -2522,7 +2527,7 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
     if accepted.is_none() && pass.osd_mode == super::types::OsdMode::Defer {
         if depth.osd && q > 6 {
             // (`OsdMode::Defer` exists in the fixed-point build only: the cells flow)
-            #[cfg(feature = "fixed-point")]
+            #[cfg(feature = "cells-flow")]
             {
                 let logit = super::pre_bp_gate::CELLS_OSD_RANK.logit::<LlrT>(
                     &llr_a_fast.llra,
@@ -2778,7 +2783,7 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
 
     // The cells flow's AP rung: the operator's QSO (`PassCtx::ap_ctx`, set by the application) locks the bits of the message the partner is expected to send, on the candidates near the
     // partner's frequency. Not on the OSD-only re-run of a queued attempt (the first attempt has run it), not unless a context was set: the cells flow without one decodes exactly as before.
-    #[cfg(feature = "fixed-point")]
+    #[cfg(feature = "cells-flow")]
     if accepted.is_none()
         && pass.ap
         && pass.osd_mode != super::types::OsdMode::Only
@@ -2848,7 +2853,7 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
 /// (it lost 8 % of the true decodes at -22 dB for no measured gain): what keeps the false accepts down is the window the rung may run in ([`ApContext::is_near`]). The AP decodes
 /// that the rung's candidate already queued for the deferred OSD are dequeued by the caller. Memory: the locked LLRs on the stack (`#[inline(never)]`, so that the AP-less frame
 /// of the candidate path does not carry them), the scratch and the OSD's work are the candidate's own (`BpScratch::osd_work`): nothing is allocated per call but a decode's `Vec`s.
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 fn ap_rung_cells<Pol: MessagePolicy>(

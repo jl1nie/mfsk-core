@@ -1,3 +1,6 @@
+// Reached only by the low-memory decoders (`decode_block_low_mem`, `band_bb`), which are `__internal` (`internal-testing`) since 2026-12-01: without it
+// nothing outside this module uses the parts of it that are for them.
+#![cfg_attr(not(feature = "internal-testing"), allow(dead_code))]
 // SPDX-License-Identifier: GPL-3.0-only
 //! The per-symbol tone spectra of one candidate by a time-domain FIR decimator, `ft8b.f90`'s way without
 //! its 192 000-point FFT: mix the candidate's tone 0 to DC, decimate the input to 200 Hz in three short stages
@@ -313,6 +316,7 @@ pub(super) fn fill_from_cd0(
 }
 
 #[cfg(test)]
+#[allow(deprecated)] // the deprecated Goertzel is the reference these tests compare the FIR chain against
 mod tests {
     use super::*;
     use crate::engine::source::{CountingSource, SliceSource};

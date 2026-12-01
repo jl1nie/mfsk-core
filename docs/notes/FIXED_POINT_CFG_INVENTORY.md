@@ -121,3 +121,7 @@ Classifying those is the same exercise, not done here.
   time are compared on the board.
 - The pre-push "recall floors under fixed-point" measure the faithful pipeline in the fixed-point build, a combination that would no
   longer exist: re-pointing or retiring them moves a gate (reviewer, `AGENT_WORKFLOW.md` section 4).
+
+**After S5 (2026-11-30)**: the `fixed-point` sites of this inventory are keyed to `old-s3-flow` (classes A and C), `cells-flow` (class B) or `any(cells-flow, old-s3-flow)` (shared: `CellOut`, `Framer`, the 8 kHz window choices, the `i16` planner); `fixed-point` is their umbrella. In `full,cells-flow` T1 passes 24 of 24: classes A and C were the whole of the remaining difference under `fixed-point` (S3 had given back the SNR and the gate, S1 the BP, S2 the cells step).
+
+**Correction (2026-12-01)**: the paragraph above lists `symbol_hann_2t` and the `ft8_lib` branch of `coarse_sync_gated` under `any(cells-flow, old-s3-flow)`; they belong to `old-s3-flow` alone (the cells flow neither calls the Goertzel nor `coarse_sync_gated`), and `fixed-point` is now `cells-flow`: see the plan's S5 revision.

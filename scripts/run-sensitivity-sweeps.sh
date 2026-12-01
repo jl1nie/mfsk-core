@@ -43,10 +43,11 @@ cd "$REPO_ROOT"
 LOG="${MFSK_SWEEP_LOG:-}"
 # Overridable so a suite can be run through a different numeric path than
 # the host default, e.g. `MFSK_SWEEP_FEATURES=full,internal-testing,
-# fixed-point`. Note what that does and does not cover: `fixed-point`
-# is gated into `ft8/decode_block` and `engine::fft`'s i16 planner
-# **only** (six files, all FT8 or planner — `grep -rl 'feature =
-# "fixed-point"' mfsk-core/src`), so it changes FT8 and leaves every
+# old-s3-flow` (the boards' old flow; `fixed-point` alone is the cells flows
+# since 2026-12-01 and, being additive, changes none of what these sweeps run).
+# Note what that does and does not cover: `old-s3-flow` is gated into
+# `ft8/decode_block` and `engine::fft`'s i16 planner **only** (`grep -rl
+# 'feature = "old-s3-flow"' mfsk-core/src`), so it changes FT8 and leaves every
 # protocol on the generic `engine::pipeline` — FT4, FST4 — bit-identical.
 # An FT4 sweep run this way reproduces the f32 crossings exactly, which
 # is a fact about the feature rather than a measurement.

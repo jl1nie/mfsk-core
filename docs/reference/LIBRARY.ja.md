@@ -2804,20 +2804,8 @@ FT8 モジュールは共有パイプラインの上に並列のエントリ群�
 * `coarse_sync` / `coarse_sync_with_allsum` — FT8 sync grid 本体
 * `fill_symbol_spectra` / `fill_symbol_spectra_goertzel` — 音声から
   直接シンボル毎 FFT を抽出
-* `decode_block_low_mem(src, Ft8Rate, &GatedSearch, depth, LowMem)` — スロットを保持できない場合
-  (前方にだけ読める SD カード) の低メモリプロファイル。候補は hard sync 順、各候補の 200 Hz ベースバンドは FIR
-  カスケードで作り、どのビルドでも同じデコードをする。**`decode_block` と同じデコードではない**
-  (`sync8.f90` のスコア順からの意図的な逸脱。
-  [`ICAP_EMBEDDED_ANALYSIS.md`](../notes/ICAP_EMBEDDED_ANALYSIS.md) に測定)。音声は `engine::source::PcmSource`
-  (どのモードでも使える。メモリ上のスロットは `SliceSource`、前方読みのカードが課す費用を数えるには `CountingSource`)。
-  何を探すか (`GatedSearch`: 帯域、スコアの下限、`keep` 個の候補) と、どう保持するか (`LowMem { coarse_bands,
-  group }`: メモリと SD 読み出しと時間のトレードオフ。`LowMem::new`、`Default` は 4 と 4) は分けてある。レートは音声のもの
-  (`Ft8Rate::Hz12000`、または音声が 8 kHz の無線機向けの `Hz8000`: 12 kHz へのリサンプルを前に挟まず、そのまま読む。
-  12 kHz のみの WSJT-X からの逸脱)。スペクトログラムのビン (3.125 Hz) と行 (0.04 s) はどちらのレートでも同じで、
-  フレーム、FFT (1280 / 2560 サンプル)、200 Hz カスケードの第 1 段 (8 kHz から 4 kHz) だけが違う。`fixed-point` ビルドの
-  `Hz8000` は非対応 (panic する。2560 点の 16 ビット plan がない)。`fft-extern` では、バイナリの planner が 2560 点の
-  実 FFT を提供する必要がある (ESP32 のものにはない)。22 録音、30 候補での測定: ラウンドトリップの 274 に対し
-  273 / 402、extras なし、デコード時間は 21 % 短い。
+* `decode_block_low_mem` と `LowMem` は **公開 API ではない** (2026-12-01): `__internal::ft8_low_mem` (`internal-testing`、semver の保証なし)。音声を候補のグループごとに読み直す低メモリのデコードは、
+  測定したすべての点で、cells flow の後パスに、費用と再現率の両方で負けており (`docs/notes/P1_P2_DECODER_DESIGN.md` 5.1)、MCU クラスは cells flow を使う (`PROFILES.md` section 0)。
 * `fine_sync_at(audio, Ft8Rate, &cands)`、`fill_symbol_spectra_goertzel_at(out, audio, Ft8Rate, ..)`、`refine_candidates_into_at` (固定小数点)、
   `goertzel_window_end_sample_at` — 8 kHz の音声でボードの経路の部品を動かす形 (S3 の流れ。12 kHz の関数は、これの `Hz12000`)。固定小数点の
   スペクトログラムも `Ft8Rate` を取り、8 kHz の FFT は `Plan2560Sc16` (256 x 10)。今のところホストのみで、ボードは使っていない。
@@ -2854,7 +2842,7 @@ FT8 モジュールは共有パイプラインの上に並列のエントリ群�
   効くのはある場合だけ (`fft-rustfft`、なければ `osd` feature)。ない場合はエラーなしで無視されるので、OSD が必須の
   アプリはコンパイル時に assert する。
 
-`GatedSearch`、`SpecFill`、`LowMem`、`ReadCost` は `#[non_exhaustive]`: 構造体式ではなく `new` とビルダーメソッドで
+`GatedSearch`、`SpecFill`、`ReadCost` は `#[non_exhaustive]`: 構造体式ではなく `new` とビルダーメソッドで
 作る。実験的なバンドベースバンド (`ft8::decode_block::band_bb`、音声 1 回読みとその上での減算) は公開 API ではなく、
 `__internal::ft8_band_bb` (`internal-testing`)。
 
@@ -2923,7 +2911,9 @@ Rust ホスト消費者に関係する分だけをまとめる。`no_std` と固
 | `fft-rustfft` | on | ホストの FFT バックエンド |
 | `fft-extern` | off | 最終バイナリが `mfsk_core_make_default_fft_planner` を供給する。`engine::fft` 参照 |
 | `dotprod-extern` | off | 同様に `mfsk_core_dotprod_f32` |
-| `fixed-point` | off | 組込が出荷する数値パス。**`nstep-half` を含意し、そうでなければならない** |
+| `fixed-point` | off | **cells flow** (= `cells-flow`、2026-12-01 以降): FT8 / FT4 を 8 kHz で、半 dB のセルからデコードする。それが読む整数フロントエンドを含む。**加法的**: `full,fixed-point` は `full` のすべての関数と結果を保つ。以前は組込の数値パス(`u16` のスペクトログラム)だった。それは今は `old-s3-flow` |
+| `cells-flow` | off | `fixed-point` の実体(アプリケーションが指定する名前)。加法的 |
+| `old-s3-flow` | off | **非推奨**(旧 S3 フローとともに削除、`docs/notes/PROFILES.md` section 9): 旧 S3 フローの `u16` スペクトログラム、`i16` DFT、スライディング和。8 kHz では `coarse_sync_gated` / `decode_block_low_mem` / Goertzel の窓と探索も別になる。**加法的ではない**。`nstep-half` と `cells-flow` を含意する。ボードは `fixed-point` と並べて指定する |
 | `serde` | off | 公開結果型への `Serialize`/`Deserialize` |
 | `instrument` | off | `wspr::instrument` と `fec::conv::fano::instrument` のプロセスグローバルな 22 個のカウンタ。組込の WSPR ベンチマークと 2 つのテストが読む。`full` には含まれない |
 | `internal-testing` | off | `mfsk_core::__internal` を足し、クレート自身のテストと組込みビルド向けに crate 非公開の engine 内部を再エクスポートする（semver の約束は無い）。それ以外は何も変わらず、他のパスは有無にかかわらず同じ。意図的に `full` に**含まれない** |
@@ -2934,7 +2924,7 @@ Rust ホスト消費者に関係する分だけをまとめる。`no_std` と固
   無いと `cargo clippy --all-targets --features full` が `fst4_sweep` /
   `ft4_sweep` / `fst4_wsjtx_samples` で `E0603`（private item）を報告する。
   これはフラグ不足であって、あなたが壊した回帰ではない。
-- **`fixed-point` は `nstep-half` を含意する。** 切り離すと、ホストの
+- **`old-s3-flow` は `nstep-half` を含意する**(2026-12-01 までは `fixed-point`)。 切り離すと、ホストの
   固定小数点が組込（NSPS/2）とは違う時間グリッド（NSTEP=NSPS/4）で走り、
   同じ WAV に対して候補の順位が全く変わってしまった — `qso3_busy` の
   単一パスで 4 対 7 decode。ホスト固定小数点の存在意義は組込を忠実に

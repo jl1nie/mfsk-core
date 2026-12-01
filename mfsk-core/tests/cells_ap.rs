@@ -10,7 +10,7 @@
 //! calls are in none of the recordings, put at every place a decode sits in them (where the rung runs on real signals), decodes a message with those calls (the rung accepts a message
 //! it should not: `max_extra` 0); (6) an AP decode leaves the blind OSD attempt of its candidate in the queue, or the partner's candidates leave theirs in it (they would take places of
 //! the next slot's `osd_pass`).
-#![cfg(all(feature = "fixed-point", feature = "internal-testing"))]
+#![cfg(all(feature = "cells-flow", feature = "internal-testing"))]
 #[allow(dead_code)]
 mod common;
 

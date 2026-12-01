@@ -2971,19 +2971,8 @@ and differ only in which inner steps they enable:
 * `coarse_sync` / `coarse_sync_with_allsum` — the FT8 sync grid itself.
 * `fill_symbol_spectra` / `fill_symbol_spectra_goertzel` — per-symbol
   FFT extraction directly from audio.
-* `decode_block_low_mem(src, Ft8Rate, &GatedSearch, depth, LowMem)` — the low-memory profile for a
-  slot that cannot be held (an SD card read forward): candidates by hard sync, each one's 200 Hz baseband by a FIR
-  cascade, and the same decode in every build. **Not `decode_block`'s decodes** (a deliberate divergence from
-  `sync8.f90`'s score order, measured in
-  [`ICAP_EMBEDDED_ANALYSIS.md`](../notes/ICAP_EMBEDDED_ANALYSIS.md)). The audio is an `engine::source::PcmSource` (any
-  mode's: `SliceSource` for a slot in memory, `CountingSource` to charge what a forward-only card would). What is
-  looked for (`GatedSearch`: band, score floor, `keep` candidates) is kept apart from how it is held (`LowMem {
-  coarse_bands, group }`: memory against SD reads and time; `LowMem::new`, `Default` = 4 and 4). The rate is the audio's
-  (`Ft8Rate::Hz12000`, or `Hz8000` for a radio whose audio is 8 kHz: read as it is, no resample to 12 kHz in front; a
-  divergence from WSJT-X, which is 12 kHz only). The bins (3.125 Hz) and rows (0.04 s) of the spectrogram are the same at
-  either rate; only the frame, the FFT (1280 / 2560 samples) and the first stage of the 200 Hz cascade (8 kHz to 4 kHz)
-  differ. Not in the `fixed-point` build at `Hz8000` (it panics: there is no 2560-point 16-bit plan); with `fft-extern`, the binary's planner must give a 2560-point real FFT (the ESP32 one does not). Measured on the 22
-  recordings, 30 candidates: 273 of 402 against the round trip's 274, no extras, the decode 21 % shorter.
+* `decode_block_low_mem` and `LowMem` are **not public API** (2026-12-01): they are `__internal::ft8_low_mem` (`internal-testing`, no semver). The low-memory decode that reads the audio again for each
+  group of candidates is beaten by the cells flow's late path on cost and recall at every point measured (`docs/notes/P1_P2_DECODER_DESIGN.md` section 5.1), and the MCU class runs the cells flow (`PROFILES.md` section 0).
 * `fine_sync_at(audio, Ft8Rate, &cands)`, `fill_symbol_spectra_goertzel_at(out, audio, Ft8Rate, ..)`, `refine_candidates_into_at` (fixed-point), `goertzel_window_end_sample_at` —
   the board-path pieces on 8 kHz audio (the S3's flow; the 12 kHz functions are these at `Hz12000`). The fixed-point spectrogram also takes an `Ft8Rate`;
   its 8 kHz FFT is `Plan2560Sc16` (256 x 10). Host only so far: no board uses them.
@@ -3021,7 +3010,7 @@ and differ only in which inner steps they enable:
   only if so (`fft-rustfft`, or the `osd` feature without it); otherwise they are ignored without an error, and an
   application that must have OSD asserts it at compile time.
 
-`GatedSearch`, `SpecFill`, `LowMem` and `ReadCost` are `#[non_exhaustive]`: make them with `new` and the builder
+`GatedSearch`, `SpecFill` and `ReadCost` are `#[non_exhaustive]`: make them with `new` and the builder
 methods, not with a struct expression. The experimental band baseband (`ft8::decode_block::band_bb`, one read of the
 audio and the subtraction on it) is not public API: it is `__internal::ft8_band_bb` (`internal-testing`).
 
@@ -3091,7 +3080,9 @@ justified it. The summary here covers what a Rust host consumer needs;
 | `fft-rustfft` | on | host FFT backend |
 | `fft-extern` | off | the final binary supplies `mfsk_core_make_default_fft_planner`. See `engine::fft` |
 | `dotprod-extern` | off | likewise for `mfsk_core_dotprod_f32` |
-| `fixed-point` | off | the numeric path embedded ships. **Implies `nstep-half`, and must** |
+| `fixed-point` | off | **the cells flows** (= `cells-flow`, since 2026-12-01): FT8 / FT4 decoded at 8 kHz from half-dB cells, with the integer front end they read. **Additive**: `full,fixed-point` keeps every function and result of `full`. It used to be the embedded numeric path (the `u16` spectrogram): that is `old-s3-flow` now |
+| `cells-flow` | off | what `fixed-point` is (the name an application asks for); additive |
+| `old-s3-flow` | off | **deprecated** (to go with the old S3 flow, `docs/notes/PROFILES.md` section 9): the old S3 flow's `u16` spectrogram, `i16` DFT and sliding sums, and at 8 kHz its other windows and search in `coarse_sync_gated` / `decode_block_low_mem` / the Goertzel. **Not additive.** Implies `nstep-half` and `cells-flow`. The boards name it beside `fixed-point` |
 | `serde` | off | `Serialize`/`Deserialize` on the public result types |
 | `instrument` | off | the 22 process-global counters of `wspr::instrument` and `fec::conv::fano::instrument`; the embedded WSPR benchmarks and two tests read them. Not in `full` |
 | `internal-testing` | off | adds `mfsk_core::__internal`, which re-exports crate-private engine internals for the crate's own tests and the embedded builds (no semver promise). Nothing else changes: every other path is the same with or without it. Deliberately **not** in `full` |
@@ -3102,11 +3093,11 @@ Flags that bite:
   Without it, `cargo clippy --all-targets --features full` reports
   `E0603` private-item errors in `fst4_sweep` / `ft4_sweep` /
   `fst4_wsjtx_samples`. That is a missing flag, not a regression.
-- **`fixed-point` implies `nstep-half`.** Decoupled, host fixed-point
+- **`old-s3-flow` implies `nstep-half`** (it was `fixed-point` until 2026-12-01). Decoupled, a host build of the old flow
   ran a different time grid (NSTEP=NSPS/4) from embedded (NSPS/2) and
   produced a completely different candidate ranking on the same WAV —
   4 vs 7 decodes on `qso3_busy` single-pass. The point of host
-  fixed-point is to simulate embedded faithfully.
+  `old-s3-flow` is to simulate the boards faithfully.
 - **`wspr-ddc` and `wspr-ddc-cascade` are mutually exclusive** —
   `compile_error!` in `decode_scan_inner`. They swap WSPR's channelizer
   from the reference whole-slot FFT to the streaming down-converter

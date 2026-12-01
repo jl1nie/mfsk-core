@@ -99,16 +99,16 @@ use harness::load_wav_i16;
 /// independent SNR reference exists for this driver/golden pairing yet
 /// (unlike `ft8_qso3_apoff_recall.rs`'s tolerance-checked SNRs). This
 /// stays a plain recall/phantom check until one does.
-#[cfg(not(feature = "fixed-point"))]
+#[cfg(not(feature = "old-s3-flow"))]
 const MIN_HITS: usize = 4;
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 const MIN_HITS: usize = 7;
 const MAX_EXTRA: usize = 0;
 
 // Floors of `the_low_memory_profile_meets_its_floor` (measured 2026-11-24, `qso3_busy.wav`, of 20).
-#[cfg(not(feature = "fixed-point"))]
+#[cfg(not(feature = "old-s3-flow"))]
 const MIN_HITS_LOW_MEM_15: usize = 8;
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 const MIN_HITS_LOW_MEM_15: usize = 9;
 const MIN_HITS_LOW_MEM_30: usize = 10;
 
@@ -123,7 +123,7 @@ fn true_ship_driver_meets_fixed_golden_floor() {
 
     println!(
         "\ndriver: single-pass, no subtraction (cfg(not(fft-rustfft)))  numeric: {}\n",
-        if cfg!(feature = "fixed-point") {
+        if cfg!(feature = "old-s3-flow") {
             "fixed-point"
         } else {
             "f32"

@@ -20,6 +20,9 @@
 //! 1.7.7-Stick) has been the sole production path on every embedded
 //! target since 0.6.4.
 
+// The deprecated Goertzel family is still what the old S3 flow and the low-memory decode call: allowed here, deprecated for everyone outside.
+#![allow(deprecated)]
+
 use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -41,11 +44,19 @@ use crate::engine::scalar::Cmplx;
 /// audio-tail speculation in `embedded-shared`) can decide whether
 /// a candidate's Goertzel window fits inside the currently-captured
 /// audio prefix without re-implementing the constants.
+#[deprecated(
+    since = "0.17.0",
+    note = "the per-candidate Goertzel was the ESP32 line's way around FT8's 192 000-point FFT (about 63 % of a candidate's cost on the old S3 flow); deprecated since 0.17.0 and removed with the old S3 flow (`docs/notes/PROFILES.md` section 9). A low-memory decode without it: `__internal::ft8_band_bb` (experimental, `docs/notes/MIDRANGE_EMBEDDED_EVAL.md`)"
+)]
 pub fn goertzel_window_end_sample(dt_sec: f32) -> usize {
     goertzel_window_end_sample_at(dt_sec, Ft8Rate::Hz12000)
 }
 
 /// [`goertzel_window_end_sample`] for audio at `rate` ([`Ft8Rate`]): the samples are the rate's, the symbol is `rate x 0.16`.
+#[deprecated(
+    since = "0.17.0",
+    note = "the per-candidate Goertzel was the ESP32 line's way around FT8's 192 000-point FFT (about 63 % of a candidate's cost on the old S3 flow); deprecated since 0.17.0 and removed with the old S3 flow (`docs/notes/PROFILES.md` section 9). A low-memory decode without it: `__internal::ft8_band_bb` (experimental, `docs/notes/MIDRANGE_EMBEDDED_EVAL.md`)"
+)]
 pub fn goertzel_window_end_sample_at(dt_sec: f32, rate: Ft8Rate) -> usize {
     let i0 = ((TX_START_OFFSET_S + dt_sec) * rate.hz() as f32).round() as i64;
     // a Hann window over two symbols reaches half a symbol past the last one
@@ -509,6 +520,10 @@ pub fn fill_symbol_spectra_generic<Sc: crate::engine::scalar::SpecScalar, S: Aud
 /// qso3_busy.wav (pre-0.8.0, against the now-removed BASIS Q15 path)
 /// showed recall 7/7 with per-station SNR +0.0..+0.6 dB (f32's extra
 /// precision over Q15 helped the weakest decodes).
+#[deprecated(
+    since = "0.17.0",
+    note = "the per-candidate Goertzel was the ESP32 line's way around FT8's 192 000-point FFT (about 63 % of a candidate's cost on the old S3 flow); deprecated since 0.17.0 and removed with the old S3 flow (`docs/notes/PROFILES.md` section 9). A low-memory decode without it: `__internal::ft8_band_bb` (experimental, `docs/notes/MIDRANGE_EMBEDDED_EVAL.md`)"
+)]
 pub fn fill_symbol_spectra_goertzel<S: AudioSample>(
     out: &mut [[Cmplx<f32>; 8]; 79],
     audio: &[S],
@@ -523,6 +538,10 @@ pub fn fill_symbol_spectra_goertzel<S: AudioSample>(
 /// the work of 1920), the tone frequencies and the symbol grid are the same. The sums are scaled by `12000 / rate` (3/2 at
 /// 8 kHz), so that a cell is the 12 kHz path's for the same signal and what reads it (the LLRs, `sync_quality`, the SNR) does
 /// not know the rate. **A deliberate divergence from WSJT-X** (12 kHz only), as [`Ft8Rate`].
+#[deprecated(
+    since = "0.17.0",
+    note = "the per-candidate Goertzel was the ESP32 line's way around FT8's 192 000-point FFT (about 63 % of a candidate's cost on the old S3 flow); deprecated since 0.17.0 and removed with the old S3 flow (`docs/notes/PROFILES.md` section 9). A low-memory decode without it: `__internal::ft8_band_bb` (experimental, `docs/notes/MIDRANGE_EMBEDDED_EVAL.md`)"
+)]
 pub fn fill_symbol_spectra_goertzel_at<S: AudioSample>(
     out: &mut [[Cmplx<f32>; 8]; 79],
     audio: &[S],
@@ -778,7 +797,7 @@ mod tests_hann {
     /// (the rectangular Goertzel's value over the symbol, computed here in double precision, times the `12000 / rate` scale)
     /// within 3 %, as a complex number. The coherent metrics (`llrb`, `llrc`, `llre`) add cells of different symbols and tones;
     /// before the rotation by `e^{-j w nsps/2}` every odd tone's cell had the opposite sign. Fails without that rotation.
-    #[cfg(feature = "fixed-point")]
+    #[cfg(any(feature = "cells-flow", feature = "old-s3-flow"))]
     #[test]
     fn the_hann_cell_has_the_rectangular_cells_phase() {
         let rate = Ft8Rate::Hz8000;

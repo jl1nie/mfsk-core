@@ -87,7 +87,7 @@ fn extras(strategy: Option<Ft8Strategy>) -> Ft8Extras {
     e
 }
 
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 fn cells(pcm: &[i16]) -> Vec<String> {
     use mfsk_core::engine::dsp::resample::resample_to_8k;
     use mfsk_core::ft8::decode_block::{
@@ -107,7 +107,7 @@ fn cells(pcm: &[i16]) -> Vec<String> {
     .map(|m| m.split_whitespace().collect::<Vec<_>>().join(" "))
     .collect()
 }
-#[cfg(not(feature = "fixed-point"))]
+#[cfg(not(feature = "cells-flow"))]
 fn cells(_: &[i16]) -> Vec<String> {
     Vec::new()
 }
@@ -457,7 +457,7 @@ fn errors(trials: u64) {
 
 /// The cells flow's window (`p0_window`'s staircase and the capped OSD) with and without the QSO context: the AP rung of the cells flow and the partner's own candidates
 /// (`CellsWorker::with_ap_context`, `decode_partner`). `None`: no context.
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 fn cells_ap(
     pcm: &[i16],
     ctx: Option<mfsk_core::ft8::decode_block::ApContext>,
@@ -508,7 +508,7 @@ fn cells_ap(
 }
 
 /// `cellsap`: AWGN band, the reply at the partner's frequency: the cells window without the context, with it, and the false accepts (noise-only slots with it).
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 fn cellsap(trials: u64, phantom_slots: u64) {
     use mfsk_core::ft8::decode_block::{ApContext, ApStage};
     let amp = 6_000.0f32;
@@ -576,13 +576,13 @@ fn cellsap(trials: u64, phantom_slots: u64) {
     }
     let _ = count;
 }
-#[cfg(not(feature = "fixed-point"))]
+#[cfg(not(feature = "cells-flow"))]
 fn cellsap(_: u64, _: u64) {}
 
 /// `a8cells`: a noncoherent list decision on the cells (research, PI3_JT9_GAP.md 26): the hypotheses of the stage (the replies a8 would try), scored by the share of each
 /// symbol's energy on the expected tone, summed over the 79 symbols, the best over places around the partner (+-3 bins, +-5 rows). The threshold is the largest score of
 /// `cal` noise slots (it is measured, the cells are not a8's iid exponentials); then the false accepts in `fa` other noise slots, and the hits against the AP passes on the same slots.
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 fn a8cells(trials: u64, cal: u64, fa: u64) {
     use mfsk_core::engine::dsp::resample::resample_to_8k;
     use mfsk_core::engine::source::SliceSource;
@@ -1015,7 +1015,7 @@ fn a8cells(trials: u64, cal: u64, fa: u64) {
         a as f64 / n as f64 / 1e6
     );
 }
-#[cfg(not(feature = "fixed-point"))]
+#[cfg(not(feature = "cells-flow"))]
 fn a8cells(_: u64, _: u64, _: u64) {}
 
 fn main() {

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! One decode of a slot through the embedded path, and the scoring against the `jt9` reference.
 
+// The deprecated Goertzel family (`fill_symbol_spectra_goertzel*`, `goertzel_window_end_sample*`) is what this file exercises.
+#![allow(deprecated)]
 use std::collections::BTreeMap;
 use std::time::Instant;
 
@@ -8,11 +10,10 @@ use mfsk_core::__internal::ft8_band_bb::coarse_sync_gated_band;
 use mfsk_core::__internal::ft8_band_bb::{
     BandBaseband, BandFilters, SubMode, decode_band, decode_band_sic,
 };
+use mfsk_core::__internal::ft8_low_mem::{LowMem, decode_block_low_mem};
 use mfsk_core::engine::source::{CountingSource, ReadCost, SliceSource};
 use mfsk_core::ft8::decode::DecodeDepth;
-use mfsk_core::ft8::decode_block::{
-    Ft8Rate, GatedSearch, LowMem, coarse_sync_gated, decode_block, decode_block_low_mem,
-};
+use mfsk_core::ft8::decode_block::{Ft8Rate, GatedSearch, coarse_sync_gated, decode_block};
 use mfsk_core::ft8::subtract::subtract_signal_lpf;
 use mfsk_core::msg::wsjt77::unpack77;
 

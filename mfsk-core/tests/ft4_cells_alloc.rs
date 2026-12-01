@@ -1,7 +1,7 @@
 //! Does the FT4 cells flow keep memory from one slot to the next? A counting global allocator around `decode_slot` and the worker,
 //! repeated on the WSJT-X sample: the bytes still held after each repetition must not grow (a board run lost ~0.24 kB of internal
 //! DRAM a slot, `FT4_CELLS_DESIGN.md` section 14). Its own test binary: the allocator is the whole process's.
-#![cfg(all(feature = "ft4", feature = "ft8", feature = "fixed-point"))]
+#![cfg(all(feature = "ft4", feature = "ft8", feature = "cells-flow"))]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};

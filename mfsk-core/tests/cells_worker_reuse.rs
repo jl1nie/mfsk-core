@@ -3,7 +3,7 @@
 //! over a fresh one (state leaking from one round into the next through the staging block or the BP scratch).
 //!
 
-#![cfg(all(feature = "fixed-point", feature = "internal-testing"))]
+#![cfg(all(feature = "cells-flow", feature = "internal-testing"))]
 use mfsk_core::engine::dsp::resample::resample_to_8k;
 use mfsk_core::engine::scalar::Cmplx;
 use mfsk_core::engine::source::SliceSource;

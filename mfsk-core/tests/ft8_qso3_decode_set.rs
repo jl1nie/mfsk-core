@@ -51,7 +51,7 @@ fn ft8_qso3_decode_set() {
         "SETDUMP n={} nstep_half={} fixed_point={} llr={}",
         msgs.len(),
         cfg!(feature = "nstep-half"),
-        cfg!(feature = "fixed-point"),
+        cfg!(feature = "old-s3-flow"),
         if cfg!(feature = "fixed-point-llr") {
             "Q11i16"
         } else {

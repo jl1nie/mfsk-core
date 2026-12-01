@@ -9,7 +9,7 @@ configs=("$@")
 [ ${#configs[@]} -gt 0 ] || configs=(fast:off normal:off normal:cq normal:full deep:off deep:cq deep:full cells:p0_window cells:p0_late cells:sic2osd cells:sic3osd hybrid:0:2:late hybrid:10:2:late hybrid:30:2:late hybrid:100:2:late hybrid2:10:0:2:x hybrid2:10:10:2:known hybrid2:30:30:2:known hybrid2:10:10:2:near30 hybrid2:30:30:2:near30)
 mkdir -p "$out"
 cd "$(dirname "$0")/.."
-cargo build -p mfsk-core --release --features full,fixed-point,internal-testing --example pi3_sweep >&2
+cargo build -p mfsk-core --release --features full,cells-flow,internal-testing --example pi3_sweep >&2
 bin=target/release/examples/pi3_sweep
 for c in "${configs[@]}"; do
   for t in 1 4; do

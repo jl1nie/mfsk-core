@@ -58,51 +58,51 @@
 // the tree is stage-shaped (spectrogram → coarse_sync →
 // fill_symbol_spectra → per-candidate processing). The parent file
 // owns only module declarations + re-exports + tests.
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 mod ap_context;
 pub(crate) mod band_bb;
 mod cd0_fir;
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 mod cells_flow;
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 mod cells_options;
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 mod cells_producer;
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 mod coarse_lib;
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 mod ft8dec_sic;
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 mod pre_bp_gate;
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 pub use ap_context::{ApContext, ApLock, ApStage};
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 pub use cells_flow::{
     CELLS_D_MIN_SCORE, CellTables, CellsWorker, Found, Grid, OsdAttempt, SnrBaseline,
     decode_block_cells, rank_osd_attempts,
 };
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 pub use cells_options::{CellsOptions, OsdOptions, SicOptions, decode_block_cells_with};
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 pub use cells_producer::{CellsProducer, gain_shift_for_peak};
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 pub use coarse_lib::{
     CellsPart, HalfDbCells, candidate_ready, coarse_sync_gated_cells, merge_cells_parts,
     search_cells,
 };
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 pub use ft8dec_sic::{
     SicScratch, SicStorage, SigState, decode_block_cells_sic, sic_passes, sic_passes_osd,
     sic_passes_with, sic_signal_capacity,
 };
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "cells-flow")]
 pub use pre_bp_gate::{BpGate, CELLS_GATE, CELLS_GATE_OSD, CELLS_OSD_RANK, OsdRank};
 pub use types::{OsdMode, OsdSeeds};
 mod coarse_sync;
 mod fill_symbol_spectra;
 mod fine_sync_12k;
 mod osd_strategy;
-mod process_candidates;
+pub(crate) mod process_candidates;
 pub(crate) mod spectrogram;
 mod types;
 
@@ -117,6 +117,7 @@ pub use coarse_sync::{
     coarse_sync_with_allsum_lag_and_rows, coarse_sync_with_lag, coarse_sync_with_lag_and_partial,
     precompute_coarse_allsum, precompute_coarse_allsum_into,
 };
+#[allow(deprecated)]
 pub use fill_symbol_spectra::{
     SymMask, fill_symbol_spectra, fill_symbol_spectra_generic, fill_symbol_spectra_goertzel,
     fill_symbol_spectra_goertzel_at, goertzel_window_end_sample, goertzel_window_end_sample_at,
@@ -128,9 +129,8 @@ pub use process_candidates::decode_block_streaming;
 /// regression tests (spec-lookup vs BASIS dot product comparison).
 pub use process_candidates::process_candidates_into_with_cs_scratch_tuned_with_fill;
 pub use process_candidates::{Ft8BpScratch, process_candidate_with_scratch};
-pub use process_candidates::{LowMem, decode_block_low_mem};
 pub use process_candidates::{RefinedCandidate, decode_block, decode_block_tuned, xsnr2_db_simple};
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 pub use process_candidates::{
     decode_block_into, decode_block_into_tuned, process_candidates_into,
     process_candidates_into_tuned, process_candidates_into_with_cs_scratch,

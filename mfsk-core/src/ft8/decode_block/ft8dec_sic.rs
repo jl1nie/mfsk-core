@@ -29,7 +29,7 @@ use super::cells_flow::{CellTables, CellsWorker, Found, RETRY_MIN_SHIFT, View};
 use super::coarse_lib::{HalfDbCells, coarse_sync_gated_cells, search_near_into};
 use super::coarse_sync::GatedSearch;
 use super::process_candidates::Ft8BpScratch;
-use super::spectrogram::spectrogram_gain;
+use super::spectrogram::cell_spectrogram_gain;
 use super::types::{AudioSample, Ft8Rate, SAMPLE_RATE_HZ};
 use crate::engine::scalar::Cmplx;
 use crate::engine::source::{PcmSource, SliceSource};
@@ -706,7 +706,7 @@ pub fn sic_passes_with<A: PcmSource>(
     );
 
     // the slot's gain, from the audio (read only if a later pass needs it): the residual's peak is not above it, and a residual is not read for it
-    let gain = (passes > 1).then(|| spectrogram_gain(src));
+    let gain = (passes > 1).then(|| cell_spectrogram_gain(src));
     let mut new_from = 0usize;
     for _ in 1..passes {
         if sigs.len() == new_from {

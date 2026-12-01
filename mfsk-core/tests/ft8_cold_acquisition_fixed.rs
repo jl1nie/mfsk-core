@@ -1,6 +1,6 @@
 //! Cold acquisition on the numeric path the board actually runs (#358).
 //!
-//! `ft8_cold_acquisition.rs` is gated `not(feature = "fixed-point")`,
+//! `ft8_cold_acquisition.rs` is gated `not(feature = "old-s3-flow")`,
 //! so every measurement in it — including the one that concluded the
 //! shipped estimator is fine — was taken in f32. The receiver is a
 //! `fixed-point` build, and #280 already recorded that the two differ
@@ -18,7 +18,7 @@
 //! cargo test -p mfsk-core --features full,fixed-point --release \
 //!     --test ft8_cold_acquisition_fixed -- --ignored --nocapture
 //! ```
-#![cfg(feature = "fixed-point")]
+#![cfg(feature = "old-s3-flow")]
 
 use mfsk_core::__internal::msg::decode_request::DecodeRequest;
 use mfsk_core::ft8::Ft8;

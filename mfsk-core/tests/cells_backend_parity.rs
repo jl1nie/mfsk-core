@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! T2 of `docs/notes/FIXED_POINT_DECOUPLING_PLAN.md`: the cells flow's two CoreS3 presets (`CellsOptions::p0_window()`,
-//! `p0_late()`) decode the 22 recordings **bit for bit as the board's build does**, here in the host's `fft-rustfft` build. The
+//! `p0_late()`) decode the 22 recordings **as the board's build does**, here in the host's `fft-rustfft` build: the text, the 77 bits, the pass and the rows
+//! themselves equal; the float columns within `Tol::PLATFORM` (#579) since 2026-12-01 (CI's runner is the last bit of an SNR away from the machine that wrote the
+//! rows, 1 ulp; `MFSK_SNAPSHOT_STRICT=1` makes it bit for bit again, and it is, on this host). The
 //! reference is the `cells_*` rows of `hosttest/embedded-host/tests/fixtures/embedded_rows_ft8.tsv` (T3: `fft-extern`, the host shim's
 //! 16-bit planner, `mfsk-core` without `std`), and the input is the same bits: the same WAVs through the same resampler
 //! (`hosttest/embedded-host/src/resample.rs`, included as it is) and the same search (`embedded-host`'s `SYNC_MIN`, `GATE_KEEP`).
@@ -11,7 +13,7 @@
 //! `scripts/pre-push-check.sh` runs it. Measured the same day with that rung switched off in a scratch build: the 611 rows
 //! equal, bit for bit, although the builds also differ in `std` (glibc's `exp` / `ln` / `tanh` here, the `libm` crate there). That
 //! holds on these 22 recordings on this host; another architecture is "equivalent" (tier B), not covered here.
-#![cfg(all(feature = "fixed-point", feature = "fft-rustfft", feature = "ft8"))]
+#![cfg(all(feature = "cells-flow", feature = "fft-rustfft", feature = "ft8"))]
 
 #[allow(dead_code)]
 mod common;

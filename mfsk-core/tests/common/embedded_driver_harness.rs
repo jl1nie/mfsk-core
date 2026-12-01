@@ -73,7 +73,7 @@ mod fft_extern_impl {
 // `qso3_busy.wav`, on this exact 3840-pt spectrogram FFT. Same fix:
 // route the FT8 spectrogram size through the software port of the
 // embedded mixed-radix sc16 kernel, `Plan3840Sc16`.
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 mod fft_extern_impl_16 {
     use std::sync::Arc;
 

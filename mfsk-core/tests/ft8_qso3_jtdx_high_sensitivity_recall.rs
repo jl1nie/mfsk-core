@@ -165,9 +165,9 @@ const JTDX_HIGH_GOLDEN: &[GoldenEntry] = &[
 /// this crate doesn't reach yet. Not chased further: single data
 /// point, no independent confirmation this is a stable/reproducible
 /// JTDX decode rather than a High-sensitivity-specific edge case.
-#[cfg(not(feature = "fixed-point"))]
+#[cfg(not(feature = "old-s3-flow"))]
 const MIN_HITS: usize = 19;
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 const MIN_HITS: usize = 8;
 
 /// Same envelope as `ft8_qso3_jtdx_recall.rs` — JTDX's own SNR
@@ -176,9 +176,9 @@ const MIN_HITS: usize = 8;
 /// so no separate tolerance is needed for this profile. See that
 /// file's own `SNR_TOL_DB` doc comment for the post-issue-#253-
 /// follow-up `xsnr2` calibration fix this tolerance now reflects.
-#[cfg(not(feature = "fixed-point"))]
+#[cfg(not(feature = "old-s3-flow"))]
 const SNR_TOL_DB: f32 = 12.0;
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 const SNR_TOL_DB: f32 = 14.0;
 const DF_TOL_HZ: f32 = 5.0;
 
@@ -199,9 +199,9 @@ const JTDX_SNR_GOLDEN_UNRELIABLE: &[&str] = &["WM3PEN EA6VQ -09", "W1FC F5BZB -0
 #[ignore = "research-ceiling regression — run manually, not on CI"]
 fn qso3_apoff_meets_jtdx_high_sensitivity_recall_floor() {
     let slot = load_wav_i16(Path::new(QSO3_PATH));
-    #[cfg(not(feature = "fixed-point"))]
+    #[cfg(not(feature = "old-s3-flow"))]
     let decoded: Vec<_> = decode_block(&slot, 100.0, 3000.0, 0.8, DecodeDepth::FULL, 60);
-    #[cfg(feature = "fixed-point")]
+    #[cfg(feature = "old-s3-flow")]
     let decoded: Vec<_> = decode_block(&slot, 100.0, 3000.0, 1.3, DecodeDepth::BP_ONLY, 15);
 
     let mut by_msg: std::collections::HashMap<String, &mfsk_core::ft8::decode::DecodeResult> =

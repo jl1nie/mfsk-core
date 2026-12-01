@@ -7,7 +7,7 @@
 //! Two recordings sit 4-5 dB off together (`websdr_test5`, `_test7`): the ones whose baseline the faithful path also got wrong until #747 (a passband that rolls off inside the band).
 //!
 //! **Fails if** the SNR leaves the measured band (mean, SD, share within 4 dB, largest), the DT or the frequency drifts, or the flows decode fewer of `jt9`'s than the floor (recall of the matched set).
-#![cfg(all(feature = "fixed-point", feature = "internal-testing"))]
+#![cfg(all(feature = "cells-flow", feature = "internal-testing"))]
 use mfsk_core::engine::dsp::resample::resample_to_8k;
 use mfsk_core::ft8::decode::{DecodeDepth, DecodeResult};
 use mfsk_core::ft8::decode_block::{
