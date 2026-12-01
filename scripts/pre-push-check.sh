@@ -50,73 +50,19 @@ else
 fi
 
 if [ "$PREPUSH_MATRIX" = 1 ]; then
-echo "► feature matrix (mirrors ci.yml's feature-matrix job)"
-FEATURE_MATRIX=(
-  ""
-  "ft8"
-  "ft4"
-  "fst4"
-  "fst4w"
-  "wspr"
-  "jt9"
-  "jt65"
-  "q65"
-  "jtty"
-  "uvpacket"
-  "alloc ft8"
-  "alloc jtty"
-  "alloc jtty fft-extern"
-  "alloc ft8 fft-extern"
-  # `fixed-point` is the cells flows since 2026-12-01; the boards also name `old-s3-flow` (deprecated: the old S3 flow they still run)
-  "alloc ft8 fft-extern fixed-point old-s3-flow"
-  "alloc ft8 fft-extern old-s3-flow"
-  "alloc ft4 fft-extern"
-  "alloc ft4 fft-extern fixed-point"
-  # S5 of `docs/notes/FIXED_POINT_DECOUPLING_PLAN.md`: `cells-flow` is additive (the faithful pipeline stays the host's) and builds without `old-s3-flow`.
-  "alloc ft8 ft4 fft-extern cells-flow"
-  "full cells-flow"
-  # FST4 reaches embedded through its own DDC, never through `std`. This row
-  # is what caught `fst4::ddc`'s bare `f32::ceil`, which built everywhere
-  # except here (issue: none was filed; found while adding another row).
-  "alloc fst4 fft-extern"
-  "alloc fst4w fft-extern"
-  # #390 removed jt9/jt65/q65's forced `fft-rustfft` (and with it
-  # `std`). These three are what keeps that true: they are the only
-  # build that fails if a `std::` path or a bare `f32` method comes
-  # back into those modules.
-  "alloc jt9 fft-extern"
-  "alloc jt65 fft-extern"
-  "alloc q65 fft-extern"
-  # The shape all three boards actually build: `hash-table-small`
-  # swaps `msg::hash_table`'s storage wholesale, so it has a `#[cfg]`
-  # split in every method and its own tests. `full` does not include
-  # it (host stays on upstream's three tables), which is exactly the
-  # situation this matrix exists for.
-  "alloc ft8 fft-extern fixed-point old-s3-flow hash-table-small"
-  # 0.13: `AnyDecoder` and `Decoder<P>` under no_std for every mode that
-  # builds there (WSPR is host-only), and the union of what the boards
-  # enable (E8 of the 0.13 plan; `internal-testing` is what they call the
-  # stage functions through).
-  "alloc ft8 ft4 fst4 jt9 jt65 q65 fft-extern"
-  # `internal-testing` adds `__internal` only and must build on its own (a no-FFT build once
-  # failed on a diagnostic module whose only re-export needed an FFT backend, #693 review).
-  "internal-testing"
-  "alloc ft8 internal-testing fft-extern"
-  # WSPR's decoder under no_std: its `osd` needed `std::sync::OnceLock`, and `decode` a bare
-  # `String` and `f32::round`, so `alloc wspr fft-extern` did not build until these two rows.
-  "alloc wspr fft-extern"
-  "alloc ft8 ft4 fst4 jt9 jt65 q65 wspr fft-extern"
-  "std fixed-point old-s3-flow internal-testing profile-coarse hash-table-small ft8 ft4 fft-extern"
-  "full"
-)
-for features in "${FEATURE_MATRIX[@]}"; do
+echo "► feature matrix (scripts/feature-matrix.txt, the list ci.yml's feature-matrix job builds too)"
+# One list for both (2026-12-02): each used to have its own, and `msk144` and `wspr wspr-pass2-topn instrument` were CI's only.
+# Not `mapfile` (macOS ships bash 3.2); `""` is the row with no features. fd 3, so cargo cannot read the list from stdin.
+while IFS= read -r -u 3 features; do
+  case "$features" in "" | "#"*) continue ;; esac
+  [ "$features" = '""' ] && features=""
   echo "  · [${features:-<none>}]"
   if [ -z "$features" ]; then
     RUSTFLAGS="-D warnings" cargo build -p mfsk-core --no-default-features --release
   else
     RUSTFLAGS="-D warnings" cargo build -p mfsk-core --no-default-features --features "$features" --release
   fi
-done
+done 3<"$(dirname "$0")/feature-matrix.txt"
 
 fi
 
