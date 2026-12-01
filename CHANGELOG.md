@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Packaging**: the crates.io package carries `CHANGELOG.md` (0.17.0's did not: `cargo package` takes only files inside `mfsk-core/`, and the changelog was at the repository root). `mfsk-core/CHANGELOG.md` is a copy of the root file, kept equal by `scripts/sync-changelog.sh`; pre-commit, CI's `publish-dry-run` (which also lists the package) and `release.yml` check it. `docs/notes/RELEASE_PROCEDURE.md`.
+
 ## 0.17.0 — the cells flow (FT8 and FT4) as a decoder in the library and on the CoreS3; WSJT-X v3.3.0-beta11's results-changing ports (#767); `fixed-point` is the cells flows (breaking for a build that used it alone); one removal from the WSPR API (breaking)
 
 WSJT-X v3.3.0-beta6 → beta11, ported (#767; measurements: [`docs/notes/WSJTX_BETA11_PORT.md`](docs/notes/WSJTX_BETA11_PORT.md)), and the cells flow of the CoreS3 line

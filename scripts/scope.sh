@@ -14,6 +14,7 @@ while IFS= read -r f; do
     "") ;;
     scripts/pre-push-check.sh|scripts/scope.sh|.githooks/*)
       lib=1; ffi=1; ffitest=1; rust=1; skimmer=1 ;;
+    mfsk-core/CHANGELOG.md) ;;  # the copy of the root changelog (scripts/sync-changelog.sh), not a source
     mfsk-core/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|.cargo/*|scripts/feature-matrix.txt)
       lib=1; ffi=1; rust=1; skimmer=1
       case "$f" in mfsk-core/src/*|mfsk-core/Cargo.toml|Cargo.*|rust-toolchain.toml) esp=1 ;; esac ;;

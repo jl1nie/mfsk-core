@@ -1182,6 +1182,13 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
+      # What the package carries, not only that it builds: cargo packages only files inside mfsk-core/, so the changelog is
+      # a copy of the root one (scripts/sync-changelog.sh). Missing from 0.17.0's package until 2026-12-02.
+      - name: The package carries a current CHANGELOG.md
+        run: |
+          scripts/sync-changelog.sh --check
+          cargo package -p mfsk-core --list --allow-dirty | grep -qx 'CHANGELOG.md'
+
       - name: Dry run (--features full)
         # Run the dry-run with every protocol feature enabled so a
         # feature-gated module that fails to compile in isolation

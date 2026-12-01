@@ -344,6 +344,10 @@ jobs:
       # `version.workspace = true`, so this one field gates the
       # publishable crate (mfsk-core) and both binary-tarball crates
       # at once.
+      # The crate's changelog is a copy of the root one; the package takes only the copy.
+      - name: CHANGELOG.md in the crate is the root one
+        run: scripts/sync-changelog.sh --check
+
       - name: Check tag matches Cargo.toml version
         id: version
         run: |
