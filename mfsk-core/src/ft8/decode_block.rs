@@ -79,7 +79,7 @@ pub use ap_context::{ApContext, ApLock, ApStage};
 #[cfg(feature = "cells-flow")]
 pub use cells_flow::{
     CELLS_D_MIN_SCORE, CellTables, CellsWorker, Found, Grid, OsdAttempt, SnrBaseline,
-    decode_block_cells, rank_osd_attempts,
+    SnrBaselineAccum, decode_block_cells, rank_osd_attempts,
 };
 #[cfg(feature = "cells-flow")]
 pub use cells_options::{CellsOptions, OsdOptions, SicOptions, decode_block_cells_with};

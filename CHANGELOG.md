@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### `SnrBaselineAccum`: the SNR baseline summed as the rows are written (additive; the CoreS3 takes 20-26 ms off the time after the slot's end)
+
+- **What**: `SnrBaseline::new` is a per-column sum over the rows in order, then a fit; `SnrBaselineAccum::{new, add_rows, finish, reset}` adds each row when the producer writes it, so the 27 ms scan (184 rows in PSRAM on the CoreS3) is spread over the reception. `SnrBaseline::new` is made with it, and `SnrBaseline` is now `Clone + Debug + PartialEq`. The CoreS3's `cells_pipeline` uses it (`MFSK_SNR_ACC=0`, compile time, turns it off for an A / B).
+- **Measured**: `tests/cells_producer.rs`: the baseline summed row by row is the finished store's bit for bit (2 recordings, blocks of 800, 1 000 and 3 000 samples); the whole `full,cells-flow` suite passes. CoreS3, A / B / A / B of 210 s, 10-11 full slots each: the baseline 28-34 ms -> 8 ms, the OSD's end to the hand-over 63-68 ms -> 41-42 ms, the same decodes (window 11-12, late 13-14). **Not a gain in the hand-over time overall** (354 against 360 ms pooled): the OSD's end varies by run (259-336 ms) with which attempts land on which core, and swamps 22 ms.
+- **Not measured**: a Pico 2; the late path's own baseline (core 1, inside `sic_passes_with`) is still the whole scan.
+
 ### The search's position sum has a fast path (`coarse_lib::carrier_scores`) (performance; same results bit for bit)
 
 - **What**: a block whose seven symbols are all on the slot (almost every block) adds its seven table entries at constant offsets 17 apart, with no `k_lo` / `k_hi` and no loop; the blocks at the slot's ends keep the general loop. Integer arithmetic, the same entries: the FT8 and FT4 searches give the same candidates.

@@ -72,6 +72,12 @@ fn stamp(tl: &mut Vec<Stamp>, first_at: i64, tag: u8, a: i64, b: i64) {
     }
 }
 
+/// `MFSK_SNR_ACC=0` (compile time) turns the SNR baseline's summing during the reception off (the whole scan after the slot's end, as before): for the A / B of a measurement run.
+const SNR_ACC: bool = match option_env!("MFSK_SNR_ACC") {
+    Some(v) => !(v.len() == 1 && v.as_bytes()[0] == b'0'),
+    None => true,
+};
+
 /// What one slot has: its audio, and what the jobs made of it.
 struct Slot {
     audio: Vec<i16>,
@@ -226,6 +232,8 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
     let mut jobs: VecDeque<Job> = VecDeque::new();
     // the owner's jobs' timeline (see `Stamp`): 96 entries of 12 bytes, kept until the slot's `Finalize` prints it
     let mut tl: Vec<Stamp> = Vec::with_capacity(96);
+    // the SNR baseline of the slot's cells, summed as the rows are written (`SnrBaselineAccum`: bit for bit `SnrBaseline::new`'s, 27 ms less after the slot's end)
+    let mut snr_acc: Option<mfsk_core::ft8::decode_block::SnrBaselineAccum> = None;
     let mut rs = LinearResamplerI16To8k::new(12_000);
     let mut scratch: Vec<i16> = Vec::new();
     // the late path (core 1): its jobs in, its memory back; two spares (audio and store) recycled between them and the slots
@@ -390,6 +398,9 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                     slots[w].emit_decoded = slots[w].found.len();
                     let slot = &slots[w];
                     p.finish(&slot.audio[..slot.have]);
+                    if let (true, Some(a)) = (SNR_ACC, snr_acc.as_mut()) {
+                        a.add_rows(p.store(), &tables, p.store().filled_rows());
+                    }
                 }
                 Job::LateExpand => {
                     let mine = core::mem::take(&mut slots[w].late);
@@ -560,7 +571,11 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                     let tz_b = now_us();
                     stamp(&mut tl, slots[w].first_at, b'a', tz_a, tz_b);
                     let st = p.store();
-                    let base = SnrBaseline::new(st, &tables);
+                    // the baseline summed during the reception, when it has every row the store has (it has not after a reset or a slot that never finished): else the whole scan
+                    let base = match snr_acc.as_ref() {
+                        Some(a) if a.rows() == st.filled_rows() && a.rows() > 0 => a.finish(),
+                        _ => SnrBaseline::new(st, &tables),
+                    };
                     let tz_n = now_us();
                     stamp(&mut tl, slots[w].first_at, b'b', tz_b, tz_n);
                     for f in slots[w].found.iter_mut() {
@@ -714,6 +729,12 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                 Some(p) => p.restart(shift),
                 None => producer = CellsProducer::new(rate, &search, shift),
             }
+            if let Some(p) = producer.as_ref() {
+                match snr_acc.as_mut() {
+                    Some(a) => a.reset(),
+                    None => snr_acc = Some(mfsk_core::ft8::decode_block::SnrBaselineAccum::new(p.store())),
+                }
+            }
             if producer.is_some() {
                 owner = Some(cur);
             }
@@ -722,6 +743,9 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
             if let Some(p) = producer.as_mut() {
                 let slot = &mut slots[cur];
                 let rows = p.advance(&slot.audio, slot.have);
+                if let (true, Some(a)) = (SNR_ACC, snr_acc.as_mut()) {
+                    a.add_rows(p.store(), &tables, rows);
+                }
                 // the partner's AP decode, on core 1, as soon as the rows of the partner's place are in: only in the slots that end on a reply deadline (an own period is two slots)
                 if !slot.ap_started && (slot_n + 1) % 2 == 0 {
                     if let Some(ctx) = qso.ap_context() {
