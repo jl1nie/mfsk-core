@@ -63,7 +63,7 @@ fn now_us() -> i64 {
 
 /// One entry of a slot's timeline: a tag, and the start and end in µs from the slot's first audio. Core 0's jobs (`P` search part, `M` merge, `D` decode, `F` finish, `L` the tail's
 /// hand-off to core 1, `T` the tail's decodes, `O` the OSD job) and, inside the OSD job, `w` waiting for core 1's tail reply, `o` core 0's own OSD attempts, `r` waiting for core 1's OSD
-/// result; and core 1's own jobs as it reports them, `t` (tail decodes) and `s` (OSD attempts). Printed once a slot, from the slot's end: `CELLS slot N: timeline`.
+/// result; and core 1's own jobs as it reports them, `t` (tail decodes) and `s` (OSD attempts); inside `Finalize` (which is not a stamp of its own: it resets the slot), `a` the AP reply, `b` the SNR baseline over the store, `n` the SNR of each decode, `q` the log and the QSO hand-off, `u` the UI and storage publish. Printed once a slot, from the slot's end: `CELLS slot N: timeline`.
 type Stamp = (u8, i32, i32);
 
 fn stamp(tl: &mut Vec<Stamp>, first_at: i64, tag: u8, a: i64, b: i64) {
@@ -462,10 +462,14 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                         mfsk_core::ft8::decode_block::rank_osd_attempts(&mut attempts, osd_k);
                         let n = attempts.len();
                         let core_one_free = !crate::cells_sic::LATE_BUSY.load(core::sync::atomic::Ordering::Acquire);
-                        let (mut mine, mut theirs) = (Vec::new(), Vec::new());
+                        // core 1 takes the odd ranks, core 0 the even ones. A 2 / 4 split (core 1 the ranks that are not 0 mod 3) was tried on 2026-12-01 because one slot showed core 0 at 54 ms an
+                        // attempt and core 1 at 36: over 12 slots the three attempts took 144 ms on core 0 and 138 on core 1, and the 2 / 4 split moved the OSD's end from 292 to 321 ms. Every attempt
+                        // is independent, so the results do not depend on who runs it
+                        let (mut mine, mut theirs, mut their_ranks) = (Vec::new(), Vec::new(), Vec::new());
                         for (i, a) in attempts.into_iter().enumerate() {
                             if core_one_free && n >= 2 && i % 2 == 1 {
                                 theirs.push(a);
+                                their_ranks.push(i);
                             } else {
                                 mine.push((i, a));
                             }
@@ -480,7 +484,7 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                                 Ok(()) => tail_inflight += 1,
                                 Err(std::sync::mpsc::SendError(crate::cells_sic::CoreOneJob::Osd(j))) => {
                                     for (k, a) in j.attempts.into_iter().enumerate() {
-                                        mine.push((2 * k + 1, a));
+                                        mine.push((their_ranks[k], a));
                                     }
                                 }
                                 Err(_) => {}
@@ -517,7 +521,7 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                         stamp(&mut tl, slots[w].first_at, b'r', t_own_end, now_us());
                         if let Some(v) = remote {
                             for (k, d) in v.into_iter().enumerate() {
-                                results.push((2 * k + 1, d));
+                                results.push((their_ranks[k], d));
                             }
                         }
                         results.sort_by_key(|r| r.0);
@@ -532,6 +536,7 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                     slots[w].us_osd += now_us() - t0;
                 }
                 Job::Finalize => {
+                    let tz_a = now_us();
                     // the partner's AP decode (core 1, started before the slot ended): what it found that the window did not, from the slot's complete cells for the SNR below
                     let mut ap_note = String::from("no AP job");
                     while let Ok(d) = ap_rx.try_recv() {
@@ -552,28 +557,29 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                         ap_note = String::from("AP job not back at the end of the window (its result is lost)");
                         log::warn!("CELLS slot {slot_n}: {ap_note}");
                     }
+                    let tz_b = now_us();
+                    stamp(&mut tl, slots[w].first_at, b'a', tz_a, tz_b);
                     let st = p.store();
                     let base = SnrBaseline::new(st, &tables);
+                    let tz_n = now_us();
+                    stamp(&mut tl, slots[w].first_at, b'b', tz_b, tz_n);
                     for f in slots[w].found.iter_mut() {
                         base.apply(st, &tables, f);
                     }
+                    let tz_q = now_us();
+                    stamp(&mut tl, slots[w].first_at, b'n', tz_n, tz_q);
                     let mut published: Vec<(String, f32, f32, f32, u32)> = Vec::new();
                     for f in &slots[w].found {
                         let r = &f.res;
                         if let Some(text) = crate::cells_sic::render(&r.message77()) {
-                            log::info!(
-                                "{:+5.1}dB {:+5.2}s {:4.0}Hz {}",
-                                r.snr_db,
-                                r.dt_sec,
-                                r.freq_hz,
-                                text
-                            );
                             // an own period is two slots; a decode belongs to the period of its slot
                             let bits = r.message77();
                             qso.push(&text, &bits[..], r.snr_db, slot_n / 2, r.freq_hz, r.dt_sec);
                             published.push((text, r.freq_hz, r.snr_db, r.dt_sec, r.hard_errors));
                         }
                     }
+                    let tz_u = now_us();
+                    stamp(&mut tl, slots[w].first_at, b'q', tz_q, tz_u);
                     if let Ok(mut ui) = UI.lock() {
                         let rows: Vec<SlotDecode> = published
                             .iter()
@@ -593,6 +599,12 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                         );
                     }
                     let done = now_us();
+                    stamp(&mut tl, slots[w].first_at, b'u', tz_u, done);
+                    // the decode log: after the hand-off to the QSO logic and the UI (about 4-5 ms a line on the serial console, 50 ms for 11 decodes, measured: `timeline`'s `q`); the reply
+                    // path does not wait for it, and `done` (the time after the end the line below reports) no longer includes it
+                    for (text, freq_hz, snr_db, dt_sec, _) in &published {
+                        log::info!("{:+5.1}dB {:+5.2}s {:4.0}Hz {}", snr_db, dt_sec, freq_hz, text);
+                    }
                     log::info!("CELLS slot {slot_n}: {ap_note}");
                     log::info!(
                         "CELLS slot {slot_n}: the source took {} ms (first audio to the slot end) for {} samples; emit {} ms after the first audio",
