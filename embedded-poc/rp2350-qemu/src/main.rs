@@ -23,10 +23,12 @@ use cortex_m_semihosting::{debug, hprintln};
 use embedded_alloc::LlffHeap as Heap;
 use mfsk_core::engine::dsp::fft_mixed_2560_sc16::Plan2560Sc16;
 use mfsk_core::engine::fft::{Fft, Fft16, FftPlanner, FftPlanner16};
+use mfsk_core::engine::source::SliceSource;
 use mfsk_core::ft8::decode_block::{
     CellTables, CellsOptions, CellsProducer, CellsWorker, Ft8BpScratch, Ft8Rate, GatedSearch,
     gain_shift_for_peak, merge_cells_parts, rank_osd_attempts, search_cells,
 };
+use mfsk_core::ft8::decode_block::{SicStorage, sic_passes_osd, sic_signal_capacity};
 use mfsk_core::msg::wsjt77::unpack77;
 use num_complex::{Complex, Complex32};
 
@@ -348,7 +350,17 @@ fn main() -> ! {
         .map(|i| (slot(i) as i32).abs())
         .max()
         .unwrap_or(0);
-    let whole = option_env!("RP2350_WHOLE_SLOT").is_some();
+    // The board's window path (`m5stack-cores3-app/src/cells_pipeline.rs`), not `decode_block_cells_with`: that one builds the whole band in one call for the host.
+    // Here: ONE store of half-dB cells (172 224 B) made by a `CellsProducer` from the audio, the search over it, then `CellsWorker` decodes each candidate from it.
+    let which = option_env!("RP2350_PRESET").unwrap_or("window");
+    let options = if which == "late" {
+        CellsOptions::p0_late()
+    } else {
+        CellsOptions::p0_window()
+    };
+    // the late path subtracts decoded signals from the AUDIO and makes the cells of the residual: the slot's audio is held (in the heap, counted)
+    let late = which == "late";
+    let whole = option_env!("RP2350_WHOLE_SLOT").is_some() || late;
     let base = LIVE.load(Ordering::Relaxed);
     PEAK.store(base, Ordering::Relaxed);
     hprintln!(
@@ -362,22 +374,15 @@ fn main() -> ! {
         HEAP_BYTES / 1024
     );
 
-    // The board's window path (`m5stack-cores3-app/src/cells_pipeline.rs`), not `decode_block_cells_with`: that one builds the whole band in one call for the host.
-    // Here: ONE store of half-dB cells (172 224 B) made by a `CellsProducer` from the audio, the search over it, then `CellsWorker` decodes each candidate from it.
-    let which = option_env!("RP2350_PRESET").unwrap_or("window");
-    let options = if which == "late" {
-        CellsOptions::p0_late()
-    } else {
-        CellsOptions::p0_window()
-    };
     let search = GatedSearch::new(200.0, 3000.0, 1.3, 30usize.max(options.max_cand));
     let rate = Ft8Rate::Hz8000;
     let mut producer = CellsProducer::new(rate, &search, gain_shift_for_peak(peak_abs))
         .expect("the cells producer runs at 8 kHz");
     let stage = option_env!("RP2350_STAGE").unwrap_or("all");
     let mut window_most = 0usize;
+    let mut audio: Vec<i16> = Vec::new();
     if whole {
-        let audio: Vec<i16> = (0..n_samples).map(slot).collect();
+        audio = (0..n_samples).map(slot).collect();
         if stage != "feed" {
             producer.finish_window(&audio, 0);
         }
@@ -439,13 +444,48 @@ fn main() -> ! {
     worker.reserve_osd_work();
     let depth = options.depth();
     let mut out: Vec<mfsk_core::ft8::decode::DecodeResult> = Vec::new();
-    for (c, hs) in list.into_iter().take(options.max_cand) {
+    if late {
+        // the board's late path (`m5stack-cores3-app/src/cells_sic.rs`): `ft8dec`'s incremental subtraction over the caller's memory, the cells of the store rewritten by every later pass
+        let passes = options.sic.map_or(1, |s| s.passes);
+        let osd_k = match options.osd {
+            mfsk_core::ft8::decode_block::OsdOptions::Capped { k, .. } => k,
+            _ => 0,
+        };
+        let mut storage = SicStorage::new(rate, sic_signal_capacity(options.max_cand, passes));
+        let mark_storage = PEAK.load(Ordering::Relaxed) - base;
+        out = sic_passes_osd(
+            &mut SliceSource(&audio),
+            rate,
+            &search,
+            options.max_cand,
+            depth,
+            passes,
+            &list,
+            producer.store_mut(),
+            &tables,
+            &mut worker,
+            &mut storage.scratch(),
+            osd_k,
+        );
+        hprintln!(
+            "late path: {} passes, OSD cap {}, SicStorage ready at {} KB, {} decodes",
+            passes,
+            osd_k,
+            mark_storage / 1024,
+            out.len()
+        );
+    }
+    for (c, hs) in list
+        .into_iter()
+        .take(if late { 0 } else { options.max_cand })
+    {
         if let Some(f) = worker.decode_candidate_hs(producer.store(), &c, hs, depth, 0.25) {
             out.push(f.res);
         }
     }
     // The deferred OSD pass (the board's `Job::Osd`): the candidates whose BP staircase failed were queued by the worker; the best `k` of them are run for the OSD alone.
-    if let mfsk_core::ft8::decode_block::OsdOptions::Capped { k, .. } = options.osd {
+    if let (false, mfsk_core::ft8::decode_block::OsdOptions::Capped { k, .. }) = (late, options.osd)
+    {
         let mut attempts = worker.take_osd_attempts();
         let queued = attempts.len();
         rank_osd_attempts(&mut attempts, k);

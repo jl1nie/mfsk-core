@@ -59,5 +59,18 @@ The M33 build with the i16 front end gives the host's messages slot by slot; the
 
 What has to finish after the signals end (13.14 s) and before the slot boundary (15 s, the reply is decided there): the producer runs while the slot is received, so the **instructions after the producer stage** are the budget. Over 64 slots (the 26 vendored wavs and ft8_lib's 38 busy ones): median 121 M, p90 142 M, max 158 M. In 1.86 s that needs **0.065 / 0.076 / 0.085 G instr/s** (twice that for a 2x margin: 0.13 / 0.15 / 0.17). At the assumed 0.12-0.17 G instr/s of a 150 MHz M33 (an assumption: the TRM has no per-instruction cycle table) the rest takes 0.71-1.01 s (median) and 0.93-1.32 s (worst slot): inside 1.86 s on every slot at both ends of the assumption, with the 2x margin only at the upper end. Not counted: a board's USB audio, Wi-Fi and CAT, the search starting before the store is complete (a possible gain, not measured), the second core (BP is a third of the run and per candidate, so a split is possible; the cost of two cores sharing the SRAM is not known for the RP2350). What would change the answer: cycles per instruction on the real core.
 
+## The late path on the Cortex-M33 (`RP2350_PRESET=late`, `./run-slots.sh` with `RP2350_PRESET=late`)
+
+`CellsOptions::p0_late()` driven as the board's late path is (`CellsProducer`, `search_cells`, then `sic_passes_osd`: `ft8dec`'s incremental subtraction over the caller's memory, 2 passes, the OSD capped at 6 in each round, `SicStorage` held), the slot's audio **held whole in the heap and counted** (the subtraction makes the cells of the residual from the audio, so it is needed after the first pass). Built as a measurement (RAM 2 MB): it does not fit 512 KB. 2026-12-01, 64 slots (the 26 vendored wavs and ft8_lib's 38 busy slots), f32 front end, sinc-resampled slots:
+
+| | window path | **late path** |
+|---|---:|---:|
+| peak heap, audio included | 295 KB max | **624 KB max** (613 KB on `qso3_busy`: 234 KB audio, 527 KB when `SicStorage` is ready, the passes add about 86 KB) |
+| instructions per slot | median 199 M, max 233 M | **median 600 M, max 665 M** |
+| messages against the host's `embedded-p0 late` (1 256) | | M33 1 257, in both 1 250, no PANIC |
+| recall, 60 slots against the 1 338 references | 73.4 % (982) | **87.6 % (1 172)**; the host's flow 87.5 % (1 171); decodes not in the list 62 / 62 |
+
+So **the late path does not fit a Pico 2 without PSRAM**: 624 KB against 520 KB, with the whole audio the larger part of the gap; without the audio it would be about 390 KB. The instructions after the producer are about 525 M (median) to 590 M (worst), which at the assumed 0.12-0.17 G instr/s is 3.1-4.9 s: the late path ends 1.2-3.0 s after the slot boundary, so it is a decode for the log, not for the reply. (The recall of the late path recorded elsewhere, 85.7 %, was measured with the library's linear-interpolation resampler; the sinc-resampled slots give 87.5 %.)
+
 Not measured: a Pico 2's time (no board), the late path, CMSIS-DSP's q15 (SIMD) against this Rust i16 kernel (it could reverse the comparison), 60 slots with an
 f32 front end (one slot here).

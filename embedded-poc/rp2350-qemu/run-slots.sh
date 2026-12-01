@@ -9,9 +9,12 @@ export CARGO_TARGET_DIR="$PWD/target"
 mkdir -p target/slots
 (cd ../.. && CARGO_TARGET_DIR="$OLDPWD/target/host" cargo build -q --release -p embedded-host-hosttest --features fixed-point --bin embedded-p0 --bin embedded-slot8k) || exit 1
 HOST=target/host/release
-touch memory.x src/main.rs; RP2350_HEAP_KB=360 cargo build --release 2>&1 | grep -E "^error" -A6
+# PRESET=late needs the slot's audio and does not fit 512 KB: build it as a measurement (RAM 2 MB, heap 1536 KB); the default is the fit build
+cp memory.x target/memory.fit.x; trap 'cp target/memory.fit.x memory.x' EXIT
+if [ "${RP2350_PRESET:-window}" = late ]; then cp memory-measure.x memory.x; KB=1536; else KB=360; fi
+touch memory.x src/main.rs; RP2350_HEAP_KB=$KB cargo build --release 2>&1 | grep -E "^error" -A6
 E=target/thumbv8m.main-none-eabihf/release/rp2350-qemu
-"$HOST/embedded-p0" window "$@" > target/slots/host.txt 2>/dev/null
+"$HOST/embedded-p0" "${RP2350_PRESET:-window}" "$@" > target/slots/host.txt 2>/dev/null
 printf "%-16s %6s %6s %6s %8s %10s\n" slot host m33 same peakKB insns_M
 for w in "$@"; do
   n=$(basename "$w" .wav)
