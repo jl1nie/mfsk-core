@@ -72,5 +72,11 @@ What has to finish after the signals end (13.14 s) and before the slot boundary 
 
 So **the late path does not fit a Pico 2 without PSRAM**: 624 KB against 520 KB, with the whole audio the larger part of the gap; without the audio it would be about 390 KB. The instructions after the producer are about 525 M (median) to 590 M (worst), which at the assumed 0.12-0.17 G instr/s is 3.1-4.9 s: the late path ends 1.2-3.0 s after the slot boundary, so it is a decode for the log, not for the reply. (The recall of the late path recorded elsewhere, 85.7 %, was measured with the library's linear-interpolation resampler; the sinc-resampled slots give 87.5 %.)
 
+## Speed: where the late path's instructions go, and what did not help (2026-12-01, `qso3_busy`)
+
+Late path, 499.7 M instructions: the incremental subtraction (`ResidualSource`, `sig_corr` / `sig_sub`) 145.7 M (29 %), BP 93.7 M (19 %), the search's scoring (`band_best`) 63.3 M (13 %), the front end's FFT (the f32 wrapper 60.1 M, microfft 24 M) 17 %, OSD 26.1 M (5 %); the software double add / mul 13.9 M (3 %). The subtraction's inner loop is about 60 instructions a sample and a signal (2.4 M sample-steps a pass); its transition zones (37 % of the samples) look the phase up in a table with a linear interpolation (`psc`, 23.8 M).
+
+Measured, instruction counts (deterministic): `-C target-cpu=cortex-m33` in `.cargo/config.toml`: window path 217.7 M -> 209.7 M (-3.7 %), late path 499.7 M -> 495.0 M (-0.9 %), the same decodes (kept). **Did not help**: precomputing the ten twiddles of `fft_10` (it evaluates ten `cos` and ten `sin` per call; I expected about 47 M and measured 0.2 M: the loop's constants are folded at compile time on this target; not kept). No cheap win is left in the build; what remains is the loops themselves (the subtraction's inner loop, BP) and the second core.
+
 Not measured: a Pico 2's time (no board), the late path, CMSIS-DSP's q15 (SIMD) against this Rust i16 kernel (it could reverse the comparison), 60 slots with an
 f32 front end (one slot here).
