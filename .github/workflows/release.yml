@@ -29,7 +29,84 @@ jobs:
     name: Wait for CI on this commit
     runs-on: ubuntu-latest
     steps:
+      # Reuse a CI run that already tested exactly the files this tag publishes.
+      #
+      # Merging a PR makes a new commit (a merge commit), so the CI that
+      # passed on the PR's head is, by SHA, not the CI of the tag's commit,
+      # and the wait below would sit through a second full run of the same
+      # files (15 minutes: 2026-12-01, v0.17.0, whose release PR had
+      # passed the same suite 22 minutes earlier on the very same tree).
+      #
+      # A run is reused only if ALL of this holds, and anything else falls
+      # through to waiting for the CI on this commit, as before:
+      #   - it is a `CI` workflow run of this repository (not a fork's),
+      #     and succeeded;
+      #   - the commit it ran on has the same TREE as the tag's commit (the
+      #     same files, byte for byte);
+      #   - if it is a `pull_request` run, its head is a PARENT of the tag's
+      #     commit, i.e. it is the head of the PR that was merged into it.
+      #     (A pull_request run tests the merge of its head into the base
+      #     as it was then. Main only moves forward, so if the final tree is
+      #     the head's tree, everything the base had then was already in the
+      #     head, and the tested merge was these same files.)
+      #   - its `Test (tier A+B ...)` job ran the suite: the `Run suite`
+      #     STEP succeeded, the same test the second step below applies to
+      #     whichever run is used (a green job with the step skipped is not
+      #     a run of the tests).
+      # The run that was used is named in the log.
+      - name: Reuse an earlier CI run of the same files
+        id: reuse
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const sha = context.sha;
+            const wanted = 'Test (tier A+B — invariants + golden)';
+            const wantedStep = 'Run suite';
+            core.setOutput('run_id', '');
+
+            const { data: tagCommit } = await github.rest.git.getCommit({ owner, repo, commit_sha: sha });
+            const tagTree = tagCommit.tree.sha;
+            const parents = tagCommit.parents.map(p => p.sha);
+
+            const suiteRan = async (run) => {
+              const jobs = await github.paginate(
+                github.rest.actions.listJobsForWorkflowRun,
+                { owner, repo, run_id: run.id, per_page: 100 });
+              const job = jobs.find(j => j.name === wanted);
+              const step = job && (job.steps || []).find(st => st.name === wantedStep);
+              return Boolean(job && job.conclusion === 'success' && step && step.conclusion === 'success');
+            };
+
+            const { data } = await github.rest.actions.listWorkflowRunsForRepo({
+              owner, repo, status: 'success', per_page: 100 });
+            const ours = `${owner}/${repo}`;
+            const treeOf = {};
+            for (const run of data.workflow_runs) {
+              if (run.name !== 'CI') continue;
+              if (!run.head_repository || run.head_repository.full_name !== ours) continue;
+              if (run.event !== 'push' && run.event !== 'pull_request') continue;
+              if (run.event === 'pull_request' && !parents.includes(run.head_sha)) continue;
+              if (!(run.head_sha in treeOf)) {
+                const { data: c } = await github.rest.git.getCommit({ owner, repo, commit_sha: run.head_sha })
+                  .catch(() => ({ data: { tree: { sha: null } } }));
+                treeOf[run.head_sha] = c.tree.sha;
+              }
+              if (treeOf[run.head_sha] !== tagTree) continue;
+              if (!(await suiteRan(run))) {
+                core.info(`CI run ${run.id} (${run.event}, ${run.head_sha}) has the same files but its '${wanted}' did not run the suite; not reused: ${run.html_url}`);
+                continue;
+              }
+              core.setOutput('run_id', String(run.id));
+              core.info(
+                `Reusing CI run ${run.id} (${run.event} on ${run.head_sha}): the same tree ${tagTree} as ${sha}, ` +
+                `its '${wanted}' ran '${wantedStep}' and it succeeded: ${run.html_url}`);
+              return;
+            }
+            core.info(`No earlier successful CI run tested tree ${tagTree}; waiting for the CI on ${sha}.`);
+
       - name: Poll CI workflow status for ${{ github.sha }}
+        if: steps.reuse.outputs.run_id == ''
         uses: actions/github-script@v7
         with:
           script: |
@@ -152,14 +229,27 @@ jobs:
         with:
           script: |
             const ref = context.sha;
-            const { data } = await github.rest.actions.listWorkflowRunsForRepo({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              head_sha: ref,
-              event: 'push',
-              per_page: 100,
-            });
-            const ciRuns = data.workflow_runs.filter(r => r.name === 'CI');
+            // The run the first step reused, when it reused one: that run is
+            // the evidence for this commit's files, so it is the one inspected.
+            const reusedId = '${{ steps.reuse.outputs.run_id }}';
+            let ciRuns;
+            if (reusedId !== '') {
+              const { data: run } = await github.rest.actions.getWorkflowRun({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                run_id: Number(reusedId),
+              });
+              ciRuns = [run];
+            } else {
+              const { data } = await github.rest.actions.listWorkflowRunsForRepo({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                head_sha: ref,
+                event: 'push',
+                per_page: 100,
+              });
+              ciRuns = data.workflow_runs.filter(r => r.name === 'CI');
+            }
             if (ciRuns.length === 0) {
               core.setFailed(`No CI run for ${ref} to inspect`);
               return;
