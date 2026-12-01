@@ -107,8 +107,9 @@ one doesn't. It was `@stable` until rustc 1.99.0's aarch64
 loop-vectorizer hang (rust-lang/rust#163626) held two jobs for six
 hours. The `msrv` job overrides it with `RUSTUP_TOOLCHAIN` (a toolchain
 file outranks rustup's default). Downstream crates never see the pin,
-so `toolchain-canary.yml` builds and tests on the latest stable (beta
-weekly) outside the merge gate; raise the pin once that is green on the
+so `toolchain-canary.yml` builds and tests on the latest stable and beta
+every Monday, and on the stable when the pin changes (not on every push:
+109 + 32 runs of ~15 min in 13 days, 2026-12-02), outside the merge gate; raise the pin once that is green on the
 newer version. The `esp` toolchains under `embedded-poc/` are separate
 and unaffected.
 

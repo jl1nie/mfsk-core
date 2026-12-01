@@ -3,10 +3,10 @@ name: Toolchain canary
 # CI (`ci.yml`) builds with the toolchain pinned in `rust-toolchain.toml`,
 # so a new rustc cannot stop the merge gate. Downstream crates do not see
 # that pin: they build `mfsk-core` with whatever stable they have. This
-# workflow is that downstream view — the latest stable on every push and
-# PR, beta once a week — so a compiler regression is found here before a
-# user finds it, and the pin is raised only once this has been green on
-# the newer version.
+# workflow is that downstream view — the latest stable and beta every
+# Monday, and the latest stable when the pin or this file changes — so a
+# compiler regression is found here before a user finds it, and the pin
+# is raised only once this has been green on the newer version.
 #
 # It is not part of the merge gate, and `release.yml` waits on the `CI`
 # workflow by name only, so a red canary blocks neither a merge nor a tag.
@@ -23,23 +23,19 @@ name: Toolchain canary
 # not a reason to turn this red and hide a real miscompile behind it.
 
 on:
+  # Only what changes the toolchain under test or this workflow itself (2026-12-02). The hazard is a new rustc, not a
+  # commit of ours: this ran on every push and PR (109 + 32 runs in 13 days, ~15 min each, tier A+B a second time beside
+  # ci.yml's) and a docs-only push paid it too. Raising the pin is the moment to look at the newer stable; a change to
+  # the vectorisation-sensitive code (FT8's Costas phasor table, rust-lang/rust#163626) is a `workflow_dispatch`.
   push:
     branches: [main]
     paths:
-      - '**'
-      - '!embedded-poc/**'
-      - '!bench/wasm/**'
-      - 'embedded-poc/assets/golden/**'
-      - 'embedded-poc/assets/*.wav'
-      - 'embedded-poc/assets/*.bin'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/toolchain-canary.yml'
   pull_request:
     paths:
-      - '**'
-      - '!embedded-poc/**'
-      - '!bench/wasm/**'
-      - 'embedded-poc/assets/golden/**'
-      - 'embedded-poc/assets/*.wav'
-      - 'embedded-poc/assets/*.bin'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/toolchain-canary.yml'
   schedule:
     # Mondays 03:17 UTC. Beta is ~6 weeks ahead of stable, so a weekly
     # look gives several chances to see a regression before it ships.
