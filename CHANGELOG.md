@@ -1,6 +1,22 @@
 # Changelog
 
-## Unreleased
+## 0.17.0 — the cells flow (FT8 and FT4) as a decoder in the library and on the CoreS3; WSJT-X v3.3.0-beta11's results-changing ports (#767); `fixed-point` is the cells flows (breaking for a build that used it alone); one removal from the WSPR API (breaking)
+
+WSJT-X v3.3.0-beta6 → beta11, ported (#767; measurements: [`docs/notes/WSJTX_BETA11_PORT.md`](docs/notes/WSJTX_BETA11_PORT.md)), and the cells flow of the CoreS3 line
+built out as a library decoder (FT8 and FT4, `fixed-point`) with a board build (`ft8-cells-flow`, `ft4-cells-flow`). The old integer flow the boards ran is now the deprecated feature `old-s3-flow`, so a host can take the cells flows beside the faithful pipeline
+(decoupling plan `docs/notes/FIXED_POINT_DECOUPLING_PLAN.md`, S1-S5; the classes and what each runs: `docs/notes/PROFILES.md` section 0, `docs/notes/P1_P2_DECODER_DESIGN.md` section 0).
+
+### Changed — what a host must change (this is why 0.17 is a minor)
+
+- **`WsprExtras::replica_from_text` and `WsprExtras::with_replica_from_text` are removed** (#767 B3, see the WSPR entry below): the decoder subtracts the
+  decoded bits in every mode.
+- **`fixed-point` no longer means the old integer flow; a build that used `fixed-point` alone loses three functions.** `fixed-point = ["cells-flow"]` (the cells flows, additive); the old flow is `old-s3-flow` (deprecated). `decode_block_into`, `decode_block_into_tuned` and `refine_candidates_into`
+  (`ft8::decode_block`) exist only with `old-s3-flow`; the four board crates, `embedded-shared` and `embedded-host` name it beside `fixed-point`, and their decodes are bit for bit as before. A host that used `fixed-point` for the cells flows or for `Decoder<Ft8>` loses nothing and gains the xsnr2 SNR and gate (S3 entry below).
+  `cargo-semver-checks` against 0.16.2 (`scripts/semver-check.sh`): `full` reports the two WSPR items; `full` + `fixed-point` adds these three functions (4 of the lints, and nothing else). The C ABI (`include/mfsk.h`) is unchanged.
+- **Results move, no signature does** (read the entries): `msg::wspr::pack_message` refuses a malformed text (WSPR entry); JTTY's default side channels are
+  nine, tiling 200-2800 Hz (JTTY entry); JT9 scores a short buffer over `count/3456` half-symbols (JT9 entry); a Reed-Solomon erasure outside the codeword
+  is refused; a host `fft-rustfft` + `fixed-point` build reports WSJT-X's xsnr2 SNR and applies its gate (the S3 entry). FT4 cells P0 takes `nsync > 10` (first entry; the cells flow is new in this release, so no 0.16 user sees the change).
+- Everything else in this release is additive: new items, and `#[non_exhaustive]` only on types that did not exist in 0.16.2.
 
 ### `fixed-point` is now the cells flows (`cells-flow`, additive); `old-s3-flow` (the boards' old flow) is deprecated (**feature change**; host and boards)
 
@@ -134,7 +150,7 @@
 ### `Decoder::<Ft8>::decode_candidates`: the faithful decode at candidates you give (Issue #766 follow-up; host)
 
 - **What**: `Ft8Candidate`, `CandidatesError`, `Decoder::<Ft8>::decode_candidates(&slot, &[Ft8Candidate])`: the coarse search replaced by the caller's list, everything after it unchanged (`SinglePass` / `SicRounds(n)`, the latter retrying the list on the residual; `SicEarly` and a sniper are refused). Given `coarse_sync`'s own candidates the rows are bit for bit `decode()`'s (`tests/ft8_decode_candidates.rs`: also 600 noise candidates decode nothing, out-of-range ones are ignored; mutation-checked).
-- **Measured** (60 slots, host, one thread, `pi3_sweep hybrid:N`): cells `p0_late` 1 169 of 1 338 + faithful on 10 candidates 1 226 (+26 ms a slot), 100 candidates 1 235; Normal 1 245 (199 ms), Deep 1 299 (358 ms). A given-only list saturates at 92.3 %: not for lack of candidates but because the faithful pass decodes the unsubtracted audio; `decode_candidates_after(.., &known)` subtracts the cells flow's decodes at 12 kHz first: 30 + 30 candidates reach 1 277 (95.4 %) at 159 ms a slot, Deep 1 299 at 358 (section 16). `PI3_JT9_GAP.md` section 15 also takes the cells subtractor's ideal-condition floor apart (not a recall limit; not changed) and corrects section 14's "fits the 15 s slot" to the late path (the window is about 2 s).
+- **Measured** (60 slots, host, one thread, `pi3_sweep hybrid:N`): cells `p0_late` 1 169 of 1 338 + faithful on 10 candidates 1 226 (+26 ms a slot), 100 candidates 1 235; faithful Normal 1 245 (199 ms), Deep 1 299 (358 ms) **in a `fixed-point` build of the time, which was not the host's `Decoder<Ft8>`: re-measured 2026-11-30 against the host's pipeline (a `full,cells-flow` build), Normal is 1 297 and Deep 1 320, so the combination below is under Normal, not above it (`P1_P2_DECODER_DESIGN.md` 5.1)**. A given-only list saturates at 92.3 %: not for lack of candidates but because the faithful pass decodes the unsubtracted audio; `decode_candidates_after(.., &known)` subtracts the cells flow's decodes at 12 kHz first: 30 + 30 candidates reach 1 277 (95.4 %) at 159 ms a slot, Deep 1 299 at 358 (section 16). `PI3_JT9_GAP.md` section 15 also takes the cells subtractor's ideal-condition floor apart (not a recall limit; not changed) and corrects section 14's "fits the 15 s slot" to the late path (the window is about 2 s).
 
 ### The cells flow completed as a decoder: `SnrBaseline`, `CellsOptions` + P0 presets, guards (host; Issue #766)
 

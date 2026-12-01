@@ -3,7 +3,7 @@
 0.14.0, split out from the top-level `CHANGELOG.md` when 0.16.0 was prepared. `CHANGELOG.md`
 keeps the unreleased section and the two latest minor series; the release PR of each new minor
 moves the oldest series here (`CLAUDE.md`, "Releases"). Full detail preserved verbatim, just
-relocated. See [`../../CHANGELOG.md`](../../CHANGELOG.md) for 0.15.0 onward,
+relocated. See [`CHANGELOG-0.15.md`](CHANGELOG-0.15.md) for 0.15.x and [`../../CHANGELOG.md`](../../CHANGELOG.md) for 0.16.0 onward,
 [`CHANGELOG-0.13.md`](CHANGELOG-0.13.md) for what came before.
 
 ## 0.14.0 — the API audited and rounded out: one transmit call over every mode (`encoder`, and `mfsk_encode` in the C ABI), WSJT-X's whole-message 77-bit packer, WSPR types 2/3 and JT9/JT65 free text and compound calls sent and received; every packer and unpacker bit-exact with WSJT-X 3.2.0-rc1 (`wsprd` for WSPR text); `Decoder<P>` and `AnyDecoder` symmetric, a `prelude` and a tier map, `Debug`/`Error` on every type (breaking); the skimmer's rtl_tcp client calibrates through pauses
