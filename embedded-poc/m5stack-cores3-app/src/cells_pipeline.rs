@@ -169,6 +169,8 @@ enum Job {
     Part(core::ops::Range<usize>),
     /// The search shared with core 1: take the next range of the list (one a job, so the audio chunks are served in between), and once none is left wait for core 1's parts.
     SearchShared(std::sync::Arc<Vec<core::ops::Range<usize>>>, std::sync::Arc<core::sync::atomic::AtomicUsize>),
+    /// The candidates ready at the emit, decoded by both cores from one list (core 1 as for the tail: `cells_sic::TailJob`): one a job here, then the wait for core 1's reply.
+    ReadyShared(std::sync::Arc<Vec<(SyncCandidate, u8)>>, std::sync::Arc<core::sync::atomic::AtomicUsize>),
     /// Merge the parts into the candidate list: decode the ready ones, keep the rest for after the slot's end.
     MergeEmit,
     /// The slot ended before the emit (a short slot): merge and decode all of them.
@@ -239,6 +241,9 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
     // the search shared with core 1 is in flight: the producer's `advance` (the store's only writer) waits for it; the parts scored so far, with their index in the list of ranges
     let mut search_busy = false;
     let mut shared_parts: Vec<(usize, CellsPart)> = Vec::new();
+    // the ready candidates are being decoded on core 1 too (the store is read on both cores: `advance` waits), and the OSD attempts its BP staircase queued, kept for the OSD job
+    let mut ready_busy = false;
+    let mut ready_attempts: Vec<mfsk_core::ft8::decode_block::OsdAttempt> = Vec::new();
     let mut rs = LinearResamplerI16To8k::new(12_000);
     let mut scratch: Vec<i16> = Vec::new();
     // the late path (core 1): its jobs in, its memory back; two spares (audio and store) recycled between them and the slots
@@ -299,6 +304,8 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                         jobs.clear();
                         search_busy = false;
                         shared_parts.clear();
+                        ready_busy = false;
+                        ready_attempts.clear();
                         slots[1 - cur].reset();
                         owner = None;
                     }
@@ -341,6 +348,8 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                         jobs.clear();
                         search_busy = false;
                         shared_parts.clear();
+                        ready_busy = false;
+                        ready_attempts.clear();
                         tl.clear();
                         owner = None;
                     }
@@ -352,7 +361,7 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
             let t0 = now_us();
             let kind = match &job {
                 Job::Finish => 0,
-                Job::Decode(..) | Job::TailDecode(..) => 1,
+                Job::Decode(..) | Job::TailDecode(..) | Job::ReadyShared(..) => 1,
                 Job::Osd => 2,
                 Job::Finalize => 3,
                 _ => 4,
@@ -361,7 +370,7 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                 Job::Part(..) | Job::SearchShared(..) => b'P',
                 Job::MergeEmit => b'M',
                 Job::MergeAll => b'm',
-                Job::Decode(..) => b'D',
+                Job::Decode(..) | Job::ReadyShared(..) => b'D',
                 Job::TailDecode(..) => b'T',
                 Job::Finish => b'F',
                 Job::LateExpand => b'L',
@@ -429,10 +438,72 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                             slots[w].late.push((c, hs));
                         }
                     }
+                    // the ready candidates are decoded by both cores when core 1 is free (not on the previous slot's late path, nothing owed) and there are enough of them
+                    let ready: Vec<(SyncCandidate, u8)> = decode_jobs
+                        .iter()
+                        .filter_map(|j| if let Job::Decode(c, hs) = j { Some((c.clone(), *hs)) } else { None })
+                        .collect();
+                    if !all
+                        && ready.len() >= TAIL_SPLIT_MIN
+                        && tail_inflight == 0
+                        && !crate::cells_sic::LATE_BUSY.load(core::sync::atomic::Ordering::Acquire)
+                    {
+                        let cands = std::sync::Arc::new(ready);
+                        let next = std::sync::Arc::new(core::sync::atomic::AtomicUsize::new(0));
+                        let tj = crate::cells_sic::TailJob {
+                            store: p.store() as *const HalfDbCells as usize,
+                            cands: cands.clone(),
+                            next: next.clone(),
+                        };
+                        if late_tx.send(crate::cells_sic::CoreOneJob::Tail(tj)).is_ok() {
+                            tail_inflight += 1;
+                            ready_busy = true;
+                            jobs.push_front(Job::ReadyShared(cands, next));
+                            decode_jobs.clear();
+                        }
+                    }
                     for j in decode_jobs.into_iter().rev() {
                         jobs.push_front(j);
                     }
                     slots[w].us_search += now_us() - t0;
+                }
+                Job::ReadyShared(cands, next) => {
+                    let i = next.fetch_add(1, core::sync::atomic::Ordering::AcqRel);
+                    if let Some((c, hs)) = cands.get(i) {
+                        if let Some(f) = worker.decode_candidate_hs(p.store(), c, *hs, depth, 0.25) {
+                            slots[w].found.push(f);
+                        }
+                        slots[w].us_decode += now_us() - t0;
+                        jobs.push_front(Job::ReadyShared(cands, next));
+                    } else {
+                        // every candidate is taken: core 1's decodes and the OSD attempts its staircase queued (the audio chunks are served between the polls)
+                        let mut waiting = tail_inflight > 0;
+                        if waiting {
+                            match tail_rx.try_recv() {
+                                Ok(crate::cells_sic::TailReply::Decoded { found, attempts, span }) => {
+                                    slots[w].found.extend(found);
+                                    ready_attempts.extend(attempts);
+                                    stamp(&mut tl, slots[w].first_at, b'd', span.0, span.1);
+                                    tail_inflight -= 1;
+                                    waiting = false;
+                                }
+                                Ok(_) => {
+                                    tail_inflight -= 1;
+                                    waiting = tail_inflight > 0;
+                                }
+                                Err(std::sync::mpsc::TryRecvError::Empty) => unsafe { esp_idf_svc::sys::vTaskDelay(1) },
+                                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                    tail_inflight = 0;
+                                    waiting = false;
+                                }
+                            }
+                        }
+                        if waiting {
+                            jobs.push_front(Job::ReadyShared(cands, next));
+                        } else {
+                            ready_busy = false;
+                        }
+                    }
                 }
                 Job::Decode(c, hs) => {
                     if let Some(f) = worker.decode_candidate_hs(p.store(), &c, hs, depth, 0.25) {
@@ -500,6 +571,7 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                 Job::Osd => {
                     // core 0's decodes are in; core 1's come now, with the attempts that failed its BP staircase
                     let mut attempts = worker.take_osd_attempts();
+                    attempts.extend(core::mem::take(&mut ready_attempts));
                     let t_wait = now_us();
                     while tail_inflight > 0 {
                         match tail_rx.try_recv() {
@@ -790,7 +862,7 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
             if let Some(p) = producer.as_mut() {
                 let slot = &mut slots[cur];
                 // while a search is shared with core 1 the store is read on both cores: no writer (the audio is kept, `advance` catches up afterwards)
-                let rows = if search_busy {
+                let rows = if search_busy || ready_busy {
                     p.store().filled_rows()
                 } else {
                     p.advance(&slot.audio, slot.have)

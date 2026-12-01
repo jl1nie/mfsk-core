@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### CoreS3: the window path's search and ready decodes run on both cores; the decodes reach the QSO logic 166 ms earlier (396 -> 230 ms after the slot's end) (board; a divergence in the candidate list)
+
+- **What**: `cells_pipeline`: the emit's search (8 ranges) and then the candidates ready at the emit are taken from one list by both cores (`cells_sic::SearchJob`, `TailJob`), with the producer's `advance` held back while core 1 reads the store; the decode log follows the hand-off to the QSO logic and the UI; the SNR baseline is summed as the rows are written (`SnrBaselineAccum`). A per-slot job timeline line (`CELLS slot N: timeline`).
+- **Measured** (CoreS3, `MFSK_CORES3_SIM=1`, `qso3_busy`, 19-42 full slots a build): time after the slot's end until the decodes are handed over 396 -> 230 ms (210-277), the same decodes (window 11-12, late 13-14). **A divergence**: with `advance` held back every range is scored at 174 rows (the one-core search scores its later ranges at 176-180), so fewer late candidates reach the top 24: **4 fewer hits of 939 on the window path** (host, 60 slots, against `.ref`; the late path decodes all 30 candidates).
+- **Not measured**: a busier band than the looped slot, a radio, WiFi up; a Pico 2.
+
 ### `SnrBaselineAccum`: the SNR baseline summed as the rows are written (additive; the CoreS3 takes 20-26 ms off the time after the slot's end)
 
 - **What**: `SnrBaseline::new` is a per-column sum over the rows in order, then a fit; `SnrBaselineAccum::{new, add_rows, finish, reset}` adds each row when the producer writes it, so the 27 ms scan (184 rows in PSRAM on the CoreS3) is spread over the reception. `SnrBaseline::new` is made with it, and `SnrBaseline` is now `Clone + Debug + PartialEq`. The CoreS3's `cells_pipeline` uses it (`MFSK_SNR_ACC=0`, compile time, turns it off for an A / B).
