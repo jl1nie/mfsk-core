@@ -11,7 +11,7 @@ exists to plan. Normative rules stay in `CLAUDE.md`; WSJT-X remains the referenc
 
 | class | was | hardware (floor first) | build | decoder |
 |---|---|---|---|---|
-| **1. MCU** | P0, P0-lite, and the P1 once pictured as a Cortex-A9 without Linux | ESP32-S3 (CoreS3, **measured**); RP2350 (Pico 2: 520 KB SRAM, no PSRAM; **Pimoroni Pico Plus 2: 8 MiB PSRAM**); Teensy 4.1 | `no_std` (`alloc` + `fft-extern`) | the **cells flow**: window path (72 % of the references), late path (85.7 %; needs the audio, so PSRAM on a board with 520 KB) |
+| **1. MCU** | P0, P0-lite, and the P1 once pictured as a Cortex-A9 without Linux | ESP32-S3 (CoreS3, **measured**); RP2350 (Pico 2: 520 KB SRAM, no PSRAM; **Pimoroni Pico Plus 2: 8 MiB PSRAM**); Teensy 4.1 | `no_std` (`alloc` + `fft-extern`) | the **cells flow**: window path (72 % of the references; Cortex-M33 under QEMU, `embedded-poc/rp2350-qemu`: **280 KB peak heap** with the producer fed a sliding window, 514 KB with the whole slot held), late path (85.7 %; needs the audio, so PSRAM on a board with 520 KB) |
 | **2. Small Linux** | P2 | **Raspberry Pi Zero 2 W** (4 x Cortex-A53 1 GHz, 512 MB) as the floor; Pi 3B | std, **64-bit OS** (faithful's instruction count is 2.7 times lower than on 32-bit armv7) | faithful `Decoder<Ft8>`; for a reply, the cells window path |
 | **3. Large Linux** | P3 | Pi 4 and later | std, 64-bit OS | faithful, up to Deep |
 

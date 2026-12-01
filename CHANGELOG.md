@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### `CellsProducer` can be fed a sliding window of the slot (`advance_window`, `finish_window`, `first_needed`) (additive; boards with little RAM)
+
+- **What**: `advance` / `finish` read the slot from its start, so a board held 240 KB of audio (8 kHz) beside the 172 KB cell store. A pair of rows reads `[2 jj nstep - lead, (2 jj + 1) nstep + flen - lead)` (3 200 samples at 8 kHz) and pairs come in order, so the caller can keep only the audio from `first_needed()` on. `advance` / `finish` now call the window versions with `first = 0`; the row copy is one slice copy instead of a per-sample range check.
+- **Measured** (Cortex-M33, QEMU `mps2-an505`, `qso3_busy`, window path): peak heap **280 KB** with a 5-9 KB window against **514 KB** with the whole slot held; the same 11 messages as the host; `tests/cells_producer.rs`: cells bit for bit the whole slot's, blocks of 100 to 3 000 samples. The whole `full,cells-flow` suite passes.
+- **Not measured**: a Pico 2 (no board; QEMU has no clock); instructions are +8.9 % against the whole-slot run (+3.6 M is the producer, about 14 M is in the code after it and is not explained). Detail: `embedded-poc/rp2350-qemu/README.md`.
+
 ### `fixed-point` is now the cells flows (`cells-flow`, additive); `old-s3-flow` (the boards' old flow) is deprecated (**feature change**; host and boards)
 
 - **What**: `fixed-point = ["cells-flow"]`. `cells-flow` (the FT8 / FT4 cells flows and the integer front end they read) is **additive**: with it added to `full` every function keeps its results (the faithful pipeline is the host's, `ft8_real_recordings_vs_jt9` 24 of 24, and the beside-it 8 kHz entries are unchanged), so `mfsk-serve` or any host can take the cells flows without changing what it did not ask for. **`old-s3-flow` (new, deprecated)** is what `fixed-point` used to add: the `u16` spectrogram, the sliding sums, and at 8 kHz the Hann windows and `ft8_lib`'s search in `coarse_sync_gated` / `decode_block_low_mem` / the Goertzel; implies `nstep-half` and `cells-flow`; not additive; to go with the old S3 flow (`PROFILES.md` section 9). **A build that used `fixed-point` for the old flow must now name `old-s3-flow` too**: the four board crates and `embedded-shared` do (their decodes are bit for bit as before), `embedded-host`'s `fixed-point` still means the boards' build. Step S5 of `FIXED_POINT_DECOUPLING_PLAN.md`.

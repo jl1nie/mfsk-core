@@ -237,46 +237,89 @@ fn norm(s: &str) -> String {
         .join(" ")
 }
 
-/// `RP2350_BENCH=i16|f32`: N x the 256-point FFT that is the inner stage of `Plan2560Sc16` (10 of them per 2560-point FFT), in the library's i16 kernel or in
-/// microfft's f32, and nothing else: the instruction count of two runs differs by the cost of that kernel alone (the plugin counts the whole run).
+#[cfg(feature = "cmsis")]
+unsafe extern "C" {
+    fn arm_cfft_init_q15(s: *mut CfftInst, len: u16) -> i32;
+    fn arm_cfft_q15(s: *const CfftInst, p: *mut i16, ifft: u8, bitrev: u8);
+    fn arm_cfft_init_f32(s: *mut CfftInst, len: u16) -> i32;
+    fn arm_cfft_f32(s: *const CfftInst, p: *mut f32, ifft: u8, bitrev: u8);
+}
+/// CMSIS-DSP's `arm_cfft_instance_*` (an `fftLen` and three pointers / lengths): opaque here, filled by `arm_cfft_init_*`.
+#[cfg(feature = "cmsis")]
+#[repr(C, align(8))]
+struct CfftInst([u8; 64]);
+
+/// `RP2350_BENCH=copy|i16|f32|q15|cf32`: 2 000 x one 256-point FFT (the inner stage of `Plan2560Sc16`, ten of them per 2560-point FFT) in the library's i16 kernel,
+/// microfft's f32, CMSIS-DSP's q15 or f32 (`--features cmsis`, `RP2350_CMSIS=1`), each time on a **fresh copy of the same input** (so nothing grows or turns NaN),
+/// and `copy` that refill alone: the instruction count of a kernel run is its total minus `copy`'s (the plugin counts the whole run, start-up included in both).
 fn bench_kernel(which: &str, n: usize) {
     use mfsk_core::engine::dsp::fft_sc16_r2::{bit_rev_sc16, fft2r_sc16, gen_w_r2_sc16};
+    let tpl_i: Vec<Complex<i16>> = (0..256)
+        .map(|i| {
+            Complex::new(
+                ((i * 37) % 2000) as i16 - 1000,
+                ((i * 91) % 2000) as i16 - 1000,
+            )
+        })
+        .collect();
+    let tpl_f: Vec<Complex32> = tpl_i
+        .iter()
+        .map(|c| Complex32::new(c.re as f32, c.im as f32))
+        .collect();
+    let mut acc = 0i32;
     match which {
+        "copy" => {
+            let mut a = tpl_i.clone();
+            let mut b = tpl_f.clone();
+            for _ in 0..n {
+                a.copy_from_slice(&tpl_i);
+                b.copy_from_slice(&tpl_f);
+                acc += a[3].re as i32 + b[3].re as i32;
+            }
+        }
         "i16" => {
             let w = gen_w_r2_sc16(256);
-            let mut row: Vec<Complex<i16>> = (0..256)
-                .map(|i| {
-                    Complex::new(
-                        ((i * 37) % 2000) as i16 - 1000,
-                        ((i * 91) % 2000) as i16 - 1000,
-                    )
-                })
-                .collect();
+            let mut row = tpl_i.clone();
             for _ in 0..n {
+                row.copy_from_slice(&tpl_i);
                 fft2r_sc16(&mut row, &w);
                 bit_rev_sc16(&mut row);
-                for x in row.iter_mut() {
-                    x.re = x.re.wrapping_add(1); // keep it from being the same work on the same data
-                }
+                acc += row[3].re as i32;
             }
-            hprintln!("bench i16 256-pt x {}: {}", n, row[3].re);
         }
         "f32" => {
             let mut row = [Complex32::new(0.0, 0.0); 256];
-            for (i, x) in row.iter_mut().enumerate() {
-                *x = Complex32::new(
-                    ((i * 37) % 2000) as f32 - 1000.0,
-                    ((i * 91) % 2000) as f32 - 1000.0,
-                );
-            }
             for _ in 0..n {
+                row.copy_from_slice(&tpl_f);
                 let _ = microfft::complex::cfft_256(&mut row);
-                row[0].re += 1.0;
+                acc += row[3].re as i32;
             }
-            hprintln!("bench f32 256-pt x {}: {}", n, row[3].re);
+        }
+        #[cfg(feature = "cmsis")]
+        "q15" => {
+            let mut s = CfftInst([0; 64]);
+            assert_eq!(unsafe { arm_cfft_init_q15(&mut s, 256) }, 0);
+            let mut row = tpl_i.clone();
+            for _ in 0..n {
+                row.copy_from_slice(&tpl_i);
+                unsafe { arm_cfft_q15(&s, row.as_mut_ptr() as *mut i16, 0, 1) };
+                acc += row[3].re as i32;
+            }
+        }
+        #[cfg(feature = "cmsis")]
+        "cf32" => {
+            let mut s = CfftInst([0; 64]);
+            assert_eq!(unsafe { arm_cfft_init_f32(&mut s, 256) }, 0);
+            let mut row = tpl_f.clone();
+            for _ in 0..n {
+                row.copy_from_slice(&tpl_f);
+                unsafe { arm_cfft_f32(&s, row.as_mut_ptr() as *mut f32, 0, 1) };
+                acc += row[3].re as i32;
+            }
         }
         _ => {}
     }
+    hprintln!("bench {} 256-pt x {}: check {}", which, n, acc);
 }
 
 #[entry]
@@ -290,19 +333,29 @@ fn main() -> ! {
         debug::exit(debug::EXIT_SUCCESS);
         loop {}
     }
-    // the slot's audio is in the heap and COUNTED: `CellsProducer::finish(&audio)` reads the whole slot from its start (the board keeps it in a slot buffer in PSRAM),
-    // so on a part with 520 KB of SRAM it is 240 KB of the budget at 8 kHz, not free.
+    // The slot arrives in 800-sample blocks (a CoreS3 chunk, 100 ms at 8 kHz) from flash, as from a capture; only a sliding window of it is held in RAM
+    // (`CellsProducer::advance_window`): the slot's 240 KB would not fit a Pico 2 beside the cells. `RP2350_WHOLE_SLOT=1` keeps the whole slot in the heap, as the first
+    // version did (the 514 KB figure).
+    let slot = |i: usize| i16::from_le_bytes([SLOT[2 * i], SLOT[2 * i + 1]]);
+    let n_samples = SLOT.len() / 2;
+    let peak_abs = (0..n_samples)
+        .map(|i| (slot(i) as i32).abs())
+        .max()
+        .unwrap_or(0);
+    let whole = option_env!("RP2350_WHOLE_SLOT").is_some();
     let base = LIVE.load(Ordering::Relaxed);
     PEAK.store(base, Ordering::Relaxed);
-    let audio: Vec<i16> = SLOT
-        .chunks_exact(2)
-        .map(|b| i16::from_le_bytes([b[0], b[1]]))
-        .collect();
     hprintln!(
-        "slot: {} samples at 8 kHz; heap arena {} KB",
-        audio.len(),
+        "slot: {} samples at 8 kHz, {}; heap arena {} KB",
+        n_samples,
+        if whole {
+            "whole slot held"
+        } else {
+            "sliding window held"
+        },
         HEAP_BYTES / 1024
     );
+
     // The board's window path (`m5stack-cores3-app/src/cells_pipeline.rs`), not `decode_block_cells_with`: that one builds the whole band in one call for the host.
     // Here: ONE store of half-dB cells (172 224 B) made by a `CellsProducer` from the audio, the search over it, then `CellsWorker` decodes each candidate from it.
     let which = option_env!("RP2350_PRESET").unwrap_or("window");
@@ -313,10 +366,60 @@ fn main() -> ! {
     };
     let search = GatedSearch::new(200.0, 3000.0, 1.3, 30usize.max(options.max_cand));
     let rate = Ft8Rate::Hz8000;
-    let peak_abs = audio.iter().map(|&x| (x as i32).abs()).max().unwrap_or(0);
     let mut producer = CellsProducer::new(rate, &search, gain_shift_for_peak(peak_abs))
         .expect("the cells producer runs at 8 kHz");
-    producer.finish(&audio);
+    let stage = option_env!("RP2350_STAGE").unwrap_or("all");
+    let mut window_most = 0usize;
+    if whole {
+        let audio: Vec<i16> = (0..n_samples).map(slot).collect();
+        if stage != "feed" {
+            producer.finish_window(&audio, 0);
+        }
+        window_most = audio.len();
+    } else {
+        let block: usize = option_env!("RP2350_BLOCK").map_or(800, |s| s.parse().unwrap());
+        let mut win: Vec<i16> = Vec::with_capacity(3_200 + 2_560 + 800);
+        let (mut first, mut arrived) = (0usize, 0usize);
+        while arrived < n_samples {
+            let n = block.min(n_samples - arrived);
+            win.extend((arrived..arrived + n).map(slot));
+            arrived += n;
+            if stage != "feed" {
+                producer.advance_window(&win, first);
+            }
+            // drop the dead head only when it is 2 560 samples (two pairs' step): a `drain` moves the whole tail, and on a core without a fast memmove that is the cost
+            let keep = if stage == "feed" {
+                arrived
+                    .min(first + win.len())
+                    .saturating_sub(3_200)
+                    .max(first)
+            } else {
+                producer.first_needed().clamp(first, arrived)
+            };
+            if keep - first >= 2_560 {
+                win.drain(..keep - first);
+                first = keep;
+            }
+            window_most = window_most.max(win.len());
+        }
+        if stage != "feed" {
+            producer.finish_window(&win, first);
+        }
+    }
+    if stage == "feed" || stage == "producer" {
+        hprintln!(
+            "stage {} done: {} rows",
+            stage,
+            producer.store().filled_rows()
+        );
+        debug::exit(debug::EXIT_SUCCESS);
+        loop {}
+    }
+    hprintln!(
+        "audio held at most: {} samples ({} KB)",
+        window_most,
+        window_most * 2 / 1024
+    );
     let mark_producer = PEAK.load(Ordering::Relaxed) - base;
     let part = search_cells(producer.store(), &search, producer.store().carrier_bins());
     let list = merge_cells_parts(core::slice::from_ref(&part), &search, rate);

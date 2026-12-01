@@ -3,7 +3,8 @@
 //!
 //! **Fails if** a cell differs from the whole-slot store's (a second demux that drifted from the first), if a row written before the slot's end depends on audio past `available` (the test
 //! fills that audio with noise and compares the rows made so far with the clean run), if the number of rows available at a given sample count changes (the early emit's row pair 87 is a sample count),
-//! or if a producer reused for a second slot (`restart`) makes other cells than a fresh one.
+//! or if a producer reused for a second slot (`restart`) makes other cells than a fresh one, or if a producer fed only a sliding window of the audio
+//! (`advance_window` / `finish_window`, the caller dropping everything before `first_needed`) makes other cells than the whole-slot flow, or holds more than 4 500 samples.
 #![cfg(all(feature = "cells-flow", feature = "internal-testing"))]
 use mfsk_core::engine::dsp::resample::resample_to_8k;
 use mfsk_core::engine::source::SliceSource;
@@ -146,4 +147,56 @@ fn a_copied_store_is_the_store() {
         other.copy_from(&HalfDbCells::new(Ft8Rate::Hz8000, 0, 11, 4));
     });
     assert!(wrong.is_err(), "another shape is refused");
+}
+
+/// The window flow: the caller keeps only the audio from `first_needed()` on (a Pico 2 has no room for the slot's 240 KB at 8 kHz). Bit for bit the whole slot's cells,
+/// in blocks of any size, with the audio held never above 4 500 samples (a pair reads 3 200; the next starts 1 280 later; plus one 1 000-sample block).
+#[test]
+fn a_producer_fed_a_sliding_window_makes_the_whole_slots_cells() {
+    for name in ["qso3_busy", "qso1"] {
+        let a = audio(name);
+        let (_, whole) =
+            coarse_sync_gated_cells(&mut SliceSource(&a), Ft8Rate::Hz8000, &search(), 1).unwrap();
+        let shift = gain_shift_for_peak(peak(&a));
+        for block in [100usize, 800, 1_000, 1_280, 3_000] {
+            let mut p = CellsProducer::new(Ft8Rate::Hz8000, &search(), shift).unwrap();
+            let mut win: Vec<i16> = Vec::new();
+            let mut first = 0usize;
+            let mut most = 0usize;
+            let mut arrived = 0usize;
+            while arrived < a.len() {
+                let n = block.min(a.len() - arrived);
+                win.extend_from_slice(&a[arrived..arrived + n]);
+                arrived += n;
+                p.advance_window(&win, first);
+                // drop what no later pair reads
+                let keep_from = p.first_needed().clamp(first, arrived);
+                win.drain(..keep_from - first);
+                first = keep_from;
+                most = most.max(win.len());
+            }
+            assert_eq!(p.finish_window(&win, first), p.rows());
+            same_rows(
+                p.store(),
+                &whole,
+                whole.n_time(),
+                &format!("{name} block {block}"),
+            );
+            assert!(
+                most <= 3_200 + 1_280 + block,
+                "{name} block {block}: held {most} samples"
+            );
+        }
+    }
+}
+
+/// A caller that dropped audio a pair still needs gets a panic, not a wrong row.
+#[test]
+#[should_panic(expected = "the window starts at")]
+fn a_window_that_starts_after_first_needed_is_refused() {
+    let a = audio("qso1");
+    let mut p =
+        CellsProducer::new(Ft8Rate::Hz8000, &search(), gain_shift_for_peak(peak(&a))).unwrap();
+    p.advance_window(&a[5_000..], 5_000);
+    p.finish_window(&a[5_000..], 5_000);
 }

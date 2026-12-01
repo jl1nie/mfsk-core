@@ -25,10 +25,9 @@ Measured 2026-12-01 (`qso3_busy`, `p0_window`, the library's software i16 FFT, `
 The window path makes **92 i16 2560-point FFTs and no f32 FFT**: the front end is integer, the back end (LLR, BP, OSD) f32. The ten inner 256-point FFTs of each
 2560-point transform are the part that moves to f32; the outer stage is f32 in the library already.
 
-**Does it fit a Pico 2 (520 KB SRAM)? No, not as the code stands.** `CellsProducer::finish(&audio)` reads the slot from its start, so the slot's whole audio
-(240 KB at 8 kHz) must be in RAM beside the 172 KB cell store and the rest (280 KB without the audio): 514 KB of heap, before `.data`/`.bss` and the stack.
-`./run.sh fit` (heap 360 KB) panics at the store's allocation, as it should. A first version of this note said 280 KB and "audio not held": that figure left the
-audio out of the count. What would make it fit is a library change (the producer reading a window of the audio, not the slot from its start), not measured here.
+**Does it fit a Pico 2 (520 KB SRAM)?** With the whole slot held, no: `CellsProducer::finish(&audio)` reads the slot from its start, so the slot's 240 KB (8 kHz) sits beside the 172 KB cell store: **514 KB** of heap. With the producer fed a **sliding window** (`advance_window` / `finish_window` / `first_needed`, blocks of 800 samples as a CoreS3 chunk), the audio held is at most 4 800 samples (9 KB) and the peak heap is **280 KB**; `./run.sh fit` (heap 360 KB, RAM 512 KB) runs and decodes the same 11 messages. (A first version of this note said 280 KB for the whole-slot flow: that figure left the audio out of the count.) Instructions: 251.6 M with the window against 231.1 M with the whole slot (+3.6 M the producer; about 14 M sits in the code after it and is not explained); the front end's f32 kernel takes 14.6 % off.
+
+256-point FFT kernel, instructions each (M33, QEMU, `RP2350_BENCH`, a fresh input every time, the refill subtracted): library i16 46 385; CMSIS-DSP `arm_cfft_q15` 18 552; CMSIS-DSP `arm_cfft_f32` 17 659; microfft f32 16 271. CMSIS-DSP (`cmsis/build.sh`, clang, Apache-2.0, not vendored) does not beat the pure-Rust f32 kernel on the M33, so it is not used. Cycles are not known: the Cortex-M33 TRM (r1p0) has no per-instruction timing table (checked 2026-12-01: in-order pipeline, limited dual issue of 16-bit pairs, FPv5 single precision with fused MAC, DWT `CYCCNT` / `CPICNT` / `LSUCNT`), so the order of the kernels in time is for a board to say.
 
 Not measured: a Pico 2's time (no board), the late path, CMSIS-DSP's q15 (SIMD) against this Rust i16 kernel (it could reverse the comparison), 60 slots with an
 f32 front end (one slot here).

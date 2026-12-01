@@ -6,6 +6,9 @@ license = "GPL-3.0-only"
 publish = false
 description = "The FT8 cells flow's window path on a Cortex-M33 (the RP2350's core) under QEMU: does it build, fit 512 KB of RAM, and what does it cost in instructions. Outside the workspace (embedded-poc)."
 
+[features]
+cmsis = []
+
 [workspace]
 
 [dependencies]
