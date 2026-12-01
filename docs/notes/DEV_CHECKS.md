@@ -56,6 +56,26 @@ flag carries the measurement that justified it. The traps:
   reference starts manufacturing phantom decodes (swept table in
   `wspr::decode`).
 
+## What each layer checks, and why (2026-12-02)
+
+Decided after counting 13 days of runs (CI and the canary on every push, installers on every skimmer PR) and timing the local stages on an
+Apple M5 (tier A+B ~425 s there; the feature matrix 118 s as `build --release`, 29 s as `check`; hosttest ~90 s). The rule: **a check
+sits where it can break, once**; things not on crates.io are checked only when their own paths change.
+
+| layer | what | not here |
+|---|---|---|
+| `pre-commit` | fmt, clippy, rustdoc, four minimal feature checks; the changelog copy equals the root one | tests |
+| `pre-push` | the feature matrix (`scripts/feature-matrix.txt`, **the same list CI builds**), the FT8 fixed-point floors, the `mfsk-ffi` tests only when `mfsk-ffi*` or the gate changed | the embedded-host hosttest (CI's) |
+| `scripts/verify.sh` | the merge gate on a clean checkout of HEAD, skimmer tests, `cargo check` of the embedded crates | |
+| CI, every push | everything below (a push runs every job: the release gate reads the push run) | |
+| CI, pull request | by path: library (`src`), apps (`apps`), ABI and bindings (`bindings`), hosttest | skimmer installers |
+| `toolchain-canary.yml` | Monday (stable, beta), and when `rust-toolchain.toml` changes; by hand for vectoriser-sensitive code | every push (its 14 red push runs were the repo's own tier A+B failing, not a compiler) |
+| `release.yml` | CI on the tag's tree (or the same tree's PR run), tag and changelog copy, `cargo test -p mfsk-ffi` (desktop, mobile), the FFI binaries on every platform, the publish, **then** the GitHub release, then crates.io / docs.rs confirmation | |
+| `skimmer-release.yml` | the skimmer's installers (Windows, macOS), on its own tag or by hand | pull requests |
+
+What is not checked where, and accepted: a library change that leaves the C ABI building but shifts its run-time behaviour shows at the
+release (the ABI tests run there), not on a push. `mfsk-serve` follows `main`, so its tests run on every push.
+
 ## Local checks — two hooks, and they are different
 
 There are two, and **one line enables both** — they live side by side in
