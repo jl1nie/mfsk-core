@@ -6,7 +6,14 @@ use embedded_host_hosttest::{resample::resample, wav};
 fn main() {
     let mut a = std::env::args().skip(1);
     let (src, dst) = (a.next().expect("slot.wav"), a.next().expect("out.raw"));
-    let x = resample(&wav::load_i16(&src), 12_000, 8_000);
+    // third argument `lib`: the library's `resample_to_8k` (a 40 dB low-pass, then linear interpolation: what `pi3_sweep` feeds the cells flow) instead of this crate's windowed sinc
+    let lib = a.next().as_deref() == Some("lib");
+    let raw = wav::load_i16(&src);
+    let x = if lib {
+        mfsk_core::engine::dsp::resample::resample_to_8k(&raw, 12_000)
+    } else {
+        resample(&raw, 12_000, 8_000)
+    };
     let bytes: Vec<u8> = x.iter().flat_map(|s| s.to_le_bytes()).collect();
     std::fs::write(&dst, &bytes).expect("write");
     eprintln!(

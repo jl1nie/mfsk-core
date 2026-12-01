@@ -2,6 +2,7 @@
 # The Pico 2 path over many slots: the host's `embedded-p0 window` (the board's build) against this firmware on the Cortex-M33, per slot: the messages, the instructions,
 # the peak heap. The firmware is built once (the fit build: RAM 512 KB, heap 360 KB, window feed, f32 front end); each slot is loaded at run time.
 #   ./run-slots.sh <slot.wav>...
+#   SLOT_RESAMPLER=lib ./run-slots.sh ...   the slots resampled by the library's resample_to_8k (as pi3_sweep does), not by this crate's windowed sinc
 set -uo pipefail
 cd "$(dirname "$0")"
 export CARGO_TARGET_DIR="$PWD/target"
@@ -14,7 +15,7 @@ E=target/thumbv8m.main-none-eabihf/release/rp2350-qemu
 printf "%-16s %6s %6s %6s %8s %10s\n" slot host m33 same peakKB insns_M
 for w in "$@"; do
   n=$(basename "$w" .wav)
-  "$HOST/embedded-slot8k" "$w" target/slots/$n.raw 2>/dev/null || echo "slot8k failed for $w"
+  "$HOST/embedded-slot8k" "$w" target/slots/$n.raw ${SLOT_RESAMPLER:-} 2>/dev/null || echo "slot8k failed for $w"
   truncate -s 240000 target/slots/$n.raw
   out=$(timeout 300 qemu-system-arm -M mps2-an505 -cpu cortex-m33 -nographic -semihosting-config enable=on,target=native \
         -device loader,file=target/slots/$n.raw,addr=0x80000000 -plugin "$PWD/target/plugin/libinsncount.so" -kernel "$E" 2>&1)
