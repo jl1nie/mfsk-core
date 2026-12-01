@@ -13,6 +13,8 @@
 #![cfg(feature = "fft-rustfft")]
 // The deprecated Goertzel family (`fill_symbol_spectra_goertzel*`, `goertzel_window_end_sample*`) is what this file exercises.
 #![allow(deprecated)]
+#[cfg(not(feature = "old-s3-flow"))]
+use mfsk_core::__internal::ft8_low_mem::{LowMem, decode_block_low_mem};
 use mfsk_core::engine::source::SliceSource;
 use mfsk_core::engine::tx::{message_to_tones, synthesize_i16};
 use mfsk_core::ft8::Ft8;
@@ -20,8 +22,6 @@ use mfsk_core::ft8::decode::DecodeDepth;
 #[cfg(not(feature = "old-s3-flow"))]
 use mfsk_core::ft8::decode_block::coarse_sync_gated;
 use mfsk_core::ft8::decode_block::{Ft8Rate, GatedSearch};
-#[cfg(not(feature = "old-s3-flow"))]
-use mfsk_core::ft8::decode_block::{LowMem, decode_block_low_mem};
 use mfsk_core::msg::wsjt77::{pack77, unpack77};
 
 /// Deterministic Gaussian-ish noise (sum of 12 uniforms), so the test is the same on every machine.

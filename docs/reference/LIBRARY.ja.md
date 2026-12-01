@@ -59,7 +59,7 @@ type である。配線済みの全プロトコルが同じ受信フロー
 
 ```toml
 [dependencies]
-mfsk-core = { version = "0.16", features = ["ft8", "ft4", "wspr"] }
+mfsk-core = { version = "0.17", features = ["ft8", "ft4", "wspr"] }
 ```
 
 必要なプロトコル feature だけを入れる。以下の例は説明のために複数を
@@ -2804,20 +2804,8 @@ FT8 モジュールは共有パイプラインの上に並列のエントリ群�
 * `coarse_sync` / `coarse_sync_with_allsum` — FT8 sync grid 本体
 * `fill_symbol_spectra` / `fill_symbol_spectra_goertzel` — 音声から
   直接シンボル毎 FFT を抽出
-* `decode_block_low_mem(src, Ft8Rate, &GatedSearch, depth, LowMem)` — スロットを保持できない場合
-  (前方にだけ読める SD カード) の低メモリプロファイル。候補は hard sync 順、各候補の 200 Hz ベースバンドは FIR
-  カスケードで作り、どのビルドでも同じデコードをする。**`decode_block` と同じデコードではない**
-  (`sync8.f90` のスコア順からの意図的な逸脱。
-  [`ICAP_EMBEDDED_ANALYSIS.md`](../notes/ICAP_EMBEDDED_ANALYSIS.md) に測定)。音声は `engine::source::PcmSource`
-  (どのモードでも使える。メモリ上のスロットは `SliceSource`、前方読みのカードが課す費用を数えるには `CountingSource`)。
-  何を探すか (`GatedSearch`: 帯域、スコアの下限、`keep` 個の候補) と、どう保持するか (`LowMem { coarse_bands,
-  group }`: メモリと SD 読み出しと時間のトレードオフ。`LowMem::new`、`Default` は 4 と 4) は分けてある。レートは音声のもの
-  (`Ft8Rate::Hz12000`、または音声が 8 kHz の無線機向けの `Hz8000`: 12 kHz へのリサンプルを前に挟まず、そのまま読む。
-  12 kHz のみの WSJT-X からの逸脱)。スペクトログラムのビン (3.125 Hz) と行 (0.04 s) はどちらのレートでも同じで、
-  フレーム、FFT (1280 / 2560 サンプル)、200 Hz カスケードの第 1 段 (8 kHz から 4 kHz) だけが違う。`fixed-point` ビルドの
-  `Hz8000` は非対応 (panic する。2560 点の 16 ビット plan がない)。`fft-extern` では、バイナリの planner が 2560 点の
-  実 FFT を提供する必要がある (ESP32 のものにはない)。22 録音、30 候補での測定: ラウンドトリップの 274 に対し
-  273 / 402、extras なし、デコード時間は 21 % 短い。
+* `decode_block_low_mem` と `LowMem` は **公開 API ではない** (2026-12-01): `__internal::ft8_low_mem` (`internal-testing`、semver の保証なし)。音声を候補のグループごとに読み直す低メモリのデコードは、
+  測定したすべての点で、cells flow の後パスに、費用と再現率の両方で負けており (`docs/notes/P1_P2_DECODER_DESIGN.md` 5.1)、MCU クラスは cells flow を使う (`PROFILES.md` section 0)。
 * `fine_sync_at(audio, Ft8Rate, &cands)`、`fill_symbol_spectra_goertzel_at(out, audio, Ft8Rate, ..)`、`refine_candidates_into_at` (固定小数点)、
   `goertzel_window_end_sample_at` — 8 kHz の音声でボードの経路の部品を動かす形 (S3 の流れ。12 kHz の関数は、これの `Hz12000`)。固定小数点の
   スペクトログラムも `Ft8Rate` を取り、8 kHz の FFT は `Plan2560Sc16` (256 x 10)。今のところホストのみで、ボードは使っていない。
@@ -2849,12 +2837,19 @@ FT8 モジュールは共有パイプラインの上に並列のエントリ群�
   `merge_cells_parts` が各部分を `coarse_sync_gated_cells` の返す一覧に統合する。**どんな分割でもビット単位で同一** (2 コアで半分ずつ)。`candidate_ready` は、候補の復号が読む行がすべて書かれているかを返す
   (スロット末尾より前の emit の、早い / 遅いの振り分け)。**リサンプル**: `resample_to_8k` と `LinearResamplerI16To8k` は `src_rate` を 8 kHz にする。Kaiser 低域通過 (通過 3,200 Hz、阻止 4,000 Hz、40 dB。
   48 kHz で約 135 タップ、出力ごとに 1 回評価)。12 kHz の関数はサンプル単位で変わらない。測定: 22 録音を 12 → 48 → 8 kHz に通すと、15 / 30 候補で `jt9` の 402 件中 225 / 285 を復号する
-  (それ以前の 12 → 8 kHz モデルは 226 / 286)。ホストのみ。どのボードでも動かしていない。
+  (それ以前の 12 → 8 kHz モデルは 226 / 286)。CoreS3 (`embedded-poc/m5stack-cores3-app`) と、測定として RP2350 (QEMU 上の Cortex-M33、`embedded-poc/rp2350-qemu`) で動いている。
+* **プリセットと流れの残り** (`fixed-point` = `cells-flow`、`Hz8000`): `CellsOptions::{p0_window(), p0_late()}` (+ `with_max_cand`、`OsdOptions`、`SicOptions`) が 2 つの P0 プリセットで、**window path** (候補 30、BP の段階的な試行、後回しで上限 6 の OSD) と
+  **late path** (同じ流れに引き算 2 回) です。`decode_block_cells_with(audio, Ft8Rate, &GatedSearch, &options)` は、スロットの音声に対して 1 回の呼び出しでどちらかを走らせます (ホスト向けの便利関数: 帯域全体のストアを作るので、マイコンのメモリの形ではありません)。
+  ファームは部品を直接呼びます: `CellsProducer::{new, advance, finish, restart, store}` が音声の到着に合わせて行を作り、**`advance_window(&window, first)` / `finish_window` / `first_needed()` はスロットのスライディングウィンドウだけを受け取ります** (行のペアは 8 kHz で 3 200 サンプルを読み、
+  ペアは順に進むので、呼び出し側は `first_needed()` より前を捨てられます。window path のピーク・ヒープは、最大 4 800 サンプルのウィンドウで 295 KB、スロット全体の 240 KB をセルと並べて持つと 514 KB です。どのブロック幅でも、スロット全体の
+  セルとビット一致 (`tests/cells_producer.rs`))。`SnrBaseline::new(cells, tables)` は復号の SNR のための、スロットの雑音の基準で、**`SnrBaselineAccum::{new, add_rows, finish, reset}`** は行が書かれるたびにそれを足していきます (結果はビット一致。CoreS3 の、スロット終了後の 27 ms が、受信中に移ります)。
+  呼び出し側のメモリの上での late path は、ファームが保持する `SicStorage` を使う `sic_passes_osd` (`ft8dec` の増分引き算、`ft8dec_sic`) です (音声の供給元はスロット全体を持つ必要があり、PSRAM のない RP2350 の late path は 520 KB に収まりません: 実測 624 KB)。`ApContext` は AP の段の QSO 文脈です。
+  数値とボードでの実行: `docs/notes/PROFILES.md` の section 0、`embedded-poc/rp2350-qemu/README.md`、`docs/notes/FT8_WINDOW_AND_COARSE_DESIGN.md` の section 36h。
 * `osd_available()` — このビルドに FT8 の OSD フォールバックがあるか。`DecodeDepth::osd` と `Tuning::osd` が
   効くのはある場合だけ (`fft-rustfft`、なければ `osd` feature)。ない場合はエラーなしで無視されるので、OSD が必須の
   アプリはコンパイル時に assert する。
 
-`GatedSearch`、`SpecFill`、`LowMem`、`ReadCost` は `#[non_exhaustive]`: 構造体式ではなく `new` とビルダーメソッドで
+`GatedSearch`、`SpecFill`、`ReadCost` は `#[non_exhaustive]`: 構造体式ではなく `new` とビルダーメソッドで
 作る。実験的なバンドベースバンド (`ft8::decode_block::band_bb`、音声 1 回読みとその上での減算) は公開 API ではなく、
 `__internal::ft8_band_bb` (`internal-testing`)。
 
@@ -2923,7 +2918,9 @@ Rust ホスト消費者に関係する分だけをまとめる。`no_std` と固
 | `fft-rustfft` | on | ホストの FFT バックエンド |
 | `fft-extern` | off | 最終バイナリが `mfsk_core_make_default_fft_planner` を供給する。`engine::fft` 参照 |
 | `dotprod-extern` | off | 同様に `mfsk_core_dotprod_f32` |
-| `fixed-point` | off | 組込が出荷する数値パス。**`nstep-half` を含意し、そうでなければならない** |
+| `fixed-point` | off | **cells flow** (= `cells-flow`、2026-12-01 以降): FT8 / FT4 を 8 kHz で、半 dB のセルからデコードする。それが読む整数フロントエンドを含む。**加法的**: `full,fixed-point` は `full` のすべての関数と結果を保つ。以前は組込の数値パス(`u16` のスペクトログラム)だった。それは今は `old-s3-flow` |
+| `cells-flow` | off | `fixed-point` の実体(アプリケーションが指定する名前)。加法的 |
+| `old-s3-flow` | off | **非推奨**(旧 S3 フローとともに削除、`docs/notes/PROFILES.md` section 9): 旧 S3 フローの `u16` スペクトログラム、`i16` DFT、スライディング和。8 kHz では `coarse_sync_gated` / `decode_block_low_mem` / Goertzel の窓と探索も別になる。**加法的ではない**。`nstep-half` と `cells-flow` を含意する。ボードは `fixed-point` と並べて指定する |
 | `serde` | off | 公開結果型への `Serialize`/`Deserialize` |
 | `instrument` | off | `wspr::instrument` と `fec::conv::fano::instrument` のプロセスグローバルな 22 個のカウンタ。組込の WSPR ベンチマークと 2 つのテストが読む。`full` には含まれない |
 | `internal-testing` | off | `mfsk_core::__internal` を足し、クレート自身のテストと組込みビルド向けに crate 非公開の engine 内部を再エクスポートする（semver の約束は無い）。それ以外は何も変わらず、他のパスは有無にかかわらず同じ。意図的に `full` に**含まれない** |
@@ -2934,7 +2931,7 @@ Rust ホスト消費者に関係する分だけをまとめる。`no_std` と固
   無いと `cargo clippy --all-targets --features full` が `fst4_sweep` /
   `ft4_sweep` / `fst4_wsjtx_samples` で `E0603`（private item）を報告する。
   これはフラグ不足であって、あなたが壊した回帰ではない。
-- **`fixed-point` は `nstep-half` を含意する。** 切り離すと、ホストの
+- **`old-s3-flow` は `nstep-half` を含意する**(2026-12-01 までは `fixed-point`)。 切り離すと、ホストの
   固定小数点が組込（NSPS/2）とは違う時間グリッド（NSTEP=NSPS/4）で走り、
   同じ WAV に対して候補の順位が全く変わってしまった — `qso3_busy` の
   単一パスで 4 対 7 decode。ホスト固定小数点の存在意義は組込を忠実に

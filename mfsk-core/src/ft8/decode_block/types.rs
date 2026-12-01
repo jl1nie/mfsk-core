@@ -110,7 +110,7 @@ pub(super) fn ratio_eps() -> f32 {
 /// 12 kHz fixed sample rate.
 pub(super) use crate::engine::protocol::SAMPLE_RATE_HZ;
 
-/// The sample rate of the audio the **low-memory** decoders ([`decode_block_low_mem`](super::decode_block_low_mem),
+/// The sample rate of the audio the **low-memory** decoders (`decode_block_low_mem`,
 /// [`coarse_sync_gated`](super::coarse_sync_gated)) read.
 ///
 /// An enum and not a number: the rates this is built for are those whose symbol (0.16 s) is a whole number of
@@ -123,7 +123,7 @@ pub(super) use crate::engine::protocol::SAMPLE_RATE_HZ;
 /// first stage of the 200 Hz cascade differs. `Hz12000` is every other path's rate and is bit-for-bit what these
 /// decoders did before the rate was an argument.
 ///
-/// Not in the `fixed-point` build at `Hz8000` (it has no 2560-point 16-bit plan, and `FP_SPEC_SHIFT` is calibrated
+/// Not in the `old-s3-flow` build at `Hz8000` (it has no 2560-point 16-bit plan, and `FP_SPEC_SHIFT` is calibrated
 /// for 3840): the spectrogram panics there. With `fft-extern`, the binary's planner must give a **2560-point** real
 /// FFT at `Hz8000` (a planner that has 3840 only, as the ESP32 one does, panics at the first 8 kHz decode).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -177,7 +177,7 @@ impl Ft8Rate {
     /// the hard-sync count at `ft8dec`'s own place for the signals the shipped frame loses is 10 of 21 rectangular, 17 Hann,
     /// because the rectangular frame's sidelobes bury the Costas array of a signal that is not on the bin grid (a strong tone
     /// leaves 260 of 30 000 in the cell 25 Hz away, a Hann frame 0). `docs/notes/FT8_WINDOW_AND_COARSE_DESIGN.md`. It also moves
-    /// the public `decode_block_low_mem` / `coarse_sync_gated` at `Hz8000` in this build (22 recordings, 30 candidates: 280 ->
+    /// the public `decode_block_low_mem` / `coarse_sync_gated` at `Hz8000` in the `old-s3-flow` build (not under `cells-flow` alone, where they keep `sync8`) (22 recordings, 30 candidates: 280 ->
     /// 284 of 402, one more decode `jt9` lacks, a copy of a signal 100 Hz away, attested in `profile::ATTESTED_EXTRAS`). `Hz12000` and the f32 build are
     /// not measured and keep the rectangular frame.
     #[cfg(any(feature = "cells-flow", feature = "old-s3-flow"))]
@@ -186,7 +186,7 @@ impl Ft8Rate {
     }
 
     /// Whether the audio-source gated search (`coarse_sync_gated`) scores the slot with **`ft8_lib`'s statistic** on 0.5 dB cells of the
-    /// demux's 32-bit power (`coarse_lib`) instead of `sync8`'s: `Hz8000` in the `fixed-point` build, the rate and build of the two
+    /// demux's 32-bit power (`coarse_lib`) instead of `sync8`'s: `Hz8000` in the `old-s3-flow` build, the rate and build of the two
     /// windows ([`coarse_hann_2t`](Self::coarse_hann_2t), [`symbol_hann_2t`](Self::symbol_hann_2t)), whose frame it reads.
     ///
     /// **A deliberate divergence from WSJT-X** (`sync8.f90`). On 60 real slots (38 `20m_busy` + the 22 recordings, 1 338 `jt9` decodes;

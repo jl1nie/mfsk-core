@@ -11,11 +11,12 @@ exists to plan. Normative rules stay in `CLAUDE.md`; WSJT-X remains the referenc
 
 | class | was | hardware (floor first) | build | decoder |
 |---|---|---|---|---|
-| **1. MCU** | P0, P0-lite, and the P1 once pictured as a Cortex-A9 without Linux | ESP32-S3 (CoreS3, **measured**); RP2350 (Pico 2: 520 KB SRAM, no PSRAM; **Pimoroni Pico Plus 2: 8 MiB PSRAM**); Teensy 4.1 | `no_std` (`alloc` + `fft-extern`) | the **cells flow**: window path (72 % of the references), late path (85.7 %; needs the audio, so PSRAM on a board with 520 KB) |
+| **1. MCU** | P0, P0-lite, and the P1 once pictured as a Cortex-A9 without Linux | ESP32-S3 (CoreS3, **measured**); RP2350 (Pico 2: 520 KB SRAM, no PSRAM; **Pimoroni Pico Plus 2: 8 MiB PSRAM**); Teensy 4.1 | `no_std` (`alloc` + `fft-extern`) | the **cells flow**: window path (72 % of the references; Cortex-M33 under QEMU, `embedded-poc/rp2350-qemu`: **280 KB peak heap** with the producer fed a sliding window, 514 KB with the whole slot held), late path (85.7 %; needs the audio, so PSRAM on a board with 520 KB) |
 | **2. Small Linux** | P2 | **Raspberry Pi Zero 2 W** (4 x Cortex-A53 1 GHz, 512 MB) as the floor; Pi 3B | std, **64-bit OS** (faithful's instruction count is 2.7 times lower than on 32-bit armv7) | faithful `Decoder<Ft8>`; for a reply, the cells window path |
 | **3. Large Linux** | P3 | Pi 4 and later | std, 64-bit OS | faithful, up to Deep |
 
 Why P1 dissolves: the cells flow's options are bit-defined, so its window path decodes the same rows on an RP2350 as on an ESP32-S3 (72 %, 85.7 % with the late path): the two differ in **speed and memory**, not in recall; and a Cortex-A9 with Linux is not a target (ICAP, the A9 with 240 KiB inside an IC-705, is an exception).
+**Measured 2026-12-01** (details and logs: `embedded-poc/rp2350-qemu/README.md`, `FT8_WINDOW_AND_COARSE_DESIGN.md` section 36h). *RP2350 (Cortex-M33 under QEMU, no board, instructions only):* the window path over 64 real slots is **175 M instructions median (208 M worst), peak heap 295 KB** with the producer fed a sliding window (`CellsProducer::advance_window`), the decodes those of the host's flow; the late path is **488 M median, 624 KB peak**, so it **does not fit 520 KB** and wants PSRAM. At the assumed 0.12-0.17 G instr/s the work after the signals' end is 0.7-1.3 s of the 1.86 s before the slot's boundary; cycles per instruction are not known (the Cortex-M33 TRM has no per-instruction table). *CoreS3 (board, the looped `qso3_busy`):* the decodes reach the QSO logic **230 ms after the slot's end, 396 ms at the start of that day** (the decode log after the hand-off, the SNR baseline summed during the reception, the emit's search and the ready decodes shared with core 1), the same decodes, at the price of 4 of 939 window-path hits (-0.4 %: every range of the search is scored at 174 rows); the late path's subtraction 3.83 -> 3.44 s.
 The recall each board reaches by the boundary and after it, the instruction counts (x86, Apple M5, 32-bit ARM under QEMU) and the estimate that joins them: `P1_P2_DECODER_DESIGN.md` section 0.
 
 **The reply deadline is the slot boundary, not boundary + 0.5 s** (`embedded-poc/embedded-shared/src/dual_core.rs` 448-500, `embedded-poc/m5stack-cores3-app/src/decode_pipeline.rs` 296-317): WSJT-X commits the next message at the boundary, the 0.5 s after it is the transceiver's (PTT, rig turnaround,
@@ -177,6 +178,18 @@ The cells rows beyond the first two are the least certain (the SIC's passes were
 - **The "ARM needs 20-40 % more instructions than x86" above is not seen here.** The cells 3-pass SIC with the OSD is 1 139 M against the table's 1 000-1 200 M (x86, callgrind): the same. The faithful Normal is **4 039 M against 7 280 M**. The two are **not the same configuration** (the table's candidate count and its callgrind count against `pi3_sweep`'s defaults and instructions retired), so this is a pointer to re-measure the table on one tool, not a correction of it. Until then the 1.0-1.6 ns per instruction above stays as written; only its instruction count has a measured ARM neighbour.
 - **Ratios between the pipelines** on AArch64: `p0_window` is 1/4.6 of faithful Fast; `band_bb` 3 passes is 2.1 times its 1 pass; `low_mem` 30 candidates is 1.35 times 15.
 - **Not measured**: the same script on the Ryzen 9 (the x86 column is the table's); a 32-bit ARM core; the decodes (this run is for cost).
+
+**Instruction counts on 32-bit ARM, no NEON, under QEMU (measured 2026-12-01, `qso3_busy`, `armv7-unknown-linux-gnueabihf`, `RAYON_NUM_THREADS=1`).** The same binary (`pi3_sweep`) and the same slot for every row, so the ratios are between flows, not between machines; a count is **instructions, not time**, and QEMU user-mode models no core (an armv7 board's cycles per instruction are not known).
+
+| flow (`pi3_sweep` config) | M instructions a slot | against `cells:p0_window` | recall, 60 slots (1 338 references) |
+|---|---:|---:|---:|
+| faithful Fast (`fast:full`) | 3 057 | 9.8 x | n/a here |
+| faithful Normal (`normal:full`) | 11 116 | **35.7 x** | 97.0 % |
+| faithful Deep (`deep:full`) | 19 924 | 64 x | 98.7 % |
+| cells window path (`cells:p0_window`) | **311** | 1 | 73.4 % (982) |
+| cells late path (`cells:p0_late`) | 590 | 1.9 x | 87.6 % (1 172) |
+
+On an Apple M5 (NEON) the faithful Normal run is 4 039 M, so the same ratio there is about 15 x: the faithful pipeline is the one NEON helps, which is the 2.7 times of the class-2 row above. **How**: cross-build `pi3_sweep` (`cargo build --release --target armv7-unknown-linux-gnueabihf -p mfsk-core --features full,cells-flow,internal-testing --example pi3_sweep`, linker `arm-linux-gnueabihf-gcc`), run it under `qemu-arm -L /usr/arm-linux-gnueabihf -plugin libinsncount.so` (`embedded-poc/rp2350-qemu/tools/insncount.c`, `qemu-plugin.h` of the same QEMU release) with one slot and with two copies of it, and take the difference, so the process start and the FFT planning drop out. The recall column is `docs/notes/FT8_WINDOW_AND_COARSE_DESIGN.md` and `embedded-poc/rp2350-qemu/README.md` (the 22 recordings and ft8_lib's 38 busy slots, message text only). Not measured: faithful Normal on the Cortex-M33 firmware (it needs the host FFT), an armv7 board.
 
 ## 9. Replacing the old S3 flow wholesale
 

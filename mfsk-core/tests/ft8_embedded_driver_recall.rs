@@ -52,11 +52,10 @@
 
 use std::path::Path;
 
+use mfsk_core::__internal::ft8_low_mem::{LowMem, decode_block_low_mem};
 use mfsk_core::engine::source::SliceSource;
 use mfsk_core::ft8::decode::DecodeDepth;
-use mfsk_core::ft8::decode_block::{
-    Ft8Rate, GatedSearch, LowMem, decode_block, decode_block_low_mem,
-};
+use mfsk_core::ft8::decode_block::{Ft8Rate, GatedSearch, decode_block};
 use mfsk_core::msg::wsjt77::unpack77;
 
 #[path = "common/ft8_qso3.rs"]

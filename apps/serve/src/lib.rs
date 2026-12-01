@@ -63,6 +63,10 @@ struct DecodeReq {
     prefix: bool,
     /// Use only the first this many samples of the file.
     samples: Option<usize>,
+    /// FT8 only: `faithful` (the default: `Decoder<Ft8>`, the WSJT-X flow, `depth` picks its effort), or the cells flow's two P0 presets on the slot resampled to 8 kHz: `window`
+    /// (the window path: 30 candidates, the BP staircase and a capped OSD; what a board has out before the slot's boundary) and `late` (the same with two subtraction passes: more
+    /// decodes, a few times the work). The cells flows take `band` and nothing else of the faithful call (`depth`, `prefix`, `budget_ms`, `learn`, `period` are refused).
+    flow: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -189,6 +193,13 @@ impl Server {
             return Err("no samples".into());
         }
 
+        match r.flow.as_deref().map(str::to_ascii_lowercase).as_deref() {
+            None | Some("faithful") => {}
+            Some(flow @ ("window" | "late")) => return cells_flow(mode, &r, flow, &samples),
+            Some(other) => {
+                return Err(format!("unknown flow {other:?} (faithful, window, late)"));
+            }
+        }
         let decoder = self.decoder(mode);
         *decoder.params_mut() = params;
         for call in &r.learn {
@@ -275,6 +286,82 @@ impl Server {
             }),
         )])
     }
+}
+
+/// The cells flow's P0 presets (`CellsOptions::p0_window` / `p0_late`) on the slot at 8 kHz, answered in the shape of the faithful call's lines. FT8 only: the flow is FT8's.
+/// A hashed call in a message shows as `<...>`: this call has no hash table.
+fn cells_flow(
+    mode: Mode,
+    r: &DecodeReq,
+    flow: &str,
+    samples: &Samples,
+) -> Result<Vec<Value>, String> {
+    use mfsk_core::engine::dsp::resample::resample_to_8k;
+    use mfsk_core::ft8::decode_block::{
+        CellsOptions, Ft8Rate, GatedSearch, decode_block_cells_with,
+    };
+    use mfsk_core::msg::wsjt77::unpack77;
+    if mode != Mode::Ft8 {
+        return Err(format!(
+            "flow {flow:?} is FT8's: the mode is {}",
+            mode.name()
+        ));
+    }
+    for (given, name) in [
+        (r.depth.is_some(), "depth"),
+        (r.prefix, "prefix"),
+        (r.budget_ms.is_some(), "budget_ms"),
+        (!r.learn.is_empty(), "learn"),
+        (r.period.is_some(), "period"),
+    ] {
+        if given {
+            return Err(format!(
+                "`{name}` is the faithful call's: flow {flow:?} does not take it"
+            ));
+        }
+    }
+    let pcm: Vec<i16> = match samples {
+        Samples::I16(v) => v.clone(),
+        Samples::F32(v) => v
+            .iter()
+            .map(|x| (x * 32767.0).round().clamp(-32768.0, 32767.0) as i16)
+            .collect(),
+    };
+    let options = if flow == "late" {
+        CellsOptions::p0_late()
+    } else {
+        CellsOptions::p0_window()
+    };
+    let [lo, hi] = r.band.unwrap_or([200.0, 3000.0]);
+    let started = Instant::now();
+    let slot8k = resample_to_8k(&pcm, DECODE_RATE);
+    let search = GatedSearch::new(lo, hi, 1.3, options.max_cand);
+    let results = decode_block_cells_with(&slot8k, Ft8Rate::Hz8000, &search, &options)
+        .ok_or_else(|| "the cells flow is not available in this build".to_string())?;
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1e3;
+    let mut lines = Vec::with_capacity(results.len() + 1);
+    for d in &results {
+        let Some(text) = unpack77(d.message77()) else {
+            continue;
+        };
+        lines.push(with_id(
+            &r.id,
+            json!({
+                "type": "row",
+                "mode": mode.name(),
+                "text": text,
+                "freq_hz": d.freq_hz,
+                "dt_sec": d.dt_sec,
+                "snr_db": d.snr_db,
+            }),
+        ));
+    }
+    let rows = lines.len();
+    lines.push(with_id(
+        &r.id,
+        json!({ "type": "done", "flow": flow, "rows": rows, "elapsed_ms": elapsed_ms }),
+    ));
+    Ok(lines)
 }
 
 fn with_id(id: &Option<Value>, mut v: Value) -> Value {

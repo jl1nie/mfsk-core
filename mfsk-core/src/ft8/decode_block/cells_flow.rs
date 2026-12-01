@@ -267,6 +267,7 @@ fn tcal(d: f32) -> f32 {
 /// **A deliberate divergence from WSJT-X** (`ft8b.f90:449-454`: `xsnr2 = xsig / xbase / 3e6 - 1`, dB - 27): the baseline is fitted over the half-dB cells, not `get_spectrum_baseline.f90`'s
 /// Nuttall spectrum; the signal is the best of 3 x 3 cells; `SNR_K` and `SNR_REF_DB` are **empirical**, fitted on the 22 recordings of `tests/cells_flow_accuracy.rs` against `jt9`. The
 /// accuracy quoted for it (mean 0, SD 2.1 dB) is therefore **in-sample**, measured with the OSD off; it is not a held-out figure.
+#[derive(Clone, Debug, PartialEq)]
 pub struct SnrBaseline {
     first_bin: usize,
     /// dB (of the cells' power units) at each column.
@@ -278,35 +279,86 @@ const SNR_K: f32 = 58.0;
 const SNR_REF_DB: f32 = 26.12;
 use super::process_candidates::FT8_SNR_FLOOR_DB as SNR_FLOOR_DB;
 
+/// [`SnrBaseline`] made **as the rows are written**: the baseline is the cells' time-averaged power per column, fitted, and the average is a sum over the rows in order, so adding a row
+/// when the producer writes it gives the same sum, in the same order, as adding all of them at the slot's end: **bit for bit** the baseline [`SnrBaseline::new`] makes (it is made
+/// with this). On a board it takes the 27 ms of the scan (CoreS3, over the 184 rows in PSRAM) out of the time after the slot's end, into the reception.
+///
+/// ```ignore
+/// let mut acc = SnrBaselineAccum::new(producer.store());      // once; `reset()` for the next slot
+/// loop { let rows = producer.advance(..); acc.add_rows(producer.store(), &tables, rows); }
+/// producer.finish(..); acc.add_rows(producer.store(), &tables, producer.store().filled_rows());
+/// let base = acc.finish();                                    // = SnrBaseline::new(producer.store(), &tables)
+/// ```
+pub struct SnrBaselineAccum {
+    first: usize,
+    avg: Vec<f32>,
+    rows: usize,
+}
+
+impl SnrBaselineAccum {
+    /// An accumulator for stores shaped like `cells` (the carriers' range and the column count).
+    pub fn new(cells: &HalfDbCells) -> Self {
+        Self {
+            first: cells.carrier_bins().start,
+            avg: alloc::vec![0.0f32; cells.row_len()],
+            rows: 0,
+        }
+    }
+
+    /// Forget the rows (the next slot), keeping the memory.
+    pub fn reset(&mut self) {
+        self.avg.fill(0.0);
+        self.rows = 0;
+    }
+
+    /// The rows added so far.
+    pub fn rows(&self) -> usize {
+        self.rows
+    }
+
+    /// Add the rows `self.rows() .. upto` of `cells` (`upto` is at most the rows the store has filled; fewer than are already in is a no-op).
+    pub fn add_rows(&mut self, cells: &HalfDbCells, tables: &CellTables, upto: usize) {
+        let upto = upto.min(cells.filled_rows());
+        for row in self.rows..upto {
+            for (col, a) in self.avg.iter_mut().enumerate() {
+                if let Some(c) = cells.cell(row, self.first + col) {
+                    *a += tables.pow[c as usize];
+                }
+            }
+        }
+        self.rows = self.rows.max(upto);
+    }
+
+    /// The baseline of the rows added (the slot's, once every row is in). Leaves the accumulator as it is.
+    pub fn finish(&self) -> SnrBaseline {
+        let n_freq = self.avg.len();
+        let mut avg = self.avg.clone();
+        if self.rows > 0 {
+            for a in avg.iter_mut() {
+                *a /= self.rows as f32;
+            }
+        }
+        let base_db = crate::engine::baseline::fit_baseline(&avg, 0, n_freq.saturating_sub(1));
+        SnrBaseline {
+            first_bin: self.first,
+            base_db,
+        }
+    }
+}
+
 impl SnrBaseline {
     /// The baseline of `cells` (call it on the complete store of a slot, before any subtraction pass).
+    ///
+    /// The same as adding the rows to a [`SnrBaselineAccum`] as they are written and finishing it at the slot's end (that is how this is made).
     pub fn new(cells: &HalfDbCells, tables: &CellTables) -> Self {
         // a partial store gives another baseline than the slot's (the early emit must not use it), a residual store another again
         debug_assert!(
             cells.filled_rows() == cells.n_time(),
             "SnrBaseline::new wants the complete cells of the slot"
         );
-        let n_freq = cells.row_len();
-        let rows = cells.filled_rows();
-        let mut avg = alloc::vec![0.0f32; n_freq];
-        let first = cells.carrier_bins().start;
-        for row in 0..rows {
-            for (col, a) in avg.iter_mut().enumerate() {
-                if let Some(c) = cells.cell(row, first + col) {
-                    *a += tables.pow[c as usize];
-                }
-            }
-        }
-        if rows > 0 {
-            for a in avg.iter_mut() {
-                *a /= rows as f32;
-            }
-        }
-        let base_db = crate::engine::baseline::fit_baseline(&avg, 0, n_freq.saturating_sub(1));
-        Self {
-            first_bin: first,
-            base_db,
-        }
+        let mut acc = SnrBaselineAccum::new(cells);
+        acc.add_rows(cells, tables, cells.filled_rows());
+        acc.finish()
     }
 
     /// `xsig / xbase`: the power of the 79 transmitted `tones` (the best of the 3 x 3 cells round the grid place `g`: a signal half a cell off loses up to 3 dB) over the baseline at the

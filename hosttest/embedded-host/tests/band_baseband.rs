@@ -144,12 +144,13 @@ fn subtraction_on_the_baseband_meets_the_floor() {
     }
 }
 
-/// The public entry (`mfsk_core::ft8::decode_block::decode_band_low_mem`) decodes what the measured path (`profile::run_slot_band_sic`: the floors
+/// The entry (`mfsk_core::__internal::ft8_band_bb::decode_band_low_mem`, internal since 2026-12-01) decodes what the measured path (`profile::run_slot_band_sic`: the floors
 /// above are its) decodes, message for message, on real recordings: so the floors and the noise guard are the public entry's too.
 #[test]
 fn the_public_entry_decodes_what_the_floors_measure() {
+    use mfsk_core::__internal::ft8_band_bb::{BandMem, decode_band_low_mem};
     use mfsk_core::engine::source::SliceSource;
-    use mfsk_core::ft8::decode_block::{BandMem, GatedSearch, decode_band_low_mem};
+    use mfsk_core::ft8::decode_block::GatedSearch;
     use mfsk_core::msg::wsjt77::unpack77;
     let mut checked = 0;
     for (stem, slot) in slots().into_iter().step_by(4) {

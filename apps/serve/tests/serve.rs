@@ -380,3 +380,102 @@ fn bench_names_every_call_it_times() {
         "{out}"
     );
 }
+
+/// The cells flow's two P0 presets, asked for by `flow`: FT8, the slot at 8 kHz, in the faithful call's lines. On `qso3_busy` the window path's messages are a subset of the late
+/// path's, and the late path's of the faithful (`deep`) call's; the `done` line names the flow.
+#[test]
+fn the_cells_flows_answer_in_the_faithful_calls_lines() {
+    let mut server = Server::new();
+    let faithful = texts(&ask(
+        &mut server,
+        json!({"op": "decode", "mode": "FT8", "wav": fixture()}),
+    ));
+    let window = ask(
+        &mut server,
+        json!({"op": "decode", "mode": "FT8", "wav": fixture(), "flow": "window"}),
+    );
+    let late = ask(
+        &mut server,
+        json!({"op": "decode", "mode": "FT8", "wav": fixture(), "flow": "late"}),
+    );
+    assert_eq!(done(&window)["flow"], "window");
+    assert_eq!(done(&late)["flow"], "late");
+    let (w, l) = (texts(&window), texts(&late));
+    assert!(
+        w.len() >= 9,
+        "the window path decodes the strong signals of the slot: {w:?}"
+    );
+    assert!(
+        w.contains("W1FC F5BZB -08") && w.contains("CQ F5RXL IN94"),
+        "{w:?}"
+    );
+    assert!(
+        w.is_subset(&l),
+        "the late path keeps what the window path has: {:?}",
+        w.difference(&l)
+    );
+    assert!(
+        l.len() > w.len(),
+        "the subtraction pass adds decodes on this slot: {} against {}",
+        l.len(),
+        w.len()
+    );
+    assert!(
+        l.is_subset(&faithful),
+        "not in the faithful call: {:?}",
+        l.difference(&faithful)
+    );
+    // the same rows a client of the faithful call reads
+    let row = &window[0];
+    for key in ["type", "mode", "text", "freq_hz", "dt_sec", "snr_db"] {
+        assert!(row.get(key).is_some(), "{key} missing from {row}");
+    }
+    // `faithful` named is the default
+    let named = texts(&ask(
+        &mut server,
+        json!({"op": "decode", "mode": "FT8", "wav": fixture(), "flow": "faithful"}),
+    ));
+    assert_eq!(named, faithful);
+}
+
+/// What the cells flows do not take is refused, in one `error` line, and the next request is served.
+#[test]
+fn a_cells_flow_refuses_what_is_the_faithful_calls() {
+    let mut server = Server::new();
+    let error = |lines: &[Value]| -> String {
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["type"], "error", "{lines:?}");
+        lines[0]["error"].as_str().unwrap().to_string()
+    };
+    for (extra, key) in [
+        (json!({"depth": "fast"}), "depth"),
+        (json!({"prefix": true, "period": 1}), "prefix"),
+        (json!({"budget_ms": 100}), "budget_ms"),
+        (json!({"learn": ["K1ABC"]}), "learn"),
+        (json!({"period": 3}), "period"),
+    ] {
+        let mut request =
+            json!({"op": "decode", "mode": "FT8", "wav": fixture(), "flow": "window"});
+        request
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let message = error(&ask(&mut server, request));
+        assert!(message.contains(key), "{key}: {message}");
+    }
+    let message = error(&ask(
+        &mut server,
+        json!({"op": "decode", "mode": "FT4", "wav": fixture(), "flow": "window"}),
+    ));
+    assert!(message.contains("FT8"), "{message}");
+    let message = error(&ask(
+        &mut server,
+        json!({"op": "decode", "mode": "FT8", "wav": fixture(), "flow": "bogus"}),
+    ));
+    assert!(message.contains("unknown flow"), "{message}");
+    let ok = ask(
+        &mut server,
+        json!({"op": "decode", "mode": "FT8", "wav": fixture(), "flow": "window", "band": [300.0, 2500.0]}),
+    );
+    assert_eq!(done(&ok)["type"], "done");
+}

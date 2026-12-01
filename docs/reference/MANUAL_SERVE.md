@@ -4,6 +4,8 @@ A resident process that decodes and encodes through `mfsk-core`. One JSON object
 
 > **A sample app.** It is `publish = false`, has no tag of its own, and was written to show how to hold decoders across slots from a program in
 > another language. It reads and writes files and stdin/stdout only: no network, no authentication.
+>
+> **A host program, not `no_std`.** It uses `std` (files, clocks, `catch_unwind`), `serde_json` and `rayon`. A microcontroller does not run it: its firmware drives the library's cells-flow pieces (`CellsProducer`, `search_cells`, `CellsWorker`, `sic_passes_osd`) over its own memory, as `embedded-poc/rp2350-qemu` and the CoreS3 app do; `flow` here is for a small Linux board (`docs/notes/PROFILES.md`, class 2).
 
 ## 1. Why a resident process
 
@@ -31,7 +33,7 @@ it buys has not been measured.
 
 ```text
 mfsk-serve                                    serve requests from stdin until it closes
-mfsk-serve decode FILE [--mode M] [--depth D] [--band LO-HI]    one request, answers on stdout
+mfsk-serve decode FILE [--mode M] [--depth D] [--band LO-HI] [--flow F]    one request, answers on stdout
 mfsk-serve bench FILE [--mode M] [--iters N]                    time the decoder on FILE
 ```
 
@@ -58,6 +60,9 @@ Requests are served in order, one at a time. A line that cannot be served gets o
 | `learn` | | calls handed to `learn_callsign` before decoding |
 | `prefix` | | `true`: the call is `Decoder::decode_prefix`, `wav` is the period so far; needs `period` |
 | `samples` | | use only the first this many samples of the file, so a whole recording can be replayed at the checkpoints |
+| `flow` | | FT8 only. `faithful` (the default: `Decoder<Ft8>`, the WSJT-X flow; `depth` sets its effort), or one of the cells flow's two P0 presets on the slot resampled to 8 kHz: `window` (30 candidates, the BP staircase, an OSD capped at 6: what a board has out before the slot's boundary) and `late` (the same with two subtraction passes: more decodes, about 1.5 times the work of `window` on a host). They take `band` and nothing else of the faithful call: `depth`, `prefix`, `budget_ms`, `learn` and `period` are refused. A hashed call shows as `<...>` (no hash table); the `done` line carries `flow` and no `candidates` or `budget` |
+
+On the vendored `qso3_busy` slot (a host, one thread): `faithful` 21 messages in 0.75 s, `late` 13 in 56 ms, `window` 11 in 36 ms, the two cells flows' messages a subset of the faithful call's. The flows are for a small Linux board that has to answer inside the slot (`docs/notes/PROFILES.md`).
 
 Depth, band and the other settings are those of this request; a request that leaves one out gets the default, not the previous request's.
 

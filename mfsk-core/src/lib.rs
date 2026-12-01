@@ -274,7 +274,7 @@
 //! ```toml
 //! # Cargo.toml
 //! [dependencies]
-//! mfsk-core = { version = "0.16", features = ["ft8", "ft4"] }
+//! mfsk-core = { version = "0.17", features = ["ft8", "ft4"] }
 //! ```
 //!
 //! Round-trip a synthesised FT8 frame through the decoder:
@@ -318,7 +318,7 @@
 //! ```toml
 //! # Cargo.toml — TX-only, no_std + alloc, no FFT backend needed
 //! [dependencies]
-//! mfsk-core = { version = "0.16", default-features = false, features = ["alloc", "ft8"] }
+//! mfsk-core = { version = "0.17", default-features = false, features = ["alloc", "ft8"] }
 //! ```
 //!
 //! Encoding (`message_to_tones` / `synthesize_i16`) never touches `std` — no
@@ -446,6 +446,13 @@ pub mod __internal {
     #[cfg(all(feature = "ft8", any(feature = "fft-rustfft", feature = "fft-extern")))]
     pub mod ft8_band_bb {
         pub use crate::ft8::decode_block::band_bb::*;
+    }
+    /// FT8's low-memory decode that reads the audio again for each group of candidates (`decode_block_low_mem`, `LowMem`): internal since 2026-12-01.
+    /// Beaten by the cells flow's late path on cost and recall on every axis measured (`docs/notes/P1_P2_DECODER_DESIGN.md` 5.1), so it is not public API;
+    /// `hosttest/embedded-host` and the crate's tests reach it here. No semver.
+    #[cfg(all(feature = "ft8", any(feature = "fft-rustfft", feature = "fft-extern")))]
+    pub mod ft8_low_mem {
+        pub use crate::ft8::decode_block::process_candidates::{LowMem, decode_block_low_mem};
     }
     /// `engine::protocol` items reopened for the same tests.
     pub mod protocol {

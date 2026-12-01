@@ -12,4 +12,6 @@ mfsk-serve bench slot.wav        # time the decoder per depth, cold and warm, an
 The protocol, the checkpoints, the encode request, and how to read `bench` on a board are in the manual:
 [`docs/reference/MANUAL_SERVE.md`](../../docs/reference/MANUAL_SERVE.md) (日本語: [`MANUAL_SERVE.ja.md`](../../docs/reference/MANUAL_SERVE.ja.md)).
 
+A host program, not `no_std` (`std`, `serde_json`, `rayon`): a microcontroller's firmware calls the library's cells-flow pieces itself (see the manual); `--flow window|late` is for a small Linux board.
+
 A sample app: `publish = false`, no tag, no network, no support promise. Tests: `cargo test -p mfsk-serve --release`.

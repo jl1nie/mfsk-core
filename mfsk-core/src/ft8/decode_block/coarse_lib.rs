@@ -364,6 +364,10 @@ fn symbol_terms(d: &[u8], nf: usize, rows: usize, rel_k: usize, r: usize, k: usi
 
 /// The stride of the per-row table of [`carrier_scores`]: seven Costas symbols, padded to eight.
 const SYM_STRIDE: usize = 8;
+const _: () = assert!(
+    SYM_STRIDE == 8,
+    "carrier_scores' fast path adds the entries 2 * SYM_STRIDE + 1 = 17 apart"
+);
 /// A table entry is `COUNT_RADIX * sum + num` (`num` is at most 4 terms a symbol, 84 for 21 symbols): one load and one add a symbol, and `acc >> 7` / `acc & 127` split the total back.
 const COUNT_RADIX: i32 = 128;
 const _: () = assert!(COUNT_RADIX == 128 && 21 * 4 < COUNT_RADIX);
@@ -418,6 +422,13 @@ fn carrier_scores(cells: &CellsRef<'_>, rel_k: usize, w: &mut [i32], out: &mut [
         for m in 0..3i32 {
             // the row of the block's first symbol; symbol k is at b + 2k, on the slot while 0 <= b + 2k < rows
             let b = j0 + 72 * m;
+            if b >= 0 && b + 12 < rows_i {
+                // all seven symbols are on the slot (the usual case: the two outer blocks only at the slot's ends): the entries are `17 = SYM_STRIDE * 2 + 1` apart
+                // (row `b + 2k`, column `k`), so one slice and seven adds with constant offsets, no `k_lo` / `k_hi`; the same entries the loop below adds
+                let ws = &w[b as usize * SYM_STRIDE..][..6 * (2 * SYM_STRIDE + 1) + 1];
+                acc += ws[0] + ws[17] + ws[34] + ws[51] + ws[68] + ws[85] + ws[102];
+                continue;
+            }
             let k_lo = if b >= 0 { 0 } else { (-b + 1) / 2 };
             let k_hi = if rows_i - b <= 0 {
                 0
@@ -664,7 +675,7 @@ fn search_impl<A: PcmSource>(
     (found, store)
 }
 
-/// [`coarse_sync_gated`](super::coarse_sync_gated)'s candidates at `Hz8000` in the `fixed-point` build (`Ft8Rate::coarse_ft8lib`: the
+/// [`coarse_sync_gated`](super::coarse_sync_gated)'s candidates at `Hz8000` in the `old-s3-flow` build (`Ft8Rate::coarse_ft8lib`: the
 /// same list, the same order) **and the cells the search scored**, as a [`HalfDbCells`]: what a flow that reads the symbols from the cells
 /// instead of a per-candidate DFT needs. `None` at any other rate. The audio is read forward `bands` times (the cells are made a band of
 /// carriers at a time) plus once for the slot's peak; the candidates do not depend on `bands`, and neither do the cells.
