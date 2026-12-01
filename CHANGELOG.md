@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### `mfsk-serve decode --flow window|late|faithful`: the cells flow's P0 presets from the command line (sample app)
+
+- **What**: a `decode` request (and `mfsk-serve decode FILE --flow F`) takes `flow`: `faithful` (the default, as before), or `window` / `late`, FT8's `CellsOptions::p0_window()` / `p0_late()` on the slot resampled to 8 kHz, answered in the faithful call's `row` / `done` lines (`done` carries `flow`). They refuse `depth`, `prefix`, `budget_ms`, `learn` and `period`, and any mode but FT8. `apps/serve` builds `mfsk-core` with `cells-flow` (additive: the faithful call is unchanged).
+- **Measured** (`qso3_busy`, a host, one thread): `faithful` 21 messages in 0.75 s, `late` 13 in 56 ms, `window` 11 in 36 ms; the cells flows' messages are a subset of the faithful call's. `cargo test -p mfsk-serve --release`: 11 tests, 2 of them new. Manual: `docs/reference/MANUAL_SERVE.md` and `.ja.md`.
+- **Not measured**: a small Linux board (`docs/notes/PROFILES.md`, class 2); the other slots' recall of the two flows through this entry (the 60-slot figures are in the design notes).
+
 ### CoreS3: the window path's search and ready decodes run on both cores; the decodes reach the QSO logic 166 ms earlier (396 -> 230 ms after the slot's end) (board; a divergence in the candidate list)
 
 - **What**: `cells_pipeline`: the emit's search (8 ranges) and then the candidates ready at the emit are taken from one list by both cores (`cells_sic::SearchJob`, `TailJob`), with the producer's `advance` held back while core 1 reads the store; the decode log follows the hand-off to the QSO logic and the UI; the SNR baseline is summed as the rows are written (`SnrBaselineAccum`). A per-slot job timeline line (`CELLS slot N: timeline`).
@@ -33,6 +39,7 @@
 - **What**: `advance` / `finish` read the slot from its start, so a board held 240 KB of audio (8 kHz) beside the 172 KB cell store. A pair of rows reads `[2 jj nstep - lead, (2 jj + 1) nstep + flen - lead)` (3 200 samples at 8 kHz) and pairs come in order, so the caller can keep only the audio from `first_needed()` on. `advance` / `finish` now call the window versions with `first = 0`; the row copy is one slice copy instead of a per-sample range check.
 - **Measured** (Cortex-M33, QEMU `mps2-an505`, `qso3_busy`, window path): peak heap **280 KB** with a 5-9 KB window against **514 KB** with the whole slot held; the same 11 messages as the host; `tests/cells_producer.rs`: cells bit for bit the whole slot's, blocks of 100 to 3 000 samples. The whole `full,cells-flow` suite passes.
 - **Not measured**: a Pico 2 (no board; QEMU has no clock); instructions are +8.9 % against the whole-slot run (+3.6 M is the producer, about 14 M is in the code after it and is not explained). Detail: `embedded-poc/rp2350-qemu/README.md`.
+
 
 ### `fixed-point` is now the cells flows (`cells-flow`, additive); `old-s3-flow` (the boards' old flow) is deprecated (**feature change**; host and boards)
 
