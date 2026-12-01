@@ -5,6 +5,10 @@
 WSJT-X v3.3.0-beta6 → beta11, ported (#767; measurements: [`docs/notes/WSJTX_BETA11_PORT.md`](docs/notes/WSJTX_BETA11_PORT.md)), and the cells flow of the CoreS3 line
 built out as a library decoder (FT8 and FT4, `fixed-point`) with a board build (`ft8-cells-flow`, `ft4-cells-flow`). The old integer flow the boards ran is now the deprecated feature `old-s3-flow`, so a host can take the cells flows beside the faithful pipeline
 (decoupling plan `docs/notes/FIXED_POINT_DECOUPLING_PLAN.md`, S1-S5; the classes and what each runs: `docs/notes/PROFILES.md` section 0, `docs/notes/P1_P2_DECODER_DESIGN.md` section 0).
+The window path and the late path were then measured on an RP2350 (Cortex-M33 under QEMU, `embedded-poc/rp2350-qemu`) and on the CoreS3: `CellsProducer` can be fed a sliding window of the slot
+(the window path's peak heap 295 KB where the whole slot's audio made it 514 KB), the incremental subtraction and the search's position sum are faster with the same results bit for bit
+(late path -9 to -14 % instructions on x86, armv7 and the Cortex-M33), and on the CoreS3 the decodes reach the QSO logic 230 ms after the slot's end (396 ms before; a divergence: 4 of 939
+window-path hits, below). `mfsk-serve decode --flow window|late` runs the two presets from the command line.
 
 ### Changed — what a host must change (this is why 0.17 is a minor)
 
@@ -57,7 +61,7 @@ built out as a library decoder (FT8 and FT4, `fixed-point`) with a board build (
 - **Not measured**: a Pico 2 (no board; QEMU has no clock); instructions are +8.9 % against the whole-slot run (+3.6 M is the producer, about 14 M is in the code after it and is not explained). Detail: `embedded-poc/rp2350-qemu/README.md`.
 
 
-### `fixed-point` is now the cells flows (`cells-flow`, additive); `old-s3-flow` (the boards' old flow) is deprecated (**feature change**; host and boards)
+### `fixed-point` is now the cells flows (`cells-flow`, additive); `old-s3-flow` (the boards' old flow) is deprecated (**API change**: a feature; host and boards)
 
 - **What**: `fixed-point = ["cells-flow"]`. `cells-flow` (the FT8 / FT4 cells flows and the integer front end they read) is **additive**: with it added to `full` every function keeps its results (the faithful pipeline is the host's, `ft8_real_recordings_vs_jt9` 24 of 24, and the beside-it 8 kHz entries are unchanged), so `mfsk-serve` or any host can take the cells flows without changing what it did not ask for. **`old-s3-flow` (new, deprecated)** is what `fixed-point` used to add: the `u16` spectrogram, the sliding sums, and at 8 kHz the Hann windows and `ft8_lib`'s search in `coarse_sync_gated` / `decode_block_low_mem` / the Goertzel; implies `nstep-half` and `cells-flow`; not additive; to go with the old S3 flow (`PROFILES.md` section 9). **A build that used `fixed-point` for the old flow must now name `old-s3-flow` too**: the four board crates and `embedded-shared` do (their decodes are bit for bit as before), `embedded-host`'s `fixed-point` still means the boards' build. Step S5 of `FIXED_POINT_DECOUPLING_PLAN.md`.
 - **Measured**: the whole `mfsk-core` suite in `full,cells-flow`: every test that passes in `full` passes (1 530 test results in `full`, 1 615 in `full,cells-flow`: 85 more run, the cells flows') (the cells flows'); before the two 8 kHz choices were keyed to `old-s3-flow` a public 8 kHz function changed under the feature (found by a reviewer; `ft8_rate_8k` failed one of its 8). Unchanged under the boards' build (`fixed-point` + `old-s3-flow`): the FT8 floors, `--lib`, the T3 rows, the no-`fft-rustfft` driver.
