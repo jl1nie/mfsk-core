@@ -88,9 +88,11 @@ pub enum TailReply {
     Decoded {
         found: Vec<Found>,
         attempts: Vec<OsdAttempt>,
+        /// `esp_timer` µs at which core 1 started and ended this job (for the slot's timeline line).
+        span: (i64, i64),
     },
-    /// One result per attempt, in the order given.
-    Osd(Vec<Option<Found>>),
+    /// One result per attempt, in the order given, and the job's start and end (`esp_timer` µs).
+    Osd(Vec<Option<Found>>, (i64, i64)),
 }
 
 /// The partner's AP decode, started when the rows of the partner's place have arrived (before the slot ends): `cells` is a copy of the store so far, `audio` only travels with it (the pair is
@@ -272,7 +274,7 @@ fn body(
                     attempts.len()
                 );
                 stack_mark("after a tail decode");
-                let _ = tail.send(TailReply::Decoded { found, attempts });
+                let _ = tail.send(TailReply::Decoded { found, attempts, span: (t0, now_us()) });
                 continue;
             }
             CoreOneJob::Osd(j) => {
@@ -296,7 +298,7 @@ fn body(
                     .collect();
                 log::info!("TAIL: {} OSD attempts on core 1 in {} ms", j.attempts.len(), (now_us() - t0) / 1000);
                 stack_mark("after tail OSD attempts");
-                let _ = tail.send(TailReply::Osd(out));
+                let _ = tail.send(TailReply::Osd(out, (t0, now_us())));
                 continue;
             }
             CoreOneJob::Ap(j) => {

@@ -61,6 +61,17 @@ fn now_us() -> i64 {
     unsafe { esp_idf_svc::sys::esp_timer_get_time() }
 }
 
+/// One entry of a slot's timeline: a tag, and the start and end in µs from the slot's first audio. Core 0's jobs (`P` search part, `M` merge, `D` decode, `F` finish, `L` the tail's
+/// hand-off to core 1, `T` the tail's decodes, `O` the OSD job) and, inside the OSD job, `w` waiting for core 1's tail reply, `o` core 0's own OSD attempts, `r` waiting for core 1's OSD
+/// result; and core 1's own jobs as it reports them, `t` (tail decodes) and `s` (OSD attempts). Printed once a slot, from the slot's end: `CELLS slot N: timeline`.
+type Stamp = (u8, i32, i32);
+
+fn stamp(tl: &mut Vec<Stamp>, first_at: i64, tag: u8, a: i64, b: i64) {
+    if tl.len() < tl.capacity() {
+        tl.push((tag, (a - first_at) as i32, (b - first_at) as i32));
+    }
+}
+
 /// What one slot has: its audio, and what the jobs made of it.
 struct Slot {
     audio: Vec<i16>,
@@ -213,6 +224,8 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
     let mut owner: Option<usize> = None;
     let mut producer: Option<CellsProducer> = None;
     let mut jobs: VecDeque<Job> = VecDeque::new();
+    // the owner's jobs' timeline (see `Stamp`): 96 entries of 12 bytes, kept until the slot's `Finalize` prints it
+    let mut tl: Vec<Stamp> = Vec::with_capacity(96);
     let mut rs = LinearResamplerI16To8k::new(12_000);
     let mut scratch: Vec<i16> = Vec::new();
     // the late path (core 1): its jobs in, its memory back; two spares (audio and store) recycled between them and the slots
@@ -311,6 +324,7 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                     drain_tail(&tail_rx, &mut tail_inflight);
                     if owner == Some(cur) {
                         jobs.clear();
+                        tl.clear();
                         owner = None;
                     }
                     slots[cur].reset();
@@ -325,6 +339,17 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                 Job::Osd => 2,
                 Job::Finalize => 3,
                 _ => 4,
+            };
+            let tag = match &job {
+                Job::Part(..) => b'P',
+                Job::MergeEmit => b'M',
+                Job::MergeAll => b'm',
+                Job::Decode(..) => b'D',
+                Job::TailDecode(..) => b'T',
+                Job::Finish => b'F',
+                Job::LateExpand => b'L',
+                Job::Osd => b'O',
+                Job::Finalize => b'Z',
             };
             let p = producer.as_mut().expect("the owner has the producer");
             match job {
@@ -417,11 +442,13 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                 Job::Osd => {
                     // core 0's decodes are in; core 1's come now, with the attempts that failed its BP staircase
                     let mut attempts = worker.take_osd_attempts();
+                    let t_wait = now_us();
                     while tail_inflight > 0 {
                         match tail_rx.try_recv() {
-                            Ok(crate::cells_sic::TailReply::Decoded { found, attempts: a }) => {
+                            Ok(crate::cells_sic::TailReply::Decoded { found, attempts: a, span }) => {
                                 slots[w].found.extend(found);
                                 attempts.extend(a);
+                                stamp(&mut tl, slots[w].first_at, b't', span.0, span.1);
                                 tail_inflight -= 1;
                             }
                             Ok(_) => tail_inflight -= 1,
@@ -429,6 +456,7 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                             Err(std::sync::mpsc::TryRecvError::Disconnected) => tail_inflight = 0,
                         }
                     }
+                    stamp(&mut tl, slots[w].first_at, b'w', t_wait, now_us());
                     if osd_k > 0 && !attempts.is_empty() {
                         // the best `osd_k` of both workers' attempts (as `osd_pass` ranks them), dealt out: the even ranks here, the odd ones to core 1; the results are merged in rank order
                         mfsk_core::ft8::decode_block::rank_osd_attempts(&mut attempts, osd_k);
@@ -459,6 +487,7 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                             }
                         }
                         mine.sort_by_key(|m| m.0);
+                        let t_own = now_us();
                         let mut results: Vec<(usize, Option<mfsk_core::ft8::decode_block::Found>)> = Vec::new();
                         for (i, a) in &mine {
                             let t1 = now_us();
@@ -471,10 +500,13 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                             );
                             results.push((*i, r));
                         }
+                        let t_own_end = now_us();
+                        stamp(&mut tl, slots[w].first_at, b'o', t_own, t_own_end);
                         while tail_inflight > 0 {
                             match tail_rx.try_recv() {
-                                Ok(crate::cells_sic::TailReply::Osd(v)) => {
+                                Ok(crate::cells_sic::TailReply::Osd(v, span)) => {
                                     remote = Some(v);
+                                    stamp(&mut tl, slots[w].first_at, b's', span.0, span.1);
                                     tail_inflight -= 1;
                                 }
                                 Ok(_) => tail_inflight -= 1,
@@ -482,6 +514,7 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                                 Err(std::sync::mpsc::TryRecvError::Disconnected) => tail_inflight = 0,
                             }
                         }
+                        stamp(&mut tl, slots[w].first_at, b'r', t_own_end, now_us());
                         if let Some(v) = remote {
                             for (k, d) in v.into_iter().enumerate() {
                                 results.push((2 * k + 1, d));
@@ -576,6 +609,17 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                         t[2] / 1000,
                         t[4] / 1000,
                     );
+                    {
+                        // the slot's job timeline, in ms from the slot's end (negative: before it); core 0's jobs and core 1's replies, in the order they ended
+                        use core::fmt::Write;
+                        let end_rel = (slots[w].end_at - slots[w].first_at) as i32;
+                        let mut line = String::with_capacity(900);
+                        for (tag, a, b) in tl.iter() {
+                            let _ = write!(line, "{}{}..{} ", *tag as char, (*a - end_rel) / 1000, (*b - end_rel) / 1000);
+                        }
+                        log::info!("CELLS slot {slot_n}: timeline (ms from the slot's end): {line}");
+                        tl.clear();
+                    }
                     let s = &slots[w];
                     // `after the end` is what the reply deadline cares about: how long after the slot's last audio its decodes were all out
                     log::info!(
@@ -643,6 +687,7 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
             }
             let took = now_us() - t0;
             if let Some(w) = owner {
+                stamp(&mut tl, slots[w].first_at, tag, t0, t0 + took);
                 slots[w].longest_job = slots[w].longest_job.max(took);
                 if slots[w].end_at != 0 && t0 >= slots[w].end_at {
                     slots[w].tail_us[kind] += took;
