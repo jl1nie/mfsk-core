@@ -360,6 +360,11 @@ window-path hits, below). `mfsk-serve decode --flow window|late` runs the two pr
 
 - **A short hole in a SpyServer stream no longer drops the open slots.** A missed sequence number (the server dropped messages while the path stalled, seen on a tethered link on 2026-11-22) called `IqReceiver::gap`, which drops every slot open across the hole. A hole of up to `GAP_FILL_MAX_S` (0.5 s) is now filled with silence in place, so the slots go on and FT8's FEC decides; a longer one keeps the old behaviour. Silence is the byte 128 in offset-binary `Cu8`, 0 elsewhere (`silence`). Test `short_spyserver_hole_keeps_the_slot`: an FT8 frame with 0.1 s missing decodes in `Cs16` and `Cu8`, one with 0.6 s missing is dropped, and it fails with the old `gap` call; `silence_is_zero_in_every_format` guards the `Cu8` byte (a zero-byte fill still decoded in that test). Checked: `skimmer-core` tests (`--release`), clippy. Not checked: a recorded corpus of real holes, a live SpyServer session; rtl_tcp (no sequence numbers) is unchanged.
 
+### Skimmer
+
+- **Skimmer 1.1.2 is the skimmer on `mfsk-core` 0.17.0** (tag `skimmer-v1.1.2`, a patch: the four version files and `package.json` agree, and no skimmer option, setting or screen changes). It takes the library by path, so its decode side gets 0.17.0's: WSJT-X v3.3.0-beta11's results-changing ports (JTTY's nine side channels, JT9, WSPR, OSD). The skimmer's own code changed in two places: **a SpyServer rate the filter bank refuses (184 375 S/s) falls back to the nearest bank rate** instead of ending the session in a retry loop (the entry above), and its JTTY frequency tolerance is 6 Hz, not 4, for the nine side channels.
+  Checked: `skimmer-core` and `sdr-io` tests (release), `cargo check` of the workspace; not checked: a live SpyServer / rtl_tcp session (so the rate fallback has only its unit test), the GUI build, the installers (the tag run builds them), a Raspberry Pi.
+
 ## 0.16.2 — FT8 decodes 35-41 % faster on x86 (one thread) and faster on Apple arm64: BP tables and a rational `tanh`, real-input FFTs, `subtract` (a reference recurrence, buffers kept per thread, an aarch64 FFT length), `refine_dt` in parallel; `mfsk-serve`; WSPR follows `wsprd` (#760, #761, #762)
 
 ### Subtract keeps its two largest buffers per thread, so a decode does not depend on glibc's `mmap` threshold (#761)
