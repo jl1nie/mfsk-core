@@ -8,6 +8,39 @@
 - **Measured** (`qso3_busy`, a host, one thread): `faithful` 21 messages in 0.75 s, `late` 13 in 56 ms, `window` 11 in 36 ms; the cells flows' messages are a subset of the faithful call's. `cargo test -p mfsk-serve --release`: 11 tests, 2 of them new. Manual: `docs/reference/MANUAL_SERVE.md` and `.ja.md`.
 - **Not measured**: a small Linux board (`docs/notes/PROFILES.md`, class 2); the other slots' recall of the two flows through this entry (the 60-slot figures are in the design notes).
 
+### CoreS3: the window path's search and ready decodes run on both cores; the decodes reach the QSO logic 166 ms earlier (396 -> 230 ms after the slot's end) (board; a divergence in the candidate list)
+
+- **What**: `cells_pipeline`: the emit's search (8 ranges) and then the candidates ready at the emit are taken from one list by both cores (`cells_sic::SearchJob`, `TailJob`), with the producer's `advance` held back while core 1 reads the store; the decode log follows the hand-off to the QSO logic and the UI; the SNR baseline is summed as the rows are written (`SnrBaselineAccum`). A per-slot job timeline line (`CELLS slot N: timeline`).
+- **Measured** (CoreS3, `MFSK_CORES3_SIM=1`, `qso3_busy`, 19-42 full slots a build): time after the slot's end until the decodes are handed over 396 -> 230 ms (210-277), the same decodes (window 11-12, late 13-14). **A divergence**: with `advance` held back every range is scored at 174 rows (the one-core search scores its later ranges at 176-180), so fewer late candidates reach the top 24: **4 fewer hits of 939 on the window path** (host, 60 slots, against `.ref`; the late path decodes all 30 candidates).
+- **Not measured**: a busier band than the looped slot, a radio, WiFi up; a Pico 2.
+
+### `SnrBaselineAccum`: the SNR baseline summed as the rows are written (additive; the CoreS3 takes 20-26 ms off the time after the slot's end)
+
+- **What**: `SnrBaseline::new` is a per-column sum over the rows in order, then a fit; `SnrBaselineAccum::{new, add_rows, finish, reset}` adds each row when the producer writes it, so the 27 ms scan (184 rows in PSRAM on the CoreS3) is spread over the reception. `SnrBaseline::new` is made with it, and `SnrBaseline` is now `Clone + Debug + PartialEq`. The CoreS3's `cells_pipeline` uses it (`MFSK_SNR_ACC=0`, compile time, turns it off for an A / B).
+- **Measured**: `tests/cells_producer.rs`: the baseline summed row by row is the finished store's bit for bit (2 recordings, blocks of 800, 1 000 and 3 000 samples); the whole `full,cells-flow` suite passes. CoreS3, A / B / A / B of 210 s, 10-11 full slots each: the baseline 28-34 ms -> 8 ms, the OSD's end to the hand-over 63-68 ms -> 41-42 ms, the same decodes (window 11-12, late 13-14). **Not a gain in the hand-over time overall** (354 against 360 ms pooled): the OSD's end varies by run (259-336 ms) with which attempts land on which core, and swamps 22 ms.
+- **Not measured**: a Pico 2; the late path's own baseline (core 1, inside `sic_passes_with`) is still the whole scan.
+
+### The search's position sum has a fast path (`coarse_lib::carrier_scores`) (performance; same results bit for bit)
+
+- **What**: a block whose seven symbols are all on the slot (almost every block) adds its seven table entries at constant offsets 17 apart, with no `k_lo` / `k_hi` and no loop; the blocks at the slot's ends keep the general loop. Integer arithmetic, the same entries: the FT8 and FT4 searches give the same candidates.
+- **Measured** (Cortex-M33, QEMU, `qso3_busy`): window path 209.7 M -> 202.4 M instructions (-3.5 %), late path 427.6 M -> 415.2 M (-2.9 %); `sic_probe` 1 225 decodes on 60 slots identical as bits; the whole `full,cells-flow` suite passes.
+- **Measured on a board** (CoreS3, the same two captures): the window path's search 497 ms -> 473 ms (medians), ranges 489-514 and 464-518 ms overlap: **no measurable change** there (the instruction count says about -3 %, about 15 ms of 470); the time after the slot's end 397 -> 423 ms, ranges 385-458 and 407-439 ms: noise.
+- **Not measured**: x86, armv7.
+
+### The incremental subtraction's inner loops run a zone at a time (`ft8dec_sic`: `sig_corr`, `sig_sub`) (performance; same results bit for bit)
+
+- **What**: the per-sample tests (transition zone or flat, symbol end, amplitude restart) are now run boundaries, so each loop runs over a zone with its accumulators in registers. The arithmetic and its order are unchanged.
+- **Measured**: late path instructions, same slot: Cortex-M33 (QEMU, board build) 495.0 M -> 427.6 M (-13.6 %), median over 64 slots 600 M -> 488 M; armv7 (QEMU user, 3 slots) -8.8 to -9.7 %; x86-64 (valgrind) -9.0 %, wall time on 60 slots -5 %. `examples/sic_probe.rs`: 1 225 decodes on 60 slots, message / frequency / DT / SNR as bits, identical before and after; M33 decode sets on 64 slots identical; the whole `full,cells-flow` suite passes.
+- **Measured on a board** (CoreS3, ESP32-S3 LX7, `MFSK_CORES3_SIM=1`, `qso3_busy` on loop, 11-13 full slots a build): the late path's subtraction (`LATE slot N: ... SIC ... ms`) **3 833 ms -> 3 442 ms (-10.2 %)** (ranges 3 796-3 984 and 3 413-3 610 ms: no overlap), the same 13-14 decodes. Logs: `embedded-poc/m5stack-cores3-app/logs/sic_rewrite_{before,after}_2026-12-01.log` (not tracked).
+- **Not measured**: a Pico 2 (no board).
+
+### `CellsProducer` can be fed a sliding window of the slot (`advance_window`, `finish_window`, `first_needed`) (additive; boards with little RAM)
+
+- **What**: `advance` / `finish` read the slot from its start, so a board held 240 KB of audio (8 kHz) beside the 172 KB cell store. A pair of rows reads `[2 jj nstep - lead, (2 jj + 1) nstep + flen - lead)` (3 200 samples at 8 kHz) and pairs come in order, so the caller can keep only the audio from `first_needed()` on. `advance` / `finish` now call the window versions with `first = 0`; the row copy is one slice copy instead of a per-sample range check.
+- **Measured** (Cortex-M33, QEMU `mps2-an505`, `qso3_busy`, window path): peak heap **280 KB** with a 5-9 KB window against **514 KB** with the whole slot held; the same 11 messages as the host; `tests/cells_producer.rs`: cells bit for bit the whole slot's, blocks of 100 to 3 000 samples. The whole `full,cells-flow` suite passes.
+- **Not measured**: a Pico 2 (no board; QEMU has no clock); instructions are +8.9 % against the whole-slot run (+3.6 M is the producer, about 14 M is in the code after it and is not explained). Detail: `embedded-poc/rp2350-qemu/README.md`.
+
+
 ### `fixed-point` is now the cells flows (`cells-flow`, additive); `old-s3-flow` (the boards' old flow) is deprecated (**feature change**; host and boards)
 
 - **What**: `fixed-point = ["cells-flow"]`. `cells-flow` (the FT8 / FT4 cells flows and the integer front end they read) is **additive**: with it added to `full` every function keeps its results (the faithful pipeline is the host's, `ft8_real_recordings_vs_jt9` 24 of 24, and the beside-it 8 kHz entries are unchanged), so `mfsk-serve` or any host can take the cells flows without changing what it did not ask for. **`old-s3-flow` (new, deprecated)** is what `fixed-point` used to add: the `u16` spectrogram, the sliding sums, and at 8 kHz the Hann windows and `ft8_lib`'s search in `coarse_sync_gated` / `decode_block_low_mem` / the Goertzel; implies `nstep-half` and `cells-flow`; not additive; to go with the old S3 flow (`PROFILES.md` section 9). **A build that used `fixed-point` for the old flow must now name `old-s3-flow` too**: the four board crates and `embedded-shared` do (their decodes are bit for bit as before), `embedded-host`'s `fixed-point` still means the boards' build. Step S5 of `FIXED_POINT_DECOUPLING_PLAN.md`.

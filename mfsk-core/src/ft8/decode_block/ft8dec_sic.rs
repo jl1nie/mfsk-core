@@ -86,6 +86,10 @@ struct Tabs<'a> {
     gidx: &'a mut [u8],
     block: usize,
     fscale: f32,
+    /// The samples of a symbol (`wi`) before `flat_lo` and from `flat_hi` are in the GFSK transition zones (`d < GZ` or `d >= 128 - GZ`: the phase from the table), the ones between are flat (the
+    /// phasor rotates): `gidx` is non-decreasing, so the two zones are one run each. Found once from `gidx`, so the runs are the per-sample test's, sample for sample.
+    flat_lo: usize,
+    flat_hi: usize,
 }
 
 impl<'a> Tabs<'a> {
@@ -97,11 +101,21 @@ impl<'a> Tabs<'a> {
         for (i, g) in gidx[..block].iter_mut().enumerate() {
             *g = (i * 128 / block) as u8;
         }
+        let flat_lo = gidx[..block]
+            .iter()
+            .position(|&d| d as usize >= GZ)
+            .unwrap_or(block);
+        let flat_hi = gidx[..block]
+            .iter()
+            .position(|&d| d as usize >= 128 - GZ)
+            .unwrap_or(block);
         Self {
             sn,
             gidx,
             block,
             fscale: 4294967296.0 / fs as f32,
+            flat_lo,
+            flat_hi,
         }
     }
 
@@ -147,6 +161,9 @@ impl<'a> Tabs<'a> {
     }
 
     /// Correlate the **input** chunk `x` (samples `a .. a + x.len()` of the stream) with the signal's reference (`sig_corr`, 243-279).
+    ///
+    /// The samples of a symbol come in runs of one kind (transition zone, flat, transition zone), so the loop runs over a run at a time with the symbol's two
+    /// correlations in registers; the arithmetic and its order are the per-sample loop's (bit for bit the same cells: `examples/sic_probe.rs`, 60 slots).
     fn sig_corr(&self, s: &SubSig, t: &mut SigState, a: i64, x: &[f32]) {
         let block = self.block;
         let n = x.len();
@@ -178,20 +195,45 @@ impl<'a> Tabs<'a> {
                 flat = self.ph_inc(s, ks, 64);
                 (fc, fsn) = self.psc(flat);
             }
-            let d = self.gidx[wi] as usize;
-            let tz = !(GZ..128 - GZ).contains(&d);
-            if tz || !rot {
-                (co, si) = self.psc(ph);
-                rot = !tz;
+            let q = ks & 3;
+            let (mut cr, mut ci) = (t.cr[q], t.ci[q]);
+            let (tz, end) = if wi < self.flat_lo {
+                (true, self.flat_lo)
+            } else if wi < self.flat_hi {
+                (false, self.flat_hi)
             } else {
-                let t2 = co * fc - si * fsn;
-                si = si * fc + co * fsn;
-                co = t2;
+                (true, block)
+            };
+            let run = (end - wi).min(n - j);
+            let xs = &x[j..j + run];
+            if tz {
+                let gs = &self.gidx[wi..wi + run];
+                for (&xv, &d) in xs.iter().zip(gs) {
+                    let (co, si) = self.psc(ph);
+                    cr += xv * co;
+                    ci -= xv * si;
+                    ph = ph.wrapping_add(self.ph_inc(s, ks, d as usize));
+                }
+                rot = false;
+            } else {
+                for &xv in xs {
+                    if !rot {
+                        (co, si) = self.psc(ph);
+                        rot = true;
+                    } else {
+                        let t2 = co * fc - si * fsn;
+                        si = si * fc + co * fsn;
+                        co = t2;
+                    }
+                    cr += xv * co;
+                    ci -= xv * si;
+                    ph = ph.wrapping_add(flat);
+                }
             }
-            t.cr[ks & 3] += x[j] * co;
-            t.ci[ks & 3] -= x[j] * si;
-            ph = ph.wrapping_add(if tz { self.ph_inc(s, ks, d) } else { flat });
-            wi += 1;
+            t.cr[q] = cr;
+            t.ci[q] = ci;
+            wi += run;
+            j += run;
             if wi == block {
                 if ks > 0 {
                     // symbol `ks` complete: its phase step against `ks - 1`
@@ -205,13 +247,13 @@ impl<'a> Tabs<'a> {
                     break;
                 }
             }
-            j += 1;
         }
         t.phc = ph;
     }
 
     /// Subtract the signal from the **output** chunk (samples `a .. a + n` of the stream, in the ring at `idx & mask`), with the complex
-    /// amplitude linearly interpolated between symbol centres (`sig_sub`, 280-319).
+    /// amplitude linearly interpolated between symbol centres (`sig_sub`, 280-319). Runs as [`sig_corr`](Self::sig_corr) does: the zone boundaries and the
+    /// symbol's middle (where the amplitude ramp restarts) end a run.
     fn sig_sub(
         &self,
         s: &SubSig,
@@ -282,22 +324,47 @@ impl<'a> Tabs<'a> {
                 dai = if edge { 0.0 } else { ab * di * inv };
                 seg = false;
             }
-            let d = self.gidx[wi] as usize;
-            let tz = !(GZ..128 - GZ).contains(&d);
-            if tz || !rot {
-                (co, si) = self.psc(ph);
-                rot = !tz;
+            // the run: to the next boundary (a zone's end, the symbol's middle, the symbol's end) or the chunk's end
+            let (tz, mut end) = if wi < self.flat_lo {
+                (true, self.flat_lo)
+            } else if wi < self.flat_hi {
+                (false, self.flat_hi)
             } else {
-                let t2 = co * fc - si * fsn;
-                si = si * fc + co * fsn;
-                co = t2;
+                (true, block)
+            };
+            if wi < half && half < end {
+                end = half;
             }
-            ring[ri] -= ar * co - ai * si;
-            ar += dar;
-            ai += dai;
-            ri = (ri + 1) & mask;
-            ph = ph.wrapping_add(if tz { self.ph_inc(s, ks, d) } else { flat });
-            wi += 1;
+            let run = (end - wi).min(n - j);
+            if tz {
+                for r in 0..run {
+                    (co, si) = self.psc(ph);
+                    ring[ri] -= ar * co - ai * si;
+                    ar += dar;
+                    ai += dai;
+                    ri = (ri + 1) & mask;
+                    ph = ph.wrapping_add(self.ph_inc(s, ks, self.gidx[wi + r] as usize));
+                }
+                rot = false;
+            } else {
+                for _ in 0..run {
+                    if !rot {
+                        (co, si) = self.psc(ph);
+                        rot = true;
+                    } else {
+                        let t2 = co * fc - si * fsn;
+                        si = si * fc + co * fsn;
+                        co = t2;
+                    }
+                    ring[ri] -= ar * co - ai * si;
+                    ar += dar;
+                    ai += dai;
+                    ri = (ri + 1) & mask;
+                    ph = ph.wrapping_add(flat);
+                }
+            }
+            wi += run;
+            j += run;
             if wi == block {
                 wi = 0;
                 ks += 1;
@@ -305,7 +372,6 @@ impl<'a> Tabs<'a> {
                     break;
                 }
             }
-            j += 1;
         }
         t.phs = ph;
     }
