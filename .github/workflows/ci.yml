@@ -101,6 +101,7 @@ jobs:
       bindings: ${{ steps.filter.outputs.bindings }}
       tier_ab: ${{ steps.filter.outputs.tier_ab }}
       hosttest: ${{ steps.filter.outputs.hosttest }}
+      apps: ${{ steps.filter.outputs.apps }}
       features: ${{ steps.features.outputs.features }}
     steps:
       - uses: actions/checkout@v4
@@ -140,10 +141,6 @@ jobs:
               - 'mfsk-core/examples/**'
               - 'mfsk-core/benches/**'
               - 'mfsk-ffi/**'
-              - 'apps/sdr-io/**'
-              - 'apps/skimmer/core/**'
-              - 'apps/skimmer/cli/**'
-              - 'apps/serve/**'
               - 'wasm-smoke/**'
               # The feature matrix's rows (also read by pre-push).
               - 'scripts/feature-matrix.txt'
@@ -156,6 +153,14 @@ jobs:
               - 'embedded-poc/assets/golden/**'
               - 'embedded-poc/assets/*.wav'
               - 'embedded-poc/assets/*.bin'
+            # The apps built on the library (skimmer core and cli, the IQ clients, mfsk-serve) are tested by the `ffi` job's
+            # app steps. They are not `src` (2026-12-02): a change confined to them is no reason to run tier A+B, the
+            # feature matrix, wasm or the cross-compiles on a pull request (a push runs every job as before).
+            apps:
+              - 'apps/sdr-io/**'
+              - 'apps/skimmer/core/**'
+              - 'apps/skimmer/cli/**'
+              - 'apps/serve/**'
             # `hosttest/mfsk-app-shared` compiles modules out of
             # `embedded-poc/mfsk-app-shared/src/` and runs in the `ffi`
             # job. Neither path was in `src`, so a change to either
@@ -721,6 +726,7 @@ jobs:
       github.event_name == 'push'
       || needs.changes.outputs.src == 'true'
       || needs.changes.outputs.hosttest == 'true'
+      || needs.changes.outputs.apps == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
