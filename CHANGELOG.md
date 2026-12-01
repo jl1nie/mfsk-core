@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### The search's position sum has a fast path (`coarse_lib::carrier_scores`) (performance; same results bit for bit)
+
+- **What**: a block whose seven symbols are all on the slot (almost every block) adds its seven table entries at constant offsets 17 apart, with no `k_lo` / `k_hi` and no loop; the blocks at the slot's ends keep the general loop. Integer arithmetic, the same entries: the FT8 and FT4 searches give the same candidates.
+- **Measured** (Cortex-M33, QEMU, `qso3_busy`): window path 209.7 M -> 202.4 M instructions (-3.5 %), late path 427.6 M -> 415.2 M (-2.9 %); `sic_probe` 1 225 decodes on 60 slots identical as bits; the whole `full,cells-flow` suite passes.
+- **Not measured**: x86, armv7, a board.
+
 ### The incremental subtraction's inner loops run a zone at a time (`ft8dec_sic`: `sig_corr`, `sig_sub`) (performance; same results bit for bit)
 
 - **What**: the per-sample tests (transition zone or flat, symbol end, amplitude restart) are now run boundaries, so each loop runs over a zone with its accumulators in registers. The arithmetic and its order are unchanged.

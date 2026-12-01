@@ -163,36 +163,48 @@ impl F32Plan2560 {
         }
     }
 }
+/// Round to the nearest integer, ties away from zero (`f32::round`), saturate to `i16`: what `libm_round(x).clamp(i16::MIN as f32, i16::MAX as f32) as i16` did, with no
+/// round trip through `f32`.
+#[inline]
+fn round_i16(x: f32) -> i16 {
+    let v = if x >= 0.0 {
+        (x + 0.5) as i32
+    } else {
+        (x - 0.5) as i32
+    };
+    v.clamp(i16::MIN as i32, i16::MAX as i32) as i16
+}
 impl Fft16 for F32Plan2560 {
     fn process(&self, buf: &mut [Complex<i16>]) {
         I16_FFTS.fetch_add(1, Ordering::Relaxed);
         const N1: usize = 256;
         const N2: usize = 10;
-        // rows[n2][n1] = buf[10 * n1 + n2], as f32; the inner FFT of each row; divide by 256 (the i16 kernel's gain)
-        let mut m = alloc::vec![Complex32::new(0.0, 0.0); 2560];
-        let mut row = [Complex32::new(0.0, 0.0); N1];
+        // the ten rows' spectra between the two stages: 20 KB of STACK for the length of the transform (not heap: the heap's peak is later in the decode, and a plan that kept
+        // it would add 20 KB to that peak; measured 287 KB -> 307 KB). A firmware's stack must have room for it.
+        let mut m = [Complex32::new(0.0, 0.0); 2560];
+        // row n2 = the samples buf[10 * n1 + n2] as f32: the inner 256-point FFT in place, then the library's `1/256` gain and the inter-stage twiddle (the order of the
+        // two multiplications is the i16 kernel's plan's)
         for n2 in 0..N2 {
-            for n1 in 0..N1 {
-                let c = buf[N2 * n1 + n2];
-                row[n1] = Complex32::new(c.re as f32, c.im as f32);
+            let row: &mut [Complex32; N1] = (&mut m[n2 * N1..(n2 + 1) * N1]).try_into().unwrap();
+            for (c, r) in buf.chunks_exact(N2).zip(row.iter_mut()) {
+                let c = c[n2];
+                *r = Complex32::new(c.re as f32, c.im as f32);
             }
-            let _ = microfft::complex::cfft_256(&mut row);
+            let _ = microfft::complex::cfft_256(row);
             // microfft returns the spectrum in natural order; the i16 kernel's output after its bit reversal is natural order too
-            for k1 in 0..N1 {
-                m[n2 * N1 + k1] = row[k1] * (1.0 / 256.0) * self.tw[n2 * N1 + k1];
+            for (x, w) in row.iter_mut().zip(&self.tw[n2 * N1..(n2 + 1) * N1]) {
+                *x = *x * (1.0 / 256.0) * *w;
             }
         }
+        // the 10-point DFT down each column, rounded and saturated to `i16`
         let mut col = [Complex32::new(0.0, 0.0); N2];
         for k1 in 0..N1 {
-            for k2 in 0..N2 {
-                col[k2] = m[k2 * N1 + k1];
+            for (k2, c) in col.iter_mut().enumerate() {
+                *c = m[k2 * N1 + k1];
             }
             mfsk_core::engine::dsp::fft_mixed_2560_sc16::fft_10(&mut col);
-            for k2 in 0..N2 {
-                let c = col[k2];
-                let re = libm_round(c.re).clamp(i16::MIN as f32, i16::MAX as f32) as i16;
-                let im = libm_round(c.im).clamp(i16::MIN as f32, i16::MAX as f32) as i16;
-                buf[N1 * k2 + k1] = Complex::new(re, im);
+            for (k2, c) in col.iter().enumerate() {
+                buf[N1 * k2 + k1] = Complex::new(round_i16(c.re), round_i16(c.im));
             }
         }
     }
@@ -200,15 +212,6 @@ impl Fft16 for F32Plan2560 {
         2560
     }
 }
-/// `f32::round` without `std` (ties away from zero, as `f32::round`).
-fn libm_round(x: f32) -> f32 {
-    if x >= 0.0 {
-        (x + 0.5) as i32 as f32
-    } else {
-        (x - 0.5) as i32 as f32
-    }
-}
-
 struct P16;
 impl FftPlanner16 for P16 {
     fn plan_forward(&mut self, len: usize) -> Box<dyn Fft16> {
