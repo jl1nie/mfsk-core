@@ -19,10 +19,11 @@
 mod common;
 use common::load_wav_i16;
 
+use mfsk_core::__internal::ft8_low_mem::{LowMem, decode_block_low_mem};
 use mfsk_core::engine::source::{CountingSource, SliceSource};
 use mfsk_core::ft8::decode_block::{
-    Ft8Rate, GatedSearch, HARD_SYNC_POOL, LowMem, coarse_sync, coarse_sync_banded,
-    coarse_sync_gated, coarse_sync_gated_spec, compute_spectrogram, decode_block_low_mem,
+    Ft8Rate, GatedSearch, HARD_SYNC_POOL, coarse_sync, coarse_sync_banded, coarse_sync_gated,
+    coarse_sync_gated_spec, compute_spectrogram,
 };
 
 /// The gate over a slot in memory.

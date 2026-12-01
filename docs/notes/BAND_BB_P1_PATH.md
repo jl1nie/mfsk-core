@@ -10,6 +10,8 @@ symbol spectra from it (`fill_from_cd0`). The Goertzel (`fill_symbol_spectra_goe
 What `decode_block_low_mem` pays is **audio re-reads** (a sweep per group of four candidates, 13 in all). `band_bb` (method C of the evaluation) keeps the whole band as one 3 kHz complex
 baseband (180 KB), reads the audio **once**, and runs the **same candidate loop** (`decode_from_basebands`) from it, with the subtraction between passes done on the baseband.
 
+**Update 2026-12-01: the entry is internal again.** It was made public (`decode_band_low_mem`, `BandMem`) and taken back the same day: the MCU class's floor is an RP2350, which runs the cells flow (`PROFILES.md` section 0), so this is a `std`-free option above the floor (Teensy 4.1 / STM32H7 class: 92.8 % against the late path's 85.7 %), not the P1 path. It is `__internal::ft8_band_bb`; `decode_block_low_mem` is `__internal::ft8_low_mem`. The text below says "public" where it was.
+
 ## 2. What this step did
 
 - **A public entry**: `ft8::decode_block::decode_band_low_mem(src, &GatedSearch, DecodeDepth, BandMem)`, `BandMem { coarse_bands, group, passes }` (default 4, 4, 3: what was measured), the shape of `decode_block_low_mem` / `LowMem`.

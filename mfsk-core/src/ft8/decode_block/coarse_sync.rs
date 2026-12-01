@@ -1387,7 +1387,7 @@ impl SpecFill {
 
 /// What the hard-sync gate searches: the carrier band, the score floor, how many candidates it keeps, and,
 /// for the form that needs them, how the spectrogram is read. (How it is *held*, bands of it at a time, is the
-/// caller's memory budget, [`LowMem`](super::LowMem): not part of what is searched.) One value serves
+/// caller's memory budget, `LowMem`: not part of what is searched.) One value serves
 /// [`coarse_sync_gated`] (from a [`PcmSource`]), [`coarse_sync_gated_spec`] (from a spectrogram you hold) and
 /// the band baseband's; each reads the fields that are its own and says which.
 #[derive(Clone, Copy, Debug, PartialEq)]

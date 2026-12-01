@@ -15,7 +15,7 @@
 //! the centre) puts the last ~100 Hz of each end at less than full gain, and the audio's own band is 0-6 kHz.
 //!
 //! Not WSJT-X: `ft8_downsample.f90` makes each `cd0` from one big FFT of the slot.
-// The public entry is [`decode_band_low_mem`] (with [`BandMem`]); the pieces under it (`BandStream`, `BandBaseband`, `decode_band_sic`, the subtraction) stay
+// The entry `decode_band_low_mem` (with `BandMem`) and the pieces under it (`BandStream`, `BandBaseband`, `decode_band_sic`, the subtraction) stay
 // experimental, reached through `__internal::ft8_band_bb` (the `internal-testing` feature): without it nothing outside
 // this module uses the parts of it that are for the host measurements.
 #![cfg_attr(not(feature = "internal-testing"), allow(dead_code))]
@@ -602,7 +602,7 @@ impl BandStream {
 }
 
 /// Decode the candidates `gated` from the band baseband (their `cd0`s cut from it, nothing read from the
-/// audio): [`decode_block_low_mem`](super::decode_block_low_mem)'s candidate loop.
+/// audio): `decode_block_low_mem`'s candidate loop.
 pub fn decode_band(
     bb: &BandBaseband,
     f: &BandFilters,
@@ -687,7 +687,7 @@ pub fn decode_band_sic(
     (all, rep)
 }
 
-/// How [`decode_band_low_mem`] trades memory, time and passes: the shape of [`LowMem`](super::LowMem) for the band baseband.
+/// How [`decode_band_low_mem`] trades memory, time and passes: the shape of `LowMem` for the band baseband.
 ///
 /// `coarse_bands` and `group` change memory and time only (the decodes are the same for any value); `passes` changes what is decoded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -720,10 +720,13 @@ impl Default for BandMem {
     }
 }
 
+/// **Internal** (`__internal::ft8_band_bb`, no semver; not public API since 2026-12-01, `docs/notes/BAND_BB_P1_PATH.md` and
+/// `P1_P2_DECODER_DESIGN.md` section 0: the MCU class's floor runs the cells flow, and this is a `std`-free option above it).
+///
 /// FT8's low-memory decode **without the per-candidate Goertzel and without re-reading the audio**: the whole band becomes one complex
 /// 3 kHz baseband (`i16` pairs, 180 KB) in **one forward read** of `src`, and the coarse search, every candidate's 200 Hz baseband and the
 /// subtraction between the passes all work from it. For a class of hardware that has an FPU, hundreds of MB and no 192 000-point-FFT budget to
-/// spare (a Cortex-A9 or a Pi 3B); the sibling of [`decode_block_low_mem`](super::decode_block_low_mem), which reads the audio again per
+/// spare (a Cortex-A9 or a Pi 3B); the sibling of `decode_block_low_mem`, which reads the audio again per
 /// group of candidates.
 ///
 /// **`src` is 12 kHz mono `i16`** (resample first, as WSJT-X's own flow does; `Ft8Rate::Hz8000` is not read as it is here: 8000 / 3000 is not

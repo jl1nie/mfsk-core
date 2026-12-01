@@ -110,7 +110,7 @@ pub(super) fn ratio_eps() -> f32 {
 /// 12 kHz fixed sample rate.
 pub(super) use crate::engine::protocol::SAMPLE_RATE_HZ;
 
-/// The sample rate of the audio the **low-memory** decoders ([`decode_block_low_mem`](super::decode_block_low_mem),
+/// The sample rate of the audio the **low-memory** decoders (`decode_block_low_mem`,
 /// [`coarse_sync_gated`](super::coarse_sync_gated)) read.
 ///
 /// An enum and not a number: the rates this is built for are those whose symbol (0.16 s) is a whole number of

@@ -1462,7 +1462,8 @@ pub(super) fn process_candidates_tuned_with_ap_scratch<S: AudioSample>(
     )
 }
 
-/// How the low-memory profile trades memory, SD reads and time (see [`decode_block_low_mem`]).
+/// How the low-memory profile trades memory, SD reads and time (see [`decode_block_low_mem`]). Internal (`__internal::ft8_low_mem`) since 2026-12-01.
+#[cfg_attr(not(feature = "internal-testing"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LowMem {
@@ -1474,6 +1475,7 @@ pub struct LowMem {
     pub group: usize,
 }
 
+#[cfg_attr(not(feature = "internal-testing"), allow(dead_code))]
 impl LowMem {
     /// `coarse_bands` bands of coarse spectrogram, and basebands held `group` candidates at a time.
     pub const fn new(coarse_bands: usize, group: usize) -> Self {
@@ -1536,6 +1538,7 @@ impl Default for LowMem {
 /// (a divergence from WSJT-X, which is 12 kHz only; in the `fixed-point` build it runs on the 2560-point 16-bit plan, with the Hann coarse frame of `Ft8Rate::coarse_hann_2t`).
 ///
 /// [`fine_refine_3stage`]: crate::ft8::refine_fine::fine_refine_3stage
+#[cfg_attr(not(feature = "internal-testing"), allow(dead_code))]
 pub fn decode_block_low_mem<A: crate::engine::source::PcmSource>(
     src: &mut A,
     rate: Ft8Rate,

@@ -201,7 +201,7 @@ fn main() {
                             Ft8Rate::Hz12000
                         },
                         max_cand,
-                        mfsk_core::ft8::decode_block::LowMem::new(bands.unwrap_or(4), group),
+                        mfsk_core::__internal::ft8_low_mem::LowMem::new(bands.unwrap_or(4), group),
                     ));
                 }
                 let s = s.expect("--reps 0");
@@ -378,7 +378,7 @@ fn main() {
             let s = profile::run_slot_stream(
                 &slot,
                 max_cand,
-                mfsk_core::ft8::decode_block::LowMem::new(bands.unwrap_or(4), group),
+                mfsk_core::__internal::ft8_low_mem::LowMem::new(bands.unwrap_or(4), group),
             );
             sd_bytes += s.cost.bytes_moved();
             sd_calls += s.cost.calls;

@@ -102,7 +102,7 @@ mod coarse_sync;
 mod fill_symbol_spectra;
 mod fine_sync_12k;
 mod osd_strategy;
-mod process_candidates;
+pub(crate) mod process_candidates;
 pub(crate) mod spectrogram;
 mod types;
 
@@ -110,7 +110,6 @@ mod types;
 // file so external callers (`embedded-shared`, integration tests,
 // sibling modules under `ft8/`) see the same
 // `mfsk_core::ft8::decode_block::*` paths.
-pub use band_bb::{BandMem, decode_band_low_mem};
 pub use coarse_sync::{
     GatedSearch, HARD_SYNC_POOL, PartialBlock2, SpecFill, coarse_allsum_len, coarse_sync,
     coarse_sync_banded, coarse_sync_gated, coarse_sync_gated_spec, coarse_sync_with_allsum,
@@ -130,7 +129,6 @@ pub use process_candidates::decode_block_streaming;
 /// regression tests (spec-lookup vs BASIS dot product comparison).
 pub use process_candidates::process_candidates_into_with_cs_scratch_tuned_with_fill;
 pub use process_candidates::{Ft8BpScratch, process_candidate_with_scratch};
-pub use process_candidates::{LowMem, decode_block_low_mem};
 pub use process_candidates::{RefinedCandidate, decode_block, decode_block_tuned, xsnr2_db_simple};
 #[cfg(feature = "old-s3-flow")]
 pub use process_candidates::{

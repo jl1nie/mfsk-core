@@ -8,7 +8,7 @@
 //! `--features fixed-point`, the numeric path the heap ceiling is for).
 
 use embedded_host_hosttest::{profile, resample::resample, wav};
-use mfsk_core::ft8::decode_block::LowMem;
+use mfsk_core::__internal::ft8_low_mem::LowMem;
 
 /// What the radio's interface allows the decoder to ask of the SD card, and of the heap, for one slot. The
 /// radio reads forward, in calls of a few hundred samples, and can only restart a read by closing the file and
