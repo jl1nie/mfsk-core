@@ -40,7 +40,18 @@ The path is the window path of the cells flow as the firmware here drives it: th
 | peak heap | | **max 292 KB** (273-292), no allocation failure | 282 / 291 on the two slots |
 | instructions per slot | | median 196 M, max 228 M | 217 M / 221 M on the two slots (+12 %) |
 
-Against **`jt9`** (`mfsk-core/tests/fixtures/ft8_lib_jt9_beta6.tsv`, the 22 of these slots it covers, 402 messages), which is the reference that counts: host `embedded-p0 window` 280 (69.7 %), M33 with the i16 front end 280 (69.7 %), M33 with the f32 front end **278 (69.2 %)**; decodes that `jt9` does not list: 2 in each. The two messages the f32 front end loses against the i16 one are both in `jt9`'s list (`191111_110700`: `CQ M0NPT IO92`; `websdr_test7`: `DK7LE DO5HOK JO42`), candidates at the edge: 2 of 402 is not enough to say that either front end is the better one. **The integer front end is our deviation from WSJT-X (`sync8` is float), not a fidelity to keep**, so the f32 front end is the default here: 12 % fewer instructions (the path is bound by compute, not memory), the same recall within 2 messages. `FRONT=i16` is the other side. The comparison with `embedded-p0 window` in `run-slots.sh` is a comparison with our own i16 flow, not with WSJT-X. Not measured: time on a Pico 2, the second core, the 60-slot recall of this path with the f32 front end (the host's own recall of the window path is 71.8 % on 60 slots).
+Against **`jt9`** (v3.3.0-beta6 built by `scripts/build_jt9_upstream.sh`, `jt9 -8 -d 3 -L 200 -H 3000`; `gen-jt9-ref.sh` makes the reference; on the 22 vendored slots it reproduces `tests/fixtures/ft8_lib_jt9_beta6.tsv` exactly), **60 slots: the 22 vendored recordings and ft8_lib's 38 busy 20 m slots**, 2026-12-01:
+
+| | refs | host `embedded-p0 window` (i16 flow) | M33, i16 front end | M33, f32 front end (default) |
+|---|---:|---:|---:|---:|
+| 22 recordings | 402 | 280 (69.7 %) | 280 (69.7 %) | 278 (69.2 %) |
+| 38 busy 20 m | 1 056 | 731 (69.2 %) | 731 (69.2 %) | 729 (69.0 %) |
+| **60 slots** | **1 458** | 1 011 (69.3 %) | **1 011 (69.3 %)** | **1 007 (69.1 %)** |
+| decodes not in `jt9`'s list | | 8 | 8 | 10 |
+
+The M33 build with the i16 front end gives the host's messages slot by slot; the f32 front end loses 4 of 1 458 (0.3 points) and adds 2 decodes that `jt9` does not list. No allocation failure on any slot; peak heap max 295 KB in the 360 KB arena (RAM 512 KB); instructions per slot: f32 median 199 M, max 233 M; i16 median 225 M, max 263 M on the busy slots. **The integer front end is our deviation from WSJT-X (`sync8` is float), not a fidelity to keep**, so the f32 front end is the default here (about 12 % fewer instructions: the path is bound by compute, not memory); `FRONT=i16` is the other side. `run-slots.sh` compares with `embedded-p0 window`, which is our own i16 flow, not WSJT-X.
+
+**The recall here is 69.3 %, not the 71.8 % (961 of 1 338) recorded for the window path elsewhere**: this reference has 1 458 messages (the busy slots 1 056, where the 1 338 implies 936), and the options the earlier busy reference was made with are not known here. The two numbers are against different references and must not be compared. Not measured: time on a Pico 2, the second core.
 
 Not measured: a Pico 2's time (no board), the late path, CMSIS-DSP's q15 (SIMD) against this Rust i16 kernel (it could reverse the comparison), 60 slots with an
 f32 front end (one slot here).
