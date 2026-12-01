@@ -1,0 +1,391 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! The FT8 cells flow's window path (`CellsOptions::p0_window()`) on a Cortex-M33 (the RP2350's core) under QEMU's `mps2-an505`: does it build,
+//! does it decode what the host decodes, how much RAM does it keep, and how many instructions does it run. The slot is embedded as 8 kHz `i16`
+//! (`embedded-host`'s `embedded-slot8k`). Output goes to the semihosting console; the link fails if the image would not fit a Pico 2
+//! (`memory.x`: 512 KB of RAM, 4 MB of flash).
+//!
+//! No `std`. The FFTs `fft-extern` asks for are the library's own software ones: the f32 planner wraps `microfft`, the i16 one wraps
+//! `Plan2560Sc16` (the host port of the board's esp-dsp mixed-radix 256 x 10): **a pessimistic cost**, since a CMSIS-DSP kernel would be faster.
+#![no_std]
+#![no_main]
+
+extern crate alloc;
+
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::alloc::{GlobalAlloc, Layout};
+use core::sync::atomic::{AtomicUsize, Ordering};
+
+use cortex_m as _; // links `critical-section-single-core`, which `embedded-alloc` needs
+use cortex_m_rt::entry;
+use cortex_m_semihosting::{debug, hprintln};
+use embedded_alloc::LlffHeap as Heap;
+use mfsk_core::engine::dsp::fft_mixed_2560_sc16::Plan2560Sc16;
+use mfsk_core::engine::fft::{Fft, Fft16, FftPlanner, FftPlanner16};
+use mfsk_core::ft8::decode_block::{
+    CellTables, CellsOptions, CellsProducer, CellsWorker, Ft8BpScratch, Ft8Rate, GatedSearch,
+    gain_shift_for_peak, merge_cells_parts, rank_osd_attempts, search_cells,
+};
+use mfsk_core::msg::wsjt77::unpack77;
+use num_complex::{Complex, Complex32};
+
+/// The heap arena, in `.bss` (the linker script's RAM is the ceiling).
+/// `RP2350_HEAP_KB` (build time) sets the arena; the default fits the 512 KB build with room for `.bss`, the stack and the slot's tables.
+const HEAP_BYTES: usize = {
+    let kb = match option_env!("RP2350_HEAP_KB") {
+        Some(s) => {
+            let b = s.as_bytes();
+            let (mut i, mut n) = (0, 0usize);
+            while i < b.len() {
+                n = n * 10 + (b[i] - b'0') as usize;
+                i += 1;
+            }
+            n
+        }
+        None => 360,
+    };
+    kb * 1024
+};
+static mut HEAP_MEM: [u8; HEAP_BYTES] = [0; HEAP_BYTES];
+
+/// The allocator, counting: live bytes and the high-water mark (the peak heap is the number that decides whether it fits).
+struct Counting {
+    inner: Heap,
+}
+static LIVE: AtomicUsize = AtomicUsize::new(0);
+static F32_PLANNERS: AtomicUsize = AtomicUsize::new(0);
+static F32_FFTS: AtomicUsize = AtomicUsize::new(0);
+static I16_PLANNERS: AtomicUsize = AtomicUsize::new(0);
+static I16_FFTS: AtomicUsize = AtomicUsize::new(0);
+static PEAK: AtomicUsize = AtomicUsize::new(0);
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        let p = unsafe { self.inner.alloc(l) };
+        if !p.is_null() {
+            let now = LIVE.fetch_add(l.size(), Ordering::Relaxed) + l.size();
+            PEAK.fetch_max(now, Ordering::Relaxed);
+        }
+        p
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+        LIVE.fetch_sub(l.size(), Ordering::Relaxed);
+        unsafe { self.inner.dealloc(p, l) }
+    }
+}
+#[global_allocator]
+static ALLOC: Counting = Counting {
+    inner: Heap::empty(),
+};
+
+// ---- the FFTs `fft-extern` asks for -------------------------------------------------------------------------------------
+
+struct F32Fft {
+    len: usize,
+    inverse: bool,
+}
+impl Fft for F32Fft {
+    fn process(&self, buf: &mut [Complex32]) {
+        F32_FFTS.fetch_add(1, Ordering::Relaxed);
+        // microfft: in-place, power-of-two lengths, forward only. The inverse is conj - forward - conj (scaled by nothing: rustfft's own convention).
+        macro_rules! run {
+            ($f:path, $n:expr) => {{
+                let a: &mut [Complex32; $n] = buf.try_into().expect("len");
+                if self.inverse {
+                    for x in a.iter_mut() {
+                        x.im = -x.im;
+                    }
+                }
+                let _ = $f(a);
+                if self.inverse {
+                    for x in a.iter_mut() {
+                        x.im = -x.im;
+                    }
+                }
+            }};
+        }
+        match self.len {
+            32 => run!(microfft::complex::cfft_32, 32),
+            64 => run!(microfft::complex::cfft_64, 64),
+            128 => run!(microfft::complex::cfft_128, 128),
+            256 => run!(microfft::complex::cfft_256, 256),
+            512 => run!(microfft::complex::cfft_512, 512),
+            1024 => run!(microfft::complex::cfft_1024, 1024),
+            2048 => run!(microfft::complex::cfft_2048, 2048),
+            4096 => run!(microfft::complex::cfft_4096, 4096),
+            n => panic!("f32 FFT of length {n}: microfft takes powers of two"),
+        }
+    }
+    fn len(&self) -> usize {
+        self.len
+    }
+}
+struct P32;
+impl FftPlanner for P32 {
+    fn plan_forward(&mut self, len: usize) -> Box<dyn Fft> {
+        Box::new(F32Fft {
+            len,
+            inverse: false,
+        })
+    }
+    fn plan_inverse(&mut self, len: usize) -> Box<dyn Fft> {
+        Box::new(F32Fft { len, inverse: true })
+    }
+}
+#[unsafe(no_mangle)]
+pub extern "Rust" fn mfsk_core_make_default_fft_planner() -> Box<dyn FftPlanner> {
+    F32_PLANNERS.fetch_add(1, Ordering::Relaxed);
+    Box::new(P32)
+}
+
+struct F16_2560(Plan2560Sc16);
+impl Fft16 for F16_2560 {
+    fn process(&self, buf: &mut [Complex<i16>]) {
+        I16_FFTS.fetch_add(1, Ordering::Relaxed);
+        self.0.process(buf)
+    }
+    fn len(&self) -> usize {
+        2560
+    }
+}
+/// The same 2560-point transform as `Plan2560Sc16` (2560 = 256 x 10, natural order, total gain 1/256, rounded and clamped to i16), but the ten inner 256-point FFTs
+/// are microfft's **f32** instead of the library's i16 kernel: the front end's FFT in single precision, on a core that has an FPU. Everything else (the
+/// outer stage's twiddles and 10-point DFT, already f32 in the library) is the library's own `build_twiddles` / `fft_10`.
+struct F32Plan2560 {
+    tw: Box<[Complex32; 2560]>,
+}
+impl F32Plan2560 {
+    fn new() -> Self {
+        Self {
+            tw: mfsk_core::engine::dsp::fft_mixed_2560_sc16::build_twiddles(),
+        }
+    }
+}
+impl Fft16 for F32Plan2560 {
+    fn process(&self, buf: &mut [Complex<i16>]) {
+        I16_FFTS.fetch_add(1, Ordering::Relaxed);
+        const N1: usize = 256;
+        const N2: usize = 10;
+        // rows[n2][n1] = buf[10 * n1 + n2], as f32; the inner FFT of each row; divide by 256 (the i16 kernel's gain)
+        let mut m = alloc::vec![Complex32::new(0.0, 0.0); 2560];
+        let mut row = [Complex32::new(0.0, 0.0); N1];
+        for n2 in 0..N2 {
+            for n1 in 0..N1 {
+                let c = buf[N2 * n1 + n2];
+                row[n1] = Complex32::new(c.re as f32, c.im as f32);
+            }
+            let _ = microfft::complex::cfft_256(&mut row);
+            // microfft returns the spectrum in natural order; the i16 kernel's output after its bit reversal is natural order too
+            for k1 in 0..N1 {
+                m[n2 * N1 + k1] = row[k1] * (1.0 / 256.0) * self.tw[n2 * N1 + k1];
+            }
+        }
+        let mut col = [Complex32::new(0.0, 0.0); N2];
+        for k1 in 0..N1 {
+            for k2 in 0..N2 {
+                col[k2] = m[k2 * N1 + k1];
+            }
+            mfsk_core::engine::dsp::fft_mixed_2560_sc16::fft_10(&mut col);
+            for k2 in 0..N2 {
+                let c = col[k2];
+                let re = libm_round(c.re).clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+                let im = libm_round(c.im).clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+                buf[N1 * k2 + k1] = Complex::new(re, im);
+            }
+        }
+    }
+    fn len(&self) -> usize {
+        2560
+    }
+}
+/// `f32::round` without `std` (ties away from zero, as `f32::round`).
+fn libm_round(x: f32) -> f32 {
+    if x >= 0.0 {
+        (x + 0.5) as i32 as f32
+    } else {
+        (x - 0.5) as i32 as f32
+    }
+}
+
+struct P16;
+impl FftPlanner16 for P16 {
+    fn plan_forward(&mut self, len: usize) -> Box<dyn Fft16> {
+        assert_eq!(len, 2560, "the FT8 cells producer at 8 kHz asks for 2560");
+        if option_env!("RP2350_FRONT") == Some("f32") {
+            Box::new(F32Plan2560::new())
+        } else {
+            Box::new(F16_2560(Plan2560Sc16::new()))
+        }
+    }
+    fn plan_inverse(&mut self, _len: usize) -> Box<dyn Fft16> {
+        panic!("no inverse i16 FFT is used by the cells flow")
+    }
+}
+#[unsafe(no_mangle)]
+pub extern "Rust" fn mfsk_core_make_default_fft_planner_16() -> Box<dyn FftPlanner16> {
+    I16_PLANNERS.fetch_add(1, Ordering::Relaxed);
+    Box::new(P16)
+}
+
+// ---- the run ---------------------------------------------------------------------------------------------------------------
+
+static SLOT: &[u8] = include_bytes!("../qso3_busy_8k.raw");
+
+fn norm(s: &str) -> String {
+    s.split_whitespace()
+        .collect::<alloc::vec::Vec<_>>()
+        .join(" ")
+}
+
+/// `RP2350_BENCH=i16|f32`: N x the 256-point FFT that is the inner stage of `Plan2560Sc16` (10 of them per 2560-point FFT), in the library's i16 kernel or in
+/// microfft's f32, and nothing else: the instruction count of two runs differs by the cost of that kernel alone (the plugin counts the whole run).
+fn bench_kernel(which: &str, n: usize) {
+    use mfsk_core::engine::dsp::fft_sc16_r2::{bit_rev_sc16, fft2r_sc16, gen_w_r2_sc16};
+    match which {
+        "i16" => {
+            let w = gen_w_r2_sc16(256);
+            let mut row: Vec<Complex<i16>> = (0..256)
+                .map(|i| {
+                    Complex::new(
+                        ((i * 37) % 2000) as i16 - 1000,
+                        ((i * 91) % 2000) as i16 - 1000,
+                    )
+                })
+                .collect();
+            for _ in 0..n {
+                fft2r_sc16(&mut row, &w);
+                bit_rev_sc16(&mut row);
+                for x in row.iter_mut() {
+                    x.re = x.re.wrapping_add(1); // keep it from being the same work on the same data
+                }
+            }
+            hprintln!("bench i16 256-pt x {}: {}", n, row[3].re);
+        }
+        "f32" => {
+            let mut row = [Complex32::new(0.0, 0.0); 256];
+            for (i, x) in row.iter_mut().enumerate() {
+                *x = Complex32::new(
+                    ((i * 37) % 2000) as f32 - 1000.0,
+                    ((i * 91) % 2000) as f32 - 1000.0,
+                );
+            }
+            for _ in 0..n {
+                let _ = microfft::complex::cfft_256(&mut row);
+                row[0].re += 1.0;
+            }
+            hprintln!("bench f32 256-pt x {}: {}", n, row[3].re);
+        }
+        _ => {}
+    }
+}
+
+#[entry]
+fn main() -> ! {
+    unsafe {
+        let p = core::ptr::addr_of_mut!(HEAP_MEM) as *mut u8;
+        ALLOC.inner.init(p as usize, HEAP_BYTES);
+    }
+    if let Some(w) = option_env!("RP2350_BENCH") {
+        bench_kernel(w, 2000);
+        debug::exit(debug::EXIT_SUCCESS);
+        loop {}
+    }
+    // the slot's audio is in the heap and COUNTED: `CellsProducer::finish(&audio)` reads the whole slot from its start (the board keeps it in a slot buffer in PSRAM),
+    // so on a part with 520 KB of SRAM it is 240 KB of the budget at 8 kHz, not free.
+    let base = LIVE.load(Ordering::Relaxed);
+    PEAK.store(base, Ordering::Relaxed);
+    let audio: Vec<i16> = SLOT
+        .chunks_exact(2)
+        .map(|b| i16::from_le_bytes([b[0], b[1]]))
+        .collect();
+    hprintln!(
+        "slot: {} samples at 8 kHz; heap arena {} KB",
+        audio.len(),
+        HEAP_BYTES / 1024
+    );
+    // The board's window path (`m5stack-cores3-app/src/cells_pipeline.rs`), not `decode_block_cells_with`: that one builds the whole band in one call for the host.
+    // Here: ONE store of half-dB cells (172 224 B) made by a `CellsProducer` from the audio, the search over it, then `CellsWorker` decodes each candidate from it.
+    let which = option_env!("RP2350_PRESET").unwrap_or("window");
+    let options = if which == "late" {
+        CellsOptions::p0_late()
+    } else {
+        CellsOptions::p0_window()
+    };
+    let search = GatedSearch::new(200.0, 3000.0, 1.3, 30usize.max(options.max_cand));
+    let rate = Ft8Rate::Hz8000;
+    let peak_abs = audio.iter().map(|&x| (x as i32).abs()).max().unwrap_or(0);
+    let mut producer = CellsProducer::new(rate, &search, gain_shift_for_peak(peak_abs))
+        .expect("the cells producer runs at 8 kHz");
+    producer.finish(&audio);
+    let mark_producer = PEAK.load(Ordering::Relaxed) - base;
+    let part = search_cells(producer.store(), &search, producer.store().carrier_bins());
+    let list = merge_cells_parts(core::slice::from_ref(&part), &search, rate);
+    let mark_search = PEAK.load(Ordering::Relaxed) - base;
+    let tables = CellTables::new();
+    let mut cs: Box<[[Complex32; 8]; 79]> = alloc::vec![[Complex32::new(0.0, 0.0); 8]; 79]
+        .try_into()
+        .expect("79 x 8");
+    let mut bp = Box::new(Ft8BpScratch::new());
+    let mut worker = CellsWorker::new(&mut cs, &mut bp, &tables).with_options(&options);
+    worker.reserve_osd_work();
+    let depth = options.depth();
+    let mut out: Vec<mfsk_core::ft8::decode::DecodeResult> = Vec::new();
+    for (c, hs) in list.into_iter().take(options.max_cand) {
+        if let Some(f) = worker.decode_candidate_hs(producer.store(), &c, hs, depth, 0.25) {
+            out.push(f.res);
+        }
+    }
+    // The deferred OSD pass (the board's `Job::Osd`): the candidates whose BP staircase failed were queued by the worker; the best `k` of them are run for the OSD alone.
+    if let mfsk_core::ft8::decode_block::OsdOptions::Capped { k, .. } = options.osd {
+        let mut attempts = worker.take_osd_attempts();
+        let queued = attempts.len();
+        rank_osd_attempts(&mut attempts, k);
+        let mut got = 0;
+        for a in &attempts {
+            if let Some(f) = worker.run_osd_attempt(producer.store(), a, depth) {
+                out.push(f.res);
+                got += 1;
+            }
+        }
+        hprintln!(
+            "OSD pass: {} queued, the best {} run, {} decoded",
+            queued,
+            attempts.len(),
+            got
+        );
+    }
+    hprintln!(
+        "peak heap after the producer {} KB, after the search {} KB",
+        mark_producer / 1024,
+        mark_search / 1024
+    );
+    let peak = PEAK.load(Ordering::Relaxed) - base;
+    for d in &out {
+        if let Some(m) = unpack77(d.message77()) {
+            hprintln!("D {}", norm(&m));
+        }
+    }
+    hprintln!(
+        "FFT: f32 planner asked {} times, {} f32 FFTs run; i16 planner asked {} times, {} i16 (2560-point) FFTs run",
+        F32_PLANNERS.load(Ordering::Relaxed),
+        F32_FFTS.load(Ordering::Relaxed),
+        I16_PLANNERS.load(Ordering::Relaxed),
+        I16_FFTS.load(Ordering::Relaxed)
+    );
+    hprintln!(
+        "T {} decodes, peak heap {} bytes ({} KB), preset {}",
+        out.len(),
+        peak,
+        peak / 1024,
+        which
+    );
+    debug::exit(debug::EXIT_SUCCESS);
+    loop {}
+}
+
+#[panic_handler]
+fn panic(info: &core::panic::PanicInfo) -> ! {
+    hprintln!("PANIC: {}", info);
+    debug::exit(debug::EXIT_FAILURE);
+    loop {}
+}

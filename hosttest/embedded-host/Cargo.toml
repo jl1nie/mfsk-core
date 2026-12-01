@@ -38,6 +38,10 @@ path = "src/bin/embedded-cands.rs"
 required-features = ["fixed-point"]
 
 [[bin]]
+name = "embedded-slot8k"
+path = "src/bin/embedded-slot8k.rs"
+
+[[bin]]
 name = "embedded-p0"
 path = "src/bin/embedded-p0.rs"
 required-features = ["fixed-point"]

@@ -1,0 +1,25 @@
+[package]
+name = "rp2350-qemu"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+description = "The FT8 cells flow's window path on a Cortex-M33 (the RP2350's core) under QEMU: does it build, fit 512 KB of RAM, and what does it cost in instructions. Outside the workspace (embedded-poc)."
+
+[workspace]
+
+[dependencies]
+mfsk-core = { path = "../../mfsk-core", default-features = false, features = ["alloc", "ft8", "fft-extern", "cells-flow", "osd"] }
+cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
+cortex-m-rt = "0.7"
+cortex-m-semihosting = "0.6"
+embedded-alloc = "0.7"
+microfft = "0.6"
+num-complex = { version = "0.4", default-features = false }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+debug = 1
+panic = "abort"
