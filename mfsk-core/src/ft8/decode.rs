@@ -716,7 +716,7 @@ fn decode_frame_inner<Pol: MessagePolicy>(
     // SNR-calibration follow-up, 2026-08-10; see `apply_wsjtx_xsnr2`'s
     // doc comment for why `decode_block`/`.sic_early()`/`.sic_rounds()`
     // and this plain single-pass engine must agree on SNR).
-    #[cfg(all(feature = "fft-rustfft", feature = "std", not(feature = "fixed-point")))]
+    #[cfg(all(feature = "fft-rustfft", feature = "std"))]
     let sbase: alloc::vec::Vec<f32> = {
         let avg = crate::ft8::baseline::compute_baseline_spectrum(audio);
         crate::ft8::baseline::fit_baseline_band(&avg, freq_min, freq_max)
@@ -729,12 +729,9 @@ fn decode_frame_inner<Pol: MessagePolicy>(
     // means a result can fire via callback but not survive into the
     // returned `Vec`.
     let accept = |r: DecodeResult| -> Option<DecodeResult> {
-        #[cfg_attr(
-            not(all(feature = "fft-rustfft", feature = "std", not(feature = "fixed-point"))),
-            allow(unused_mut)
-        )]
+        #[cfg_attr(not(all(feature = "fft-rustfft", feature = "std")), allow(unused_mut))]
         let mut r = r;
-        #[cfg(all(feature = "fft-rustfft", feature = "std", not(feature = "fixed-point")))]
+        #[cfg(all(feature = "fft-rustfft", feature = "std"))]
         {
             let (xsig, nsync) =
                 crate::ft8::decode_block::compute_xsig_wsjtx(&r, audio, Some(&fft_cache));
@@ -1013,7 +1010,7 @@ fn sic_inner_passes_with_cache<Pol: MessagePolicy>(
         // (rectangular) is kept alive (not dropped early like before)
         // only for the `nsync` validity gate below — unrelated to the
         // xsig/xbase scale calibration.
-        #[cfg(all(feature = "fft-rustfft", feature = "std", not(feature = "fixed-point")))]
+        #[cfg(all(feature = "fft-rustfft", feature = "std"))]
         let sbase: alloc::vec::Vec<f32> = {
             let avg = crate::ft8::baseline::compute_baseline_spectrum(residual);
             crate::ft8::baseline::fit_baseline_band(&avg, freq_min, freq_max)
@@ -1040,10 +1037,7 @@ fn sic_inner_passes_with_cache<Pol: MessagePolicy>(
                 break;
             }
             budget.report.stages_run += 1;
-            #[cfg_attr(
-                not(all(feature = "fft-rustfft", feature = "std", not(feature = "fixed-point"))),
-                allow(unused_mut)
-            )]
+            #[cfg_attr(not(all(feature = "fft-rustfft", feature = "std")), allow(unused_mut))]
             let mut r = match process_candidate_with_scratch(
                 cand,
                 residual,
@@ -1083,7 +1077,7 @@ fn sic_inner_passes_with_cache<Pol: MessagePolicy>(
             }
             // `xsig` for the xsnr2 gate below — must run *before* the
             // subtract (see `compute_xsig_wsjtx`'s doc comment).
-            #[cfg(all(feature = "fft-rustfft", feature = "std", not(feature = "fixed-point")))]
+            #[cfg(all(feature = "fft-rustfft", feature = "std"))]
             let (xsig_wsjtx, nsync_wsjtx) =
                 crate::ft8::decode_block::compute_xsig_wsjtx(&r, residual, Some(&fft_cache));
             // Sequential subtract — clean residual for next candidate.
@@ -1126,7 +1120,7 @@ fn sic_inner_passes_with_cache<Pol: MessagePolicy>(
             // comment. Applied *before* `on_result` fires, matching the
             // same revoke-less-retract discipline `decode_block`'s own
             // driver already follows (issue #243).
-            #[cfg(all(feature = "fft-rustfft", feature = "std", not(feature = "fixed-point")))]
+            #[cfg(all(feature = "fft-rustfft", feature = "std"))]
             if !crate::ft8::decode_block::apply_wsjtx_xsnr2(&mut r, xsig_wsjtx, nsync_wsjtx, &sbase)
             {
                 continue;
@@ -1709,7 +1703,7 @@ fn decode_sniper_inner<Pol: MessagePolicy>(
     // `sbase`, same rationale as `decode_frame_inner`'s own (issue #253
     // SNR-calibration follow-up, 2026-08-10) — no subtract in this
     // engine either, one capture for the whole call suffices.
-    #[cfg(all(feature = "fft-rustfft", feature = "std", not(feature = "fixed-point")))]
+    #[cfg(all(feature = "fft-rustfft", feature = "std"))]
     let sbase: alloc::vec::Vec<f32> = {
         let avg = crate::ft8::baseline::compute_baseline_spectrum(audio);
         crate::ft8::baseline::fit_baseline_band(&avg, freq_min, freq_max)
@@ -1726,10 +1720,7 @@ fn decode_sniper_inner<Pol: MessagePolicy>(
     // `on_result`. Written once for the budgeted, parallel and
     // sequential arms below (#423; it was three copies).
     let one = |cand: &SyncCandidate| -> Option<DecodeResult> {
-        #[cfg_attr(
-            not(all(feature = "fft-rustfft", feature = "std", not(feature = "fixed-point"))),
-            allow(unused_mut)
-        )]
+        #[cfg_attr(not(all(feature = "fft-rustfft", feature = "std")), allow(unused_mut))]
         let mut r = process_candidate(
             cand,
             audio,
@@ -1743,7 +1734,7 @@ fn decode_sniper_inner<Pol: MessagePolicy>(
             PassCtx::FIRST.with_bp(StaircaseBp::FAITHFUL),
             crate::engine::pipeline::QsoFreqs::rx(Some(target_freq)).classify(cand.freq_hz),
         )?;
-        #[cfg(all(feature = "fft-rustfft", feature = "std", not(feature = "fixed-point")))]
+        #[cfg(all(feature = "fft-rustfft", feature = "std"))]
         {
             let (xsig, nsync) =
                 crate::ft8::decode_block::compute_xsig_wsjtx(&r, audio, Some(fft_cache.as_slice()));

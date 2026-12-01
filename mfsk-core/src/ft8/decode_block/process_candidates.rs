@@ -389,7 +389,6 @@ fn decode_block_multipass<S: AudioSample>(
         // `fill_symbol_spectra` already computes for LLR, per
         // `compute_baseline_spectrum`'s doc comment on why the two
         // must be paired.
-        #[cfg(not(feature = "fixed-point"))]
         let sbase: AllocVec<f32> = {
             let avg = crate::ft8::baseline::compute_baseline_spectrum(work.as_slice());
             crate::ft8::baseline::fit_baseline_band(&avg, freq_min, freq_max)
@@ -501,7 +500,6 @@ fn decode_block_multipass<S: AudioSample>(
                 // signal yet. See `compute_xsig_wsjtx`'s doc comment for
                 // why this needs the `cd0`/per-symbol-FFT pipeline rather
                 // than `compute_spectrogram`'s rectangular one.
-                #[cfg(not(feature = "fixed-point"))]
                 let (xsig_wsjtx, nsync_wsjtx) =
                     compute_xsig_wsjtx(&r, work.as_slice(), fft_cache.as_deref());
 
@@ -527,15 +525,11 @@ fn decode_block_multipass<S: AudioSample>(
                 // decode→gate→return atomicity exactly, not just
                 // approximating it at pass granularity.
                 //
-                // xsnr2/xbase post-process is f32-only. Fixed-point
-                // Spectrogram cells are quantised post `>> FP_SPEC_SHIFT`,
-                // putting many noise cells at u16 zero — `fit_baseline`'s
-                // `log10(p.max(1e-30))` then produces sbase ≈ -250 dB and
-                // xsnr2 explodes. The original adjacent-tone SNR from
-                // `process_candidates_into` (compute_snr_db) is already
-                // on a sensible scale, so leave it untouched on the
-                // fixed-point path.
-                #[cfg(not(feature = "fixed-point"))]
+                // Every build of this loop has `fft-rustfft` (the function is gated on it), `fixed-point` included: `sbase` comes from the audio
+                // (`compute_baseline_spectrum`) and `xsig` from the per-symbol-FFT pipeline, both f32, neither from the `u16` spectrogram cells. An earlier
+                // version of this comment said fixed-point cells put `sbase` near -250 dB and xsnr2 "explodes": that was the design that took `sbase`
+                // from the spectrogram; the cfg that followed it (and left `fixed-point` on the adjacent-tone SNR) went in S3 of
+                // `docs/notes/FIXED_POINT_DECOUPLING_PLAN.md`. The boards never compile this body (`fft-extern`, no `fft-rustfft`: the other one below).
                 if !apply_wsjtx_xsnr2(&mut r, xsig_wsjtx, nsync_wsjtx, &sbase) {
                     continue;
                 }
@@ -710,10 +704,9 @@ pub fn xsnr2_db_simple(spec: &Spectrogram, result: &DecodeResult, cell_scale: f3
 ///
 /// Falls back to `FT8_SNR_FLOOR_DB` if the ratio degenerates.
 ///
-/// f32-only — fixed-point spectrograms quantise to u16, putting noise
-/// cells at zero and breaking the `log10` baseline; see the comment
-/// block at the `retain_mut` caller for the full rationale.
-#[cfg(all(feature = "fft-rustfft", not(feature = "fixed-point")))]
+/// `sbase` is the audio's own baseline (`compute_baseline_spectrum`), f32 whatever the build; the `u16` spectrogram of a `fixed-point`
+/// build is not read here (`FIXED_POINT_DECOUPLING_PLAN.md` S3).
+#[cfg(feature = "fft-rustfft")]
 fn recompute_snr_xsnr2(freq_hz: f32, xsig: f32, sbase: &[f32], df: f32) -> f32 {
     let bin = (freq_hz / df).round() as i32;
     let bin = bin.clamp(0, sbase.len() as i32 - 1) as usize;
@@ -757,7 +750,7 @@ fn recompute_snr_xsnr2(freq_hz: f32, xsig: f32, sbase: &[f32], df: f32) -> f32 {
 /// confirmed by a real production consumer (WebFT8) seeing visibly
 /// different SNR for the same signal depending on which entry point it
 /// called.
-#[cfg(all(feature = "fft-rustfft", not(feature = "fixed-point")))]
+#[cfg(feature = "fft-rustfft")]
 pub(crate) fn compute_xsig_wsjtx(
     result: &DecodeResult,
     audio: &[i16],
@@ -835,7 +828,7 @@ pub(crate) fn compute_xsig_wsjtx(
 /// -25.0` test, and let exactly the phantoms the gate was designed to
 /// catch slip through (the qso3_busy phantoms named in issue #63's
 /// body).
-#[cfg(all(feature = "fft-rustfft", not(feature = "fixed-point")))]
+#[cfg(feature = "fft-rustfft")]
 pub(crate) fn apply_wsjtx_xsnr2(
     result: &mut DecodeResult,
     xsig: f32,

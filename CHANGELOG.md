@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### `fft-rustfft` + `fixed-point` builds: FT8 reports WSJT-X's xsnr2 SNR and applies its gate again (host; **behaviour change** for `Decoder<Ft8>` and the host's `decode_block*` there)
+
+- **What**: `fixed-point` compiled `sbase` / `xsig` / xsnr2 and the gate out of the faithful `Decoder<Ft8>` and of `decode_block*`'s loop; in a build that has `fft-rustfft` they run again (step S3 of `FIXED_POINT_DECOUPLING_PLAN.md`). Affects only a host `fixed-point` + `fft-rustfft` build: no board and not `hosttest/embedded-host` (neither enables `fft-rustfft`), and not the default `full` build; a host user of `fixed-point` counts for the minor-release rule of plan section 3.
+- **Measured**: `ft8_real_recordings_vs_jt9` in `full,fixed-point`: failing 21 -> 12 of 24, none new. The xsnr2 SNR value fixes eight recordings (SNR rows over 4 dB off `jt9`'s: 229 -> 0); the gate drops one phantom (unattested extras 7 -> 6) and no real decode; recall unchanged (393 of 402: S5's class C). `full` unchanged (24 / 24), the T3 rows and the `fixed-point` floors pass unchanged.
+
 ### FT4 cells P0: `nsync` gate 11 -> 10 (library + CoreS3)
 
 - **What**: `Ft4CellsOptions::p0().nsync_gate` 11 to 10 (the board takes `p0()`). **Why**: the same replay gave 13 or 14 decodes by the SIM's alignment; the missing `W9JA PY2APK RRR` is a candidate the ladder decodes every time, lost at `nsync` 10-11 against the gate.

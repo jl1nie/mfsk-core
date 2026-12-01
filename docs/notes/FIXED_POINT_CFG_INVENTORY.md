@@ -39,7 +39,7 @@ were this 393-of-402 variant, not the host's pipeline. Which of the class-D swit
 | site | with the feature | without | the faithful pipeline reaches it through |
 |---|---|---|---|
 | `process_candidates.rs:1274` / `:1306` `bp_step_select` | **normalised min-sum** (`bp_decode_nms_with_scratch`, `NMS_ALPHA`), generic over `LlrScalar` | **sum-product** (`BpKind::SumProduct`, `bpdecode174_91`'s), f32; `MFSK_BP_KIND=nms` switch | `process_one_candidate_inner` (every BP step of the staircase) |
-| `process_candidates.rs:392, 477, 504, 538, 716, 760, 838`; `decode.rs` 10 sites (around 719-748, 1016-1131, 1712-1750) | no `sbase` (Nuttall baseline), no `compute_xsig_wsjtx` / `apply_wsjtx_xsnr2`: **neither the WSJT-X SNR nor its xsnr2 gate** | both | every single pass and SIC round of `ft8::decode` |
+| `process_candidates.rs:716, 760, 838` (the definitions) and `:392, 504, 538` (the call sites in `decode_block_multipass`: **the host's `decode_block*` entries**, not `ft8::decode`; the boards compile the other body); `decode.rs` 10 sites (around 719-748, 1016-1131, 1712-1750: `ft8::decode`) | no `sbase` (Nuttall baseline), no `compute_xsig_wsjtx` / `apply_wsjtx_xsnr2`: **neither the WSJT-X SNR nor its xsnr2 gate** | both | `ft8::decode`'s every single pass and SIC round, and the host's `decode_block*` |
 | `params.rs:25, 27` `NSTEP`, `types.rs:69, 71` `NSTEP`, `types.rs:223, 227` `Ft8Rate::nstep` (`nstep-half`) | NSPS/2 (960): half the coarse search's time resolution | NSPS/4 (480), `sync8.f90`'s | `compute_spectrogram` / `coarse_sync` |
 | `coarse_sync.rs:565, 570` (`nstep-half`) | `jstrt`, `jz` rounded | truncated, `- 1` (WSJT-X) | `coarse_sync` |
 | `coarse_sync.rs:1597, 1599` (`nstep-half`) | test constant: the grid's rows (184 / 372) | | test only |
@@ -49,6 +49,7 @@ lets the 7 unattested extras through. **Refuted for the BP (2026-11-30, after th
 and min-sum (`MFSK_BP_KIND=nms`) give the same rows bit for bit on the 22 recordings in **both** builds (408 in `full`, 403 in
 `full,fixed-point`; the sum-product arm was seen to be reached). The difference is the step, the xsnr2 gate and class C (the
 faithful spectrogram is `u16` under `fixed-point`), not yet apportioned.
+**After S3 (2026-11-30)**: with the xsnr2 SNR and gate back under `fixed-point`, T1 fails 12 of 24 (21 before) and the unattested extras are 6 (7 before). A per-recording count on all 22 recordings (a reviewer's scratch test) apportions it: the SNR rows more than 4 dB off `jt9`'s go from 229 to 0 and fix eight recordings; the gate removes one phantom and no real decode; recall (393 of 402) does not move. The rest is the step and class C (S5), not yet apportioned between them.
 
 ### Class C: representation chosen crate-wide
 
