@@ -664,7 +664,7 @@ fn search_impl<A: PcmSource>(
     (found, store)
 }
 
-/// [`coarse_sync_gated`](super::coarse_sync_gated)'s candidates at `Hz8000` in the `fixed-point` build (`Ft8Rate::coarse_ft8lib`: the
+/// [`coarse_sync_gated`](super::coarse_sync_gated)'s candidates at `Hz8000` in the `old-s3-flow` build (`Ft8Rate::coarse_ft8lib`: the
 /// same list, the same order) **and the cells the search scored**, as a [`HalfDbCells`]: what a flow that reads the symbols from the cells
 /// instead of a per-candidate DFT needs. `None` at any other rate. The audio is read forward `bands` times (the cells are made a band of
 /// carriers at a time) plus once for the slot's peak; the candidates do not depend on `bands`, and neither do the cells.

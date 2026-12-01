@@ -1522,7 +1522,7 @@ impl Default for LowMem {
 ///
 /// The audio comes from a [`PcmSource`](crate::engine::source::PcmSource) (a slot in memory is
 /// [`SliceSource`](crate::engine::source::SliceSource)): the form the radio needs, where the slot is on the SD card
-/// and is never held. The reads are all forward sweeps of the source: one for the fixed-point build's gain,
+/// and is never held. The reads are all forward sweeps of the source: one for the `old-s3-flow` build's gain,
 /// one per coarse band, one per group of candidates (`LowMem::group`); nothing else touches the audio, because
 /// the candidates are refined (`ft8b.f90`'s stages A-C, [`fine_refine_3stage`]) and decoded from their 200 Hz
 /// basebands (`hosttest/embedded-host/tests/embedded_budget.rs` pins the count and the bytes).
@@ -1535,7 +1535,7 @@ impl Default for LowMem {
 /// `LowMem::coarse_bands` changes memory and time only: the decodes are the same for any number of bands.
 ///
 /// `rate` is the audio's ([`Ft8Rate`]): `Hz8000` reads a radio's 8 kHz as it is, with no resample to 12 kHz in front
-/// (a divergence from WSJT-X, which is 12 kHz only; in the `fixed-point` build it runs on the 2560-point 16-bit plan, with the Hann coarse frame of `Ft8Rate::coarse_hann_2t`).
+/// (a divergence from WSJT-X, which is 12 kHz only; in the `old-s3-flow` build it runs on the 2560-point 16-bit plan, with the Hann coarse frame of `Ft8Rate::coarse_hann_2t`).
 ///
 /// [`fine_refine_3stage`]: crate::ft8::refine_fine::fine_refine_3stage
 #[cfg_attr(not(feature = "internal-testing"), allow(dead_code))]

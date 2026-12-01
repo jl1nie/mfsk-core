@@ -13,7 +13,7 @@ A="$W/icap-sdk/apps/ft8"; C="$W/icap-sdk/apps/digi-common"; SDK="$W/icap-sdk"
 
 # 1. the 8 kHz audio both sides read, and the cells-side test binary
 export CELLS_DUMP_DIR="$W"
-BIN=$(cd "$ROOT" && cargo test -p mfsk-core --release --features full,internal-testing,fixed-point --test cells_flow_host_reference --no-run --message-format=json 2>/dev/null \
+BIN=$(cd "$ROOT" && cargo test -p mfsk-core --release --features full,internal-testing,fixed-point,old-s3-flow --test cells_flow_host_reference --no-run --message-format=json 2>/dev/null \
   | python3 -c 'import sys,json
 for l in sys.stdin:
     try: m=json.loads(l)

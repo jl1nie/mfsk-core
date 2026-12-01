@@ -159,7 +159,7 @@ API ガイドの全体は [`docs/reference/LIBRARY.ja.md`](https://github.com/jl
 | `parallel` | ✓ | Rayon による候補の並列処理 |
 | `fft-rustfft` | ✓ | ホスト用 FFT バックエンド(`rustfft`、`std` が必要) |
 | `fft-extern` | | 呼び出し側が用意する FFT(esp-dsp、CMSIS-DSP など)、`no_std` 向け |
-| `fixed-point` | | 組み込み用の整数パイプライン([`EMBEDDED.ja.md`](https://github.com/jl1nie/mfsk-core/blob/main/docs/reference/EMBEDDED.ja.md)) |
+| `fixed-point` | | cells flow: FT8 / FT4 を 8 kHz で半 dB のセルから。加法的([`EMBEDDED.ja.md`](https://github.com/jl1nie/mfsk-core/blob/main/docs/reference/EMBEDDED.ja.md))。ボードの旧い整数フローは `old-s3-flow`(非推奨) |
 | `full` | | 全プロトコル、`uvpacket`、`packet-bytes`、`serde`、`parallel`、`fft-rustfft` |
 
 ## プラットフォーム

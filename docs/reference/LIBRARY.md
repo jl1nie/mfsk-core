@@ -3080,7 +3080,9 @@ justified it. The summary here covers what a Rust host consumer needs;
 | `fft-rustfft` | on | host FFT backend |
 | `fft-extern` | off | the final binary supplies `mfsk_core_make_default_fft_planner`. See `engine::fft` |
 | `dotprod-extern` | off | likewise for `mfsk_core_dotprod_f32` |
-| `fixed-point` | off | the numeric path embedded ships. **Implies `nstep-half`, and must** |
+| `fixed-point` | off | **the cells flows** (= `cells-flow`, since 2026-12-01): FT8 / FT4 decoded at 8 kHz from half-dB cells, with the integer front end they read. **Additive**: `full,fixed-point` keeps every function and result of `full`. It used to be the embedded numeric path (the `u16` spectrogram): that is `old-s3-flow` now |
+| `cells-flow` | off | what `fixed-point` is (the name an application asks for); additive |
+| `old-s3-flow` | off | **deprecated** (to go with the old S3 flow, `docs/notes/PROFILES.md` section 9): the old S3 flow's `u16` spectrogram, `i16` DFT and sliding sums, and at 8 kHz its other windows and search in `coarse_sync_gated` / `decode_block_low_mem` / the Goertzel. **Not additive.** Implies `nstep-half` and `cells-flow`. The boards name it beside `fixed-point` |
 | `serde` | off | `Serialize`/`Deserialize` on the public result types |
 | `instrument` | off | the 22 process-global counters of `wspr::instrument` and `fec::conv::fano::instrument`; the embedded WSPR benchmarks and two tests read them. Not in `full` |
 | `internal-testing` | off | adds `mfsk_core::__internal`, which re-exports crate-private engine internals for the crate's own tests and the embedded builds (no semver promise). Nothing else changes: every other path is the same with or without it. Deliberately **not** in `full` |
@@ -3091,11 +3093,11 @@ Flags that bite:
   Without it, `cargo clippy --all-targets --features full` reports
   `E0603` private-item errors in `fst4_sweep` / `ft4_sweep` /
   `fst4_wsjtx_samples`. That is a missing flag, not a regression.
-- **`fixed-point` implies `nstep-half`.** Decoupled, host fixed-point
+- **`old-s3-flow` implies `nstep-half`** (it was `fixed-point` until 2026-12-01). Decoupled, a host build of the old flow
   ran a different time grid (NSTEP=NSPS/4) from embedded (NSPS/2) and
   produced a completely different candidate ranking on the same WAV —
   4 vs 7 decodes on `qso3_busy` single-pass. The point of host
-  fixed-point is to simulate embedded faithfully.
+  `old-s3-flow` is to simulate the boards faithfully.
 - **`wspr-ddc` and `wspr-ddc-cascade` are mutually exclusive** —
   `compile_error!` in `decode_scan_inner`. They swap WSPR's channelizer
   from the reference whole-slot FFT to the streaming down-converter

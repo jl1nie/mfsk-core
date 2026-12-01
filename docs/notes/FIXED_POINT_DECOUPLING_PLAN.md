@@ -95,8 +95,8 @@ compile-time assertion (`const _: () = assert!(...)`) that `SpecCell` is `f32` w
 
 **S5 revised 2026-12-01 (a reviewer's finding, and the owner's decisions).** (1) **`cells-flow` was not additive**: S5a keyed two 8 kHz choices (`symbol_hann_2t`, the `ft8_lib` branch of
 `coarse_sync_gated`) to `any(cells-flow, old-s3-flow)`, on the reading that both flows share them; the cells flow reads its symbols from the half-dB cells, never calls the Goertzel, and has its own
-search entries (`coarse_sync_gated_cells`, `search_cells`), so both belong to `old-s3-flow`. With them re-keyed, the whole suite in `full,cells-flow` passes every test `full` passes (1 442;
-`ft8_rate_8k` had failed one of 8). The guard that let it through was a *selected list* of tests run under `cells-flow` (T1 and the cells files): it is the whole suite now (pre-push, and its
+search entries (`coarse_sync_gated_cells`, `search_cells`), so both belong to `old-s3-flow`. With them re-keyed, the whole suite in `full,cells-flow` passes every test `full` passes (1 530 results in `full`, 1 615 in `full,cells-flow`;
+`ft8_rate_8k` had failed one of 8; the intermediate whole-suite run had failed `coarse_lib::the_cells_search_returns_the_gated_candidates`, an old-flow property, now gated). The guard that let it through was a *selected list* of tests run under `cells-flow` (T1 and the cells files): it is the whole suite now (pre-push, and its
 own CI job), and the tests keyed on `fixed-point` for the old flow's expectations (17 files) are keyed on `old-s3-flow`. (2) **`fixed-point = ["cells-flow"]`** and **`old-s3-flow` is deprecated** (owner, 2026-12-01: so that
 `mfsk-serve` can ask for `fixed-point` and get the cells flows without the old flow's number type; the old flow goes with `PROFILES.md` section 9, D6 / D7): the four board crates and
 `embedded-shared` name `old-s3-flow` beside `fixed-point` (the decodes are bit for bit as before), `embedded-host`'s `fixed-point` keeps meaning the boards' build. The two Goertzel `_at` entries

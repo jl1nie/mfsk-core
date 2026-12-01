@@ -166,7 +166,7 @@ The full API guide is [`docs/reference/LIBRARY.md`](https://github.com/jl1nie/mf
 | `parallel` | ✓ | Rayon-parallel candidate processing |
 | `fft-rustfft` | ✓ | host FFT backend (`rustfft`, needs `std`) |
 | `fft-extern` | | caller-supplied FFT (esp-dsp, CMSIS-DSP, …) for `no_std` |
-| `fixed-point` | | the embedded integer pipeline ([`EMBEDDED.md`](https://github.com/jl1nie/mfsk-core/blob/main/docs/reference/EMBEDDED.md)) |
+| `fixed-point` | | the cells flows: FT8 / FT4 at 8 kHz from half-dB cells; additive ([`EMBEDDED.md`](https://github.com/jl1nie/mfsk-core/blob/main/docs/reference/EMBEDDED.md)). The boards' old integer flow is `old-s3-flow` (deprecated) |
 | `full` | | every protocol, `uvpacket`, `packet-bytes`, `serde`, `parallel`, `fft-rustfft` |
 
 ## Platforms

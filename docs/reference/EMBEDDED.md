@@ -67,7 +67,8 @@ embedded-friendly integer path **with no duplicated code**:
   `bp_decode_generic_nms<P, T>` — all take the scalar types as
   generic parameters; one monomorphisation per `(P, S, T)` triple.
 
-The `fixed-point` Cargo feature just **swaps which scalar types the
+**Since 2026-12-01 `fixed-point` is the cells flows** (`cells-flow`, additive); the number-type swap described here is **`old-s3-flow`** (deprecated; the boards
+name it beside `fixed-point`). The `old-s3-flow` Cargo feature just **swaps which scalar types the
 protocol glue picks**; the generic body is unchanged. This means the
 embedded port shares 99 % of its code with the host build — bug fixes
 and optimisations land once and apply everywhere.
@@ -94,7 +95,7 @@ and optimisations land once and apply everywhere.
 | LDPC BP NMS (`fec::ldpc::bp`) | `LlrScalar` | ✅ via **`fixed-point-llr`** — a separate, opt-in feature since #349; on an LX7 the i16 loop measures 0.85× f32 |
 | LLR computation (`engine::llr`) | `SpecScalar` × `LlrScalar` | ✅ via `fixed-point` (spectra) × `fixed-point-llr` (LLR type) |
 | BP scratch pool (`BpScratch<P, T>`) | `LdpcParams` × `LlrScalar` | ✅ — works for FT8 LDPC(174,91) and FST4/uvpacket LDPC(240,101) |
-| FT8 spectrogram + DFT (`ft8::decode_block`) | `SpecScalar` × `AudioSample` | ✅ via `fixed-point` |
+| FT8 spectrogram + DFT (`ft8::decode_block`) | `SpecScalar` × `AudioSample` | ✅ via `old-s3-flow` |
 | WSPR (`wspr::decode`, `wspr::ddc`) | — | ❌ — runs plain host f32 on embedded too, via `fft-extern`; never needed the integer path. See [WSPR on embedded](#wspr-on-embedded) below. |
 | **FT4** | (host f32 only) | ❌ — and it does not need to be. FT4 routes through the generic `engine::pipeline`, like FST4; `fixed-point` would be a no-op on that path, and on LX7 it measured *slower* than f32 anyway (issue #198). It now **builds and decodes on hardware** — see [Per-protocol embedded status](#per-protocol-embedded-status). |
 | **Q65 / JT9 / JT65** | (host f32 only) | ❌ — they build under `alloc,<mode>,fft-extern` since #390, but nothing embedded drives them yet: no fixed-point path, no app |
@@ -189,7 +190,7 @@ mfsk-core = { version = "0.16", default-features = false, features = [
 ] }
 ```
 
-**`fixed-point` implies `nstep-half`** (since 0.6.4): the embedded
+**`old-s3-flow` implies `nstep-half`** (it was `fixed-point` until 2026-12-01; since 0.6.4): the embedded
 build uses NSTEP = NSPS/2 = 960 samples per spectrogram column,
 whereas the host default is the WSJT-X-faithful NSPS/4 = 480. The
 two features were always co-enabled on every embedded target in
@@ -212,8 +213,9 @@ Feature reference:
 | `alloc` | `extern crate alloc` + Vec / Box. | All decode paths. |
 | `fft-extern` | FFT backend via `mfsk_core_make_default_fft_planner` extern fn (and the i16 variant `_planner_16`). | Any embedded target. |
 | `fft-rustfft` | rustfft as the FFT backend. | Host only. |
-| `fixed-point` | Embedded integer pipeline: u16 spectrogram + i16 internal DFT. Implies `nstep-half`. **No longer implies the Q11i16 LLR/BP hot loop** — that is `fixed-point-llr`, opt-in since #349, because on an LX7 the i16 BP measures 0.85× f32 (22 813 vs 19 456 µs) and what `fixed-point` actually defends is the spectrogram's 702 → 351 KB. (Was `Q3i8` in 0.5.x — 0.6.2 widened the LLR to `Q11i16` because host fixed-point + rustfft hit 16/18 on `qso3_busy.wav` with f32 but only 9/18 with `Q3i8`; the resolution step was the recall ceiling, not anything DSP-side. `Q3i8` stays in `engine::scalar` for the comparison path.) | Any embedded target — close to host f32 recall (1/2048 LSB LLR resolution), halved PSRAM bandwidth, ~12 KB BP scratch (Q11i16, post-0.6.2). |
-| `nstep-half` | NSTEP = NSPS/2 (vs WSJT-X-faithful NSPS/4) for the spectrogram column rate. | Auto-enabled by `fixed-point`. Don't enable independently on a host build unless you're explicitly simulating the embedded path. |
+| `fixed-point` | The cells flows (= `cells-flow`): FT8 / FT4 at 8 kHz from half-dB cells. **Additive** (2026-12-01). Before that it was the embedded integer pipeline, which is now `old-s3-flow`. Does **not** imply the Q11i16 LLR/BP hot loop (`fixed-point-llr`, opt-in since #349). | Any embedded target; an application that wants the cells flows beside the faithful pipeline. |
+| `old-s3-flow` | **Deprecated.** The old S3 flow: u16 spectrogram + i16 internal DFT, the sliding sums, and at 8 kHz other windows and another search in the public 8 kHz entries. Implies `nstep-half` and `cells-flow`. **Not additive.** | The boards (StickS3, Core2, CoreS3), with `fixed-point`. |
+| `nstep-half` | NSTEP = NSPS/2 (vs WSJT-X-faithful NSPS/4) for the spectrogram column rate. | Auto-enabled by `old-s3-flow`. Don't enable independently on a host build unless you're explicitly simulating the embedded path. |
 | `parallel` | Rayon-parallel candidate processing. | Host only. Always off on embedded (no `std::thread`). |
 | `profile-coarse` | Always emits coarse_sync sub-stage timings to stderr. | Diagnosis only. |
 | `osd` | FT8's OSD fallback in a build without `fft-rustfft` (with it, OSD is always there). Without it `DecodeDepth::osd` is **ignored without an error**: check `ft8::decode_block::osd_available()`, a `const fn`, in a compile-time assert. | A board that wants OSD in stage 3. **OSD needs about 25 KB of stack** (measured from the ELF's static frames: `process_candidates_into_with_cs_scratch_tuned` 9.6 KB, `osd_strategy::try_fallback` 5.2 KB, `osd_npre` 10.3 KB), so the CoreS3's 16 KB `dsp_worker` and main stacks must be raised first (`S3_GATE_OSD_ABLATION.md`). |
