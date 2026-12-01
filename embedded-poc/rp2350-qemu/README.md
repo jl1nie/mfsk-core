@@ -78,5 +78,7 @@ Late path, 499.7 M instructions: the incremental subtraction (`ResidualSource`, 
 
 Measured, instruction counts (deterministic): `-C target-cpu=cortex-m33` in `.cargo/config.toml`: window path 217.7 M -> 209.7 M (-3.7 %), late path 499.7 M -> 495.0 M (-0.9 %), the same decodes (kept). **Did not help**: precomputing the ten twiddles of `fft_10` (it evaluates ten `cos` and ten `sin` per call; I expected about 47 M and measured 0.2 M: the loop's constants are folded at compile time on this target; not kept). No cheap win is left in the build; what remains is the loops themselves (the subtraction's inner loop, BP) and the second core.
 
+**The subtraction's loops, rewritten to run a zone at a time (`ft8dec_sic`, same results bit for bit)**: late path 495.0 M -> **427.6 M** instructions on `qso3_busy` (-13.6 %); over 64 slots the median 600 M -> **488 M**, the worst 665 M -> **532 M**, no PANIC, the M33 decode sets identical; the window path is untouched (209.7 M). The same change on armv7 (QEMU user mode, 3 slots, the `full` host build) -8.8 to -9.7 %, on x86-64 (valgrind) -9.0 %, with the decodes' message, frequency, DT and SNR identical as bits (`mfsk-core/examples/sic_probe.rs`, 60 slots).
+
 Not measured: a Pico 2's time (no board), the late path, CMSIS-DSP's q15 (SIMD) against this Rust i16 kernel (it could reverse the comparison), 60 slots with an
 f32 front end (one slot here).
