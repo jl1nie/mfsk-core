@@ -179,6 +179,18 @@ The cells rows beyond the first two are the least certain (the SIC's passes were
 - **Ratios between the pipelines** on AArch64: `p0_window` is 1/4.6 of faithful Fast; `band_bb` 3 passes is 2.1 times its 1 pass; `low_mem` 30 candidates is 1.35 times 15.
 - **Not measured**: the same script on the Ryzen 9 (the x86 column is the table's); a 32-bit ARM core; the decodes (this run is for cost).
 
+**Instruction counts on 32-bit ARM, no NEON, under QEMU (measured 2026-12-01, `qso3_busy`, `armv7-unknown-linux-gnueabihf`, `RAYON_NUM_THREADS=1`).** The same binary (`pi3_sweep`) and the same slot for every row, so the ratios are between flows, not between machines; a count is **instructions, not time**, and QEMU user-mode models no core (an armv7 board's cycles per instruction are not known).
+
+| flow (`pi3_sweep` config) | M instructions a slot | against `cells:p0_window` | recall, 60 slots (1 338 references) |
+|---|---:|---:|---:|
+| faithful Fast (`fast:full`) | 3 057 | 9.8 x | n/a here |
+| faithful Normal (`normal:full`) | 11 116 | **35.7 x** | 97.0 % |
+| faithful Deep (`deep:full`) | 19 924 | 64 x | 98.7 % |
+| cells window path (`cells:p0_window`) | **311** | 1 | 73.4 % (982) |
+| cells late path (`cells:p0_late`) | 590 | 1.9 x | 87.6 % (1 172) |
+
+On an Apple M5 (NEON) the faithful Normal run is 4 039 M, so the same ratio there is about 15 x: the faithful pipeline is the one NEON helps, which is the 2.7 times of the class-2 row above. **How**: cross-build `pi3_sweep` (`cargo build --release --target armv7-unknown-linux-gnueabihf -p mfsk-core --features full,cells-flow,internal-testing --example pi3_sweep`, linker `arm-linux-gnueabihf-gcc`), run it under `qemu-arm -L /usr/arm-linux-gnueabihf -plugin libinsncount.so` (`embedded-poc/rp2350-qemu/tools/insncount.c`, `qemu-plugin.h` of the same QEMU release) with one slot and with two copies of it, and take the difference, so the process start and the FFT planning drop out. The recall column is `docs/notes/FT8_WINDOW_AND_COARSE_DESIGN.md` and `embedded-poc/rp2350-qemu/README.md` (the 22 recordings and ft8_lib's 38 busy slots, message text only). Not measured: faithful Normal on the Cortex-M33 firmware (it needs the host FFT), an armv7 board.
+
 ## 9. Replacing the old S3 flow wholesale
 
 Decision of the owner (2026-11-27): the old S3 flow (12 kHz spectrogram, `sync8`, fine sync, Goertzel stage 3, `dual_core.rs`, `decode_pipeline.rs`) is replaced by the cells flow, not kept beside it, because the cells flow is already faster (312 against 423 M
