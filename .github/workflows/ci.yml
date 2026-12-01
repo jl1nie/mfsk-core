@@ -177,6 +177,7 @@ jobs:
               - '.github/workflows/**'
               - 'bindings/**'
               - 'mfsk-ffi/**'
+              - 'mfsk-ffi-abi/**'
             ft8:
               - '.github/workflows/**'
               - 'mfsk-core/Cargo.toml'
@@ -712,6 +713,10 @@ jobs:
     # push-to-main rationale.
     # `hosttest` beside `src`: this job also runs
     # `mfsk-app-shared-hosttest`, whose sources are not under `src`.
+    # This job also carries the apps' tests (skimmer-core, sdr-io, mfsk-serve, app-shared): they run as before. The C ABI's own
+    # steps (build, header checks, mfsk-ffi tests, C++ driver, mobile) run only when the ABI or a binding changes (2026-12-02, on a
+    # push too): a library change that breaks the ABI's build is caught by clippy / the workspace tests, and `release.yml` runs
+    # `cargo test -p mfsk-ffi` before it publishes.
     if: >-
       github.event_name == 'push'
       || needs.changes.outputs.src == 'true'
@@ -752,6 +757,7 @@ jobs:
         run: cargo test -p mfsk-serve --release
 
       - name: Build mfsk-ffi
+        if: needs.changes.outputs.bindings == 'true'
         run: cargo build -p mfsk-ffi --release
 
       # The build above regenerates `include/mfsk.h` into the source tree,
@@ -761,6 +767,7 @@ jobs:
       # compiles against the freshly-regenerated copy in the runner's
       # checkout, never the committed one.
       - name: Committed headers are current
+        if: needs.changes.outputs.bindings == 'true'
         run: |
           git diff --exit-code -- mfsk-ffi/include \
             || { echo "::error::include/ is stale — run 'cargo build -p mfsk-ffi' and commit"; exit 1; }
@@ -770,17 +777,21 @@ jobs:
       # unit, as C11 and as C++17, so a header that only works because
       # `main.cpp` happens to include something else first fails here.
       - name: Headers compile standalone (C11 + C++17)
+        if: needs.changes.outputs.bindings == 'true'
         run: bash mfsk-ffi/tests/header_compile.sh
 
       - name: cargo test -p mfsk-ffi (Rust-level ABI tests)
+        if: needs.changes.outputs.bindings == 'true'
         env:
           RUN_FST4_ROUNDTRIP: "1"
         run: cargo test -p mfsk-ffi --release
 
       - name: Run C++ driver (default + multi-thread tests)
+        if: needs.changes.outputs.bindings == 'true'
         run: bash mfsk-ffi/examples/cpp_smoke/build.sh
 
       - name: Run C++ driver (including gated FST4 roundtrip)
+        if: needs.changes.outputs.bindings == 'true'
         env:
           RUN_FST4_ROUNDTRIP: "1"
         run: |
@@ -791,6 +802,7 @@ jobs:
       # referenced from this crate's own source — so nothing here would
       # notice it breaking except a build that actually selects it.
       - name: "Build + test mfsk-ffi (mobile — no rayon, no serde)"
+        if: needs.changes.outputs.bindings == 'true'
         run: |
           cargo build -p mfsk-ffi --release --no-default-features --features mobile
           cargo test  -p mfsk-ffi --release --no-default-features --features mobile
@@ -946,10 +958,8 @@ jobs:
   kotlin:
     name: Kotlin binding (JVM)
     needs: changes
-    if: >-
-      github.event_name == 'push'
-      || needs.changes.outputs.src == 'true'
-      || needs.changes.outputs.bindings == 'true'
+    # Only when the ABI or a binding changes, push included (see the `ffi` job).
+    if: needs.changes.outputs.bindings == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -997,10 +1007,8 @@ jobs:
   swift:
     name: Swift binding (macOS) + iOS build
     needs: changes
-    if: >-
-      github.event_name == 'push'
-      || needs.changes.outputs.src == 'true'
-      || needs.changes.outputs.bindings == 'true'
+    # Only when the ABI or a binding changes, push included (see the `ffi` job).
+    if: needs.changes.outputs.bindings == 'true'
     runs-on: macos-latest
     timeout-minutes: 30
     steps:

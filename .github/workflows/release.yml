@@ -385,6 +385,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build
         run: cargo build -p mfsk-ffi --release
+      # The C ABI's own tests (desktop, then mobile: no rayon, no serde) run here and no longer on every push: ci.yml runs
+      # them when the ABI or a binding changes (2026-12-02). Before a publish is the place that has to know.
+      - name: cargo test -p mfsk-ffi (Rust-level ABI tests)
+        env:
+          RUN_FST4_ROUNDTRIP: "1"
+        run: cargo test -p mfsk-ffi --release
+      - name: cargo test -p mfsk-ffi (mobile)
+        run: cargo test -p mfsk-ffi --release --no-default-features --features mobile
       - name: Package
         run: |
           set -euo pipefail

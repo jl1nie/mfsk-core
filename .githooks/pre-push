@@ -64,7 +64,7 @@ fi
 # bindings, the Tauri GUI, wasm benches. An unknown base (e.g. the remote tip is not fetched) means the full gate.
 #
 #   nothing the gate covers        -> skip
-#   only ffi / hosttest / skimmer  -> fmt + clippy + doc (+ ffi tests if ffi)
+#   only ffi / hosttest / skimmer  -> fmt + clippy + doc (+ the mfsk-ffi tests if its own paths changed)
 #   mfsk-core, Cargo.*, toolchain, the gate itself -> everything
 if [ "$unknown_base" -eq 0 ]; then
   eval "$(scripts/scope.sh <<< "$changed")"
@@ -72,7 +72,7 @@ if [ "$unknown_base" -eq 0 ]; then
     echo "==> pre-push: no Rust workspace paths in this push, skipping checks"
     exit 0
   fi
-  export PREPUSH_MATRIX="$lib" PREPUSH_FFI="$ffi"
+  export PREPUSH_MATRIX="$lib" PREPUSH_FFI="$ffitest"
 fi
 
 # `scripts/verify.sh` already ran this very gate on this very commit and stamped it: do not run it again. A stamp of an ancestor

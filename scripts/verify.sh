@@ -74,12 +74,12 @@ mkdir -p "$VERIFY_DIR"
 # What changed: this branch against origin/main, plus the working tree.
 base="$(git merge-base HEAD origin/main 2>/dev/null || true)"
 if [ "$ALL" = 1 ] || [ -z "$base" ]; then
-  lib=1 ffi=1 rust=1 skimmer=1 esp=1
+  lib=1 ffi=1 ffitest=1 rust=1 skimmer=1 esp=1
   echo "SCOPE all ($([ "$ALL" = 1 ] && echo "--all" || echo "no origin/main to compare with"))"
 else
   changed="$( { git diff --name-only "$base" HEAD; git diff --name-only; git ls-files --others --exclude-standard; } | sort -u)"
   eval "$(scripts/scope.sh <<< "$changed")"
-  echo "SCOPE lib=$lib ffi=$ffi rust=$rust skimmer=$skimmer esp=$esp ($(echo "$changed" | grep -c .) changed paths)"
+  echo "SCOPE lib=$lib ffi=$ffi ffitest=$ffitest rust=$rust skimmer=$skimmer esp=$esp ($(echo "$changed" | grep -c .) changed paths)"
 fi
 failed=()
 n=0
@@ -175,7 +175,7 @@ if [ "$QUICK" = 0 ] && [ "$esp" = 1 ]; then
 fi
 
 if [ "$rust" = 1 ]; then
-  PREPUSH_MATRIX="$lib" PREPUSH_FFI="$ffi" run pre-push bash scripts/pre-push-check.sh
+  PREPUSH_MATRIX="$lib" PREPUSH_FFI="$ffitest" run pre-push bash scripts/pre-push-check.sh
 fi
 if [ "$QUICK" = 0 ] && [ "$lib" = 1 ]; then
   if [ "$TREE" = 1 ]; then

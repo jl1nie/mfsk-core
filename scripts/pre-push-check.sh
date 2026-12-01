@@ -52,7 +52,7 @@ fi
 if [ "$PREPUSH_MATRIX" = 1 ]; then
 echo "► feature matrix (scripts/feature-matrix.txt, the list ci.yml's feature-matrix job builds too)"
 # One list for both (2026-12-02): each used to have its own, and `msk144` and `wspr wspr-pass2-topn instrument` were CI's only.
-# Not `mapfile` (macOS ships bash 3.2); `""` is the row with no features. fd 3, so cargo cannot read the list from stdin.
+# Not `mapfile` (macOS ships bash 3.2); `""` is the row with no features.
 while IFS= read -r -u 3 features; do
   case "$features" in "" | "#"*) continue ;; esac
   [ "$features" = '""' ] && features=""
@@ -148,13 +148,8 @@ RUSTFLAGS="-D warnings" MFSK_REQUIRE_CORPUS=1 cargo test -p mfsk-core --release 
 RUSTFLAGS="-D warnings" MFSK_REQUIRE_CORPUS=1 cargo test -p mfsk-core --release --no-default-features \
   --features alloc,ft8,fft-extern,fixed-point,old-s3-flow,internal-testing \
   --test ft8_embedded_driver_recall
-# The embedded profile's host tests (`hosttest/embedded-host`): the low-memory decode, the band baseband and its
-# subtraction, the hard-sync gate and OSD on the boards' own pieces, against the 22 recordings and `qso3_busy`,
-# with the precision checks (a decode `jt9` lacks must be attested or pinned debt). Fixed-point here, the numeric
-# path the boards ship; CI (`embedded-host-hosttest`) runs f32 as well. By package: `--workspace` would unify
-# `fft-rustfft` into mfsk-core and the tests would refuse to run (they assert the extern planner was asked for).
-echo "► cargo test -p embedded-host-hosttest (fixed-point)"
-RUSTFLAGS="-D warnings" cargo test -p embedded-host-hosttest --release --features fixed-point
+# `hosttest/embedded-host` (the embedded profile's host tests, ~90 s fixed-point) is CI's only since 2026-12-02: ci.yml's
+# `embedded-host-hosttest` job runs it, f32 and fixed-point. It guards the library on the boards' numeric path, not a hook's job.
 fi
 
 echo "✓ pre-push checks passed"
