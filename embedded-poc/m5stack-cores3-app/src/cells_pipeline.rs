@@ -167,6 +167,8 @@ impl Slot {
 enum Job {
     /// Score the carriers of this range of the store.
     Part(core::ops::Range<usize>),
+    /// The search shared with core 1: take the next range of the list (one a job, so the audio chunks are served in between), and once none is left wait for core 1's parts.
+    SearchShared(std::sync::Arc<Vec<core::ops::Range<usize>>>, std::sync::Arc<core::sync::atomic::AtomicUsize>),
     /// Merge the parts into the candidate list: decode the ready ones, keep the rest for after the slot's end.
     MergeEmit,
     /// The slot ended before the emit (a short slot): merge and decode all of them.
@@ -234,6 +236,9 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
     let mut tl: Vec<Stamp> = Vec::with_capacity(96);
     // the SNR baseline of the slot's cells, summed as the rows are written (`SnrBaselineAccum`: bit for bit `SnrBaseline::new`'s, 27 ms less after the slot's end)
     let mut snr_acc: Option<mfsk_core::ft8::decode_block::SnrBaselineAccum> = None;
+    // the search shared with core 1 is in flight: the producer's `advance` (the store's only writer) waits for it; the parts scored so far, with their index in the list of ranges
+    let mut search_busy = false;
+    let mut shared_parts: Vec<(usize, CellsPart)> = Vec::new();
     let mut rs = LinearResamplerI16To8k::new(12_000);
     let mut scratch: Vec<i16> = Vec::new();
     // the late path (core 1): its jobs in, its memory back; two spares (audio and store) recycled between them and the slots
@@ -292,6 +297,8 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                         log::warn!("CELLS slot {slot_n}: the previous slot's decode is not done a slot later ({} jobs): dropped", jobs.len());
                         drain_tail(&tail_rx, &mut tail_inflight);
                         jobs.clear();
+                        search_busy = false;
+                        shared_parts.clear();
                         slots[1 - cur].reset();
                         owner = None;
                     }
@@ -332,6 +339,8 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                     drain_tail(&tail_rx, &mut tail_inflight);
                     if owner == Some(cur) {
                         jobs.clear();
+                        search_busy = false;
+                        shared_parts.clear();
                         tl.clear();
                         owner = None;
                     }
@@ -349,7 +358,7 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                 _ => 4,
             };
             let tag = match &job {
-                Job::Part(..) => b'P',
+                Job::Part(..) | Job::SearchShared(..) => b'P',
                 Job::MergeEmit => b'M',
                 Job::MergeAll => b'm',
                 Job::Decode(..) => b'D',
@@ -365,6 +374,44 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                     let part = search_cells(p.store(), &search, r);
                     slots[w].parts.push(part);
                     slots[w].us_search += now_us() - t0;
+                }
+                Job::SearchShared(ranges, next) => {
+                    let i = next.fetch_add(1, core::sync::atomic::Ordering::AcqRel);
+                    if let Some(r) = ranges.get(i) {
+                        let part = search_cells(p.store(), &search, r.clone());
+                        shared_parts.push((i, part));
+                        slots[w].us_search += now_us() - t0;
+                        jobs.push_front(Job::SearchShared(ranges, next));
+                    } else {
+                        // every range is taken: core 1's parts, when it has them (the audio chunks are served between the polls)
+                        let mut waiting = tail_inflight > 0;
+                        if waiting {
+                            match tail_rx.try_recv() {
+                                Ok(crate::cells_sic::TailReply::Search(v, span)) => {
+                                    shared_parts.extend(v);
+                                    stamp(&mut tl, slots[w].first_at, b'p', span.0, span.1);
+                                    tail_inflight -= 1;
+                                    waiting = false;
+                                }
+                                Ok(_) => {
+                                    tail_inflight -= 1;
+                                    waiting = tail_inflight > 0;
+                                }
+                                Err(std::sync::mpsc::TryRecvError::Empty) => unsafe { esp_idf_svc::sys::vTaskDelay(1) },
+                                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                    tail_inflight = 0;
+                                    waiting = false;
+                                }
+                            }
+                        }
+                        if waiting {
+                            jobs.push_front(Job::SearchShared(ranges, next));
+                        } else {
+                            shared_parts.sort_by_key(|x| x.0);
+                            slots[w].parts.extend(shared_parts.drain(..).map(|x| x.1));
+                            search_busy = false;
+                        }
+                    }
                 }
                 Job::MergeEmit | Job::MergeAll => {
                     let all = matches!(job, Job::MergeAll);
@@ -742,7 +789,12 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
         if owner == Some(cur) {
             if let Some(p) = producer.as_mut() {
                 let slot = &mut slots[cur];
-                let rows = p.advance(&slot.audio, slot.have);
+                // while a search is shared with core 1 the store is read on both cores: no writer (the audio is kept, `advance` catches up afterwards)
+                let rows = if search_busy {
+                    p.store().filled_rows()
+                } else {
+                    p.advance(&slot.audio, slot.have)
+                };
                 if let (true, Some(a)) = (SNR_ACC, snr_acc.as_mut()) {
                     a.add_rows(p.store(), &tables, rows);
                 }
@@ -776,8 +828,33 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                 if !slot.emitted && rows >= EMIT_ROWS {
                     slot.emitted = true;
                     slot.emit_at = now_us();
-                    for r in split(&producer, &search) {
-                        jobs.push_back(Job::Part(r));
+                    let ranges = split(&producer, &search);
+                    // core 1 takes part of the search when it is free (not on the previous slot's late path, no AP job, nothing owed): the 8 ranges are taken from one list by both cores
+                    let share = !ranges.is_empty()
+                        && tail_inflight == 0
+                        && !crate::cells_sic::LATE_BUSY.load(core::sync::atomic::Ordering::Acquire);
+                    let store_addr = producer.as_ref().map(|p| p.store() as *const HalfDbCells as usize);
+                    let mut shared = false;
+                    if let (true, Some(addr)) = (share, store_addr) {
+                        let ranges = std::sync::Arc::new(ranges.clone());
+                        let next = std::sync::Arc::new(core::sync::atomic::AtomicUsize::new(0));
+                        let job = crate::cells_sic::SearchJob {
+                            store: addr,
+                            search,
+                            ranges: ranges.clone(),
+                            next: next.clone(),
+                        };
+                        if late_tx.send(crate::cells_sic::CoreOneJob::Search(job)).is_ok() {
+                            tail_inflight += 1;
+                            search_busy = true;
+                            shared = true;
+                            jobs.push_back(Job::SearchShared(ranges, next));
+                        }
+                    }
+                    if !shared {
+                        for r in ranges {
+                            jobs.push_back(Job::Part(r));
+                        }
                     }
                     jobs.push_back(Job::MergeEmit);
                 }

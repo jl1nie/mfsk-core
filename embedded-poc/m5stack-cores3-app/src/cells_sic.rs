@@ -23,7 +23,7 @@ use mfsk_app_shared::ui::state::{SlotDecode, UI};
 use mfsk_core::engine::source::SliceSource;
 use mfsk_core::engine::sync::SyncCandidate;
 use mfsk_core::ft8::decode_block::{
-    sic_passes_osd, sic_signal_capacity, ApContext, CellTables, CellsOptions, CellsWorker, Found,
+    search_cells, sic_passes_osd, sic_signal_capacity, ApContext, CellTables, CellsOptions, CellsPart, CellsWorker, Found,
     Ft8BpScratch, Ft8Rate, GatedSearch, HalfDbCells, OsdAttempt, SicStorage,
 };
 use mfsk_core::msg::CallsignHashTable;
@@ -65,6 +65,18 @@ pub enum CoreOneJob {
     Tail(TailJob),
     /// The other half of the OSD attempts, run here while core 0 runs its own.
     Osd(OsdJob),
+    /// Part of the window path's search at the emit, scored here while core 0 scores the rest (`SearchJob`).
+    Search(SearchJob),
+}
+
+/// The ranges of carriers of the window path's search, **taken from one list by both cores** (`next.fetch_add`): `store` is the address of the window path's cells, read only on both
+/// cores until the reply is in (`cells_pipeline` holds back the producer's `advance`, the only writer, while a search is shared). The parts are merged by `merge_cells_parts`, which
+/// gives the same list whatever the split.
+pub struct SearchJob {
+    pub store: usize,
+    pub search: GatedSearch,
+    pub ranges: std::sync::Arc<Vec<core::ops::Range<usize>>>,
+    pub next: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 /// Candidates for [`CoreOneJob::Tail`]. `store` is the address of the window path's cells: **read only on both cores until the window path has the reply** (it waits for it before it
@@ -93,6 +105,8 @@ pub enum TailReply {
     },
     /// One result per attempt, in the order given, and the job's start and end (`esp_timer` µs).
     Osd(Vec<Option<Found>>, (i64, i64)),
+    /// The parts of the search core 1 scored, each with its index in the list of ranges, and the job's start and end (`esp_timer` µs).
+    Search(Vec<(usize, CellsPart)>, (i64, i64)),
 }
 
 /// The partner's AP decode, started when the rows of the partner's place have arrived (before the slot ends): `cells` is a copy of the store so far, `audio` only travels with it (the pair is
@@ -242,6 +256,20 @@ fn body(
     while let Ok(msg) = rx.recv() {
         let mut job = match msg {
             CoreOneJob::Late(j) => j,
+            CoreOneJob::Search(j) => {
+                let t0 = now_us();
+                // SAFETY: the window path does not write the store until it has the reply (see `SearchJob`).
+                let store = unsafe { &*(j.store as *const HalfDbCells) };
+                let mut out: Vec<(usize, CellsPart)> = Vec::new();
+                loop {
+                    let i = j.next.fetch_add(1, core::sync::atomic::Ordering::AcqRel);
+                    let Some(r) = j.ranges.get(i) else { break };
+                    out.push((i, search_cells(store, &j.search, r.clone())));
+                }
+                log::info!("SEARCH: {} parts on core 1 in {} ms", out.len(), (now_us() - t0) / 1000);
+                let _ = tail.send(TailReply::Search(out, (t0, now_us())));
+                continue;
+            }
             CoreOneJob::Tail(j) => {
                 let t0 = now_us();
                 // SAFETY: the window path keeps the store, unchanged, until it has the reply (see `TailJob`).
