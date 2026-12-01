@@ -112,7 +112,7 @@ esp-idf-svc = { version = "0.52.1", features = ["critical-section", "embassy-tim
 # name the type. Same version esp-idf-hal 24e99b8 resolves to.
 enumset = { version = "1.1.13", default-features = false }
 
-mfsk-core = { path = "../../mfsk-core", default-features = false, features = ["alloc", "ft8", "fft-extern", "dotprod-extern", "fixed-point", "profile-coarse", "nstep-half"] }
+mfsk-core = { path = "../../mfsk-core", default-features = false, features = ["alloc", "ft8", "fft-extern", "dotprod-extern", "fixed-point", "old-s3-flow", "profile-coarse", "nstep-half"] }
 num-complex = { version = "0.4", default-features = false }
 # `Float` trait (`.cos()`/`.sin()`) for `esp_dsp_fft::DirectDft`'s
 # twiddle-table build (issue #306/#307) — no_std needs `libm` to back

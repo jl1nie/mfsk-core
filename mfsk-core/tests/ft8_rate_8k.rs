@@ -11,15 +11,16 @@
 //! The `fixed-point` build has the 2560-point 16-bit plan (`Plan2560Sc16`): its 8 kHz tests are `an_8k_fixed_point_s3_flow_decodes_its_signals`
 //! below and `embedded_profile.rs`'s floors.
 #![cfg(feature = "fft-rustfft")]
-
+// The deprecated Goertzel family (`fill_symbol_spectra_goertzel*`, `goertzel_window_end_sample*`) is what this file exercises.
+#![allow(deprecated)]
 use mfsk_core::engine::source::SliceSource;
 use mfsk_core::engine::tx::{message_to_tones, synthesize_i16};
 use mfsk_core::ft8::Ft8;
 use mfsk_core::ft8::decode::DecodeDepth;
-#[cfg(not(feature = "fixed-point"))]
+#[cfg(not(feature = "old-s3-flow"))]
 use mfsk_core::ft8::decode_block::coarse_sync_gated;
 use mfsk_core::ft8::decode_block::{Ft8Rate, GatedSearch};
-#[cfg(not(feature = "fixed-point"))]
+#[cfg(not(feature = "old-s3-flow"))]
 use mfsk_core::ft8::decode_block::{LowMem, decode_block_low_mem};
 use mfsk_core::msg::wsjt77::{pack77, unpack77};
 
@@ -66,7 +67,7 @@ fn slot_at(rate: Ft8Rate, signals: &[Sig], amp: i16, sigma12: f32, seed: u64) ->
         .collect()
 }
 
-#[cfg(not(feature = "fixed-point"))]
+#[cfg(not(feature = "old-s3-flow"))]
 fn decode(rate: Ft8Rate, slot: &[i16], keep: usize) -> Vec<(String, f32, f32)> {
     decode_block_low_mem(
         &mut SliceSource(slot),
@@ -92,7 +93,7 @@ const CASES: [Sig; 6] = [
 /// The 12 kHz test's cases (`ft8_embedded_driver_recall`), at 8 kHz: signals whose frequency and start are off every
 /// grid, at the band's low and high ends, in noise of the same density (about -9 dB in 2500 Hz). Each is decoded at
 /// its frequency and dt. Fails if a length in samples, the stage-1 cascade or the mixer rate is wrong.
-#[cfg(not(feature = "fixed-point"))]
+#[cfg(not(feature = "old-s3-flow"))]
 #[test]
 fn an_8k_slot_decodes_its_signals_at_their_frequency_and_dt() {
     for (i, c) in CASES.iter().enumerate() {
@@ -121,7 +122,7 @@ fn an_8k_slot_decodes_its_signals_at_their_frequency_and_dt() {
 }
 
 /// Three signals 40-45 Hz apart decoded together: the cascade's stage 1 at 8 kHz must not let a neighbour in.
-#[cfg(not(feature = "fixed-point"))]
+#[cfg(not(feature = "old-s3-flow"))]
 #[test]
 fn an_8k_slot_separates_neighbours() {
     let sigs: [Sig; 3] = [
@@ -141,7 +142,7 @@ fn an_8k_slot_separates_neighbours() {
 }
 
 /// Precision: noise alone at 8 kHz decodes nothing (the same noise density, several seeds).
-#[cfg(not(feature = "fixed-point"))]
+#[cfg(not(feature = "old-s3-flow"))]
 #[test]
 fn noise_alone_at_8k_decodes_nothing() {
     for seed in [1u64, 2, 3, 4, 5] {
@@ -154,7 +155,7 @@ fn noise_alone_at_8k_decodes_nothing() {
 /// The rate is what reads the audio: the same 8 kHz slot read as 12 kHz (or a 12 kHz slot as 8 kHz) holds no
 /// decodable signal, so an argument that was ignored would not pass `an_8k_slot_decodes_its_signals_...` and
 /// this together.
-#[cfg(not(feature = "fixed-point"))]
+#[cfg(not(feature = "old-s3-flow"))]
 #[test]
 fn the_rate_is_what_reads_the_audio() {
     let c = &CASES[2];
@@ -200,7 +201,7 @@ fn the_rate_is_what_reads_the_audio() {
 /// The coarse search sees the same slot at either rate: the bins and rows are 3.125 Hz and 0.04 s at both, so a
 /// signal's candidate is at the same frequency (within a bin) and dt (within a row), and the hard-sync count (of 21)
 /// is full for each. Fails if a frame, FFT or step length is not the rate's.
-#[cfg(not(feature = "fixed-point"))]
+#[cfg(not(feature = "old-s3-flow"))]
 #[test]
 fn an_8k_frame_gives_the_12k_candidates() {
     let sigs: [Sig; 3] = [CASES[0], CASES[2], CASES[4]];
@@ -236,7 +237,7 @@ fn an_8k_frame_gives_the_12k_candidates() {
 /// refine, stage 3 with the f32 Goertzel, all in the fixed-point numeric path) on 8 kHz audio read as it is: the signals of the
 /// 12 kHz test, decoded at their frequency and dt. Fails if any of the rate-taking pieces (the 2560-point plan and the
 /// spectrogram's gain, the fine-sync bins, the Goertzel symbol length and scale, the window end) is not the rate's.
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 #[test]
 fn an_8k_fixed_point_s3_flow_decodes_its_signals() {
     use mfsk_core::engine::scalar::Cmplx;
@@ -299,7 +300,7 @@ fn an_8k_fixed_point_s3_flow_decodes_its_signals() {
 /// The block-0 refine at 8 kHz ranks a real candidate above a decoy by its Costas quality `q` (0..=7: 6-7 for a real signal,
 /// about 1 for noise): the true candidate first with `q >= 6`, the decoy low. A refine that read 8 kHz audio as 12 kHz would
 /// give the true one a noise `q` (the stage-3 `q` is recomputed, so only this ranking, under a `max_cand` cut, tells).
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 #[test]
 fn the_8k_block_0_refine_ranks_the_real_candidate_first() {
     use mfsk_core::engine::sync::SyncCandidate;
@@ -418,20 +419,20 @@ fn the_goertzel_cells_are_the_same_at_either_rate() {
     for (sym, &tone) in tones.iter().enumerate() {
         let t = tone as usize;
         let (ma, mb) = (mag(&a[sym][t]), mag(&b[sym][t]));
-        #[cfg(not(feature = "fixed-point"))]
+        #[cfg(not(feature = "old-s3-flow"))]
         assert!(
             (mb / ma - 1.0).abs() < 0.03,
             "symbol {sym}: 8 kHz {mb} against 12 kHz {ma}"
         );
-        #[cfg(feature = "fixed-point")]
+        #[cfg(feature = "old-s3-flow")]
         assert!(
             (0.75..1.05).contains(&(mb / ma)),
             "symbol {sym}: 8 kHz {mb} against 12 kHz {ma}"
         );
         for k in (0..8).filter(|&k| k != t) {
-            #[cfg(not(feature = "fixed-point"))]
+            #[cfg(not(feature = "old-s3-flow"))]
             let leak = 0.15;
-            #[cfg(feature = "fixed-point")]
+            #[cfg(feature = "old-s3-flow")]
             let leak = 0.2;
             assert!(
                 mag(&b[sym][k]) < leak * mb,
@@ -445,9 +446,9 @@ fn the_goertzel_cells_are_the_same_at_either_rate() {
         ((0.5 + c.4) * 12_000.0).round() as usize + 79 * 1920
     );
     // the Hann window over two symbols reaches half a symbol past the last one
-    #[cfg(feature = "fixed-point")]
+    #[cfg(feature = "old-s3-flow")]
     let tail = 640;
-    #[cfg(not(feature = "fixed-point"))]
+    #[cfg(not(feature = "old-s3-flow"))]
     let tail = 0;
     assert_eq!(
         end(Ft8Rate::Hz8000),
@@ -461,7 +462,7 @@ fn the_goertzel_cells_are_the_same_at_either_rate() {
 /// neighbouring symbols weigh the same and the strongest tone is the neighbour's about half the time). Fails if the `nsps / 2`
 /// lead is missing or wrong, or the window is grossly asymmetric about its centre (a one-sample shift passes; the phase test in
 /// `fill_symbol_spectra.rs` and the window's own tests pin the rest).
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 #[test]
 fn the_8k_hann_symbol_dft_reads_every_sent_tone() {
     use mfsk_core::engine::scalar::Cmplx;

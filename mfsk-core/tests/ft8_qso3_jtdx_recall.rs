@@ -173,9 +173,9 @@ const JTDX_GOLDEN: &[GoldenEntry] = &[
 ///   on Xtensa LX7): **8/18 hit**, unaffected by the OSD ceiling
 ///   change. The 10 missing are -13..-19 dB weak signals where NMS
 ///   Q3i8 BP can't converge in BP_MAX_ITER=30.
-#[cfg(not(feature = "fixed-point"))]
+#[cfg(not(feature = "old-s3-flow"))]
 const MIN_JTDX_HITS: usize = 17;
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 const MIN_JTDX_HITS: usize = 8;
 
 /// Tolerance. Host f32 SNR (xsnr2/xbase) used to sit ~3-7 dB
@@ -198,9 +198,9 @@ const MIN_JTDX_HITS: usize = 8;
 /// JTDX's specific quirks rather than to WSJT-X. Fixed-point uses
 /// adjacent-tone SNR with no xsnr2 post-process (cell quantisation
 /// breaks log10 baseline) — wider envelope again.
-#[cfg(not(feature = "fixed-point"))]
+#[cfg(not(feature = "old-s3-flow"))]
 const SNR_TOL_DB: f32 = 12.0;
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 const SNR_TOL_DB: f32 = 14.0;
 const DF_TOL_HZ: f32 = 5.0;
 
@@ -236,9 +236,9 @@ fn qso3_apoff_meets_jtdx_recall_floor() {
     // genmrb + Gauss elimination + multi-thousand codeword
     // enumeration is not realistic on Xtensa LX7), max_cand=15,
     // sync_min=1.3 = ndepth=3 default. Real-on-hardware regression.
-    #[cfg(not(feature = "fixed-point"))]
+    #[cfg(not(feature = "old-s3-flow"))]
     let decoded: Vec<_> = decode_block(&slot, 100.0, 3000.0, 0.8, DecodeDepth::FULL, 60);
-    #[cfg(feature = "fixed-point")]
+    #[cfg(feature = "old-s3-flow")]
     let decoded: Vec<_> = decode_block(&slot, 100.0, 3000.0, 1.3, DecodeDepth::BP_ONLY, 15);
 
     let mut by_msg: std::collections::HashMap<String, &mfsk_core::ft8::decode::DecodeResult> =

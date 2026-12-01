@@ -65,12 +65,12 @@ pub const DF_TOL_HZ: f32 = 5.0;
 /// this stays wide: `xsnr2`/`xbase` drift against WSJT-X/JTDX's own
 /// figures is a known, bounded, non-regressing gap, not a bug this
 /// gate exists to catch tightly.
-#[cfg(not(feature = "fixed-point"))]
+#[cfg(not(feature = "old-s3-flow"))]
 pub const SNR_TOL_DB: f32 = 12.0;
 /// SNR tolerance, fixed-point: written when `fixed-point` had no `xsnr2` (adjacent-tone SNR: wider drift, e.g. N1PJT sits ~13 dB off on
 /// this WAV). With `fft-rustfft` the `decode_frame*` / `Decoder<Ft8>` / `decode_block` paths have it under `fixed-point` too since S3
 /// (`FIXED_POINT_DECOUPLING_PLAN.md`); this constant was not re-tightened.
-#[cfg(feature = "fixed-point")]
+#[cfg(feature = "old-s3-flow")]
 pub const SNR_TOL_DB: f32 = 14.0;
 
 /// All 20 known-real signals on `qso3_busy.wav`. See the module doc

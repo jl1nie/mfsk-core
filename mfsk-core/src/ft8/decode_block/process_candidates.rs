@@ -15,6 +15,8 @@
 //!
 //! ε.5 of the `docs/CLEANUP_2026_05.md` `decode_block` split.
 
+// The old S3 flow and the low-memory decode still call the deprecated Goertzel family (`fill_symbol_spectra_goertzel*`).
+#![allow(deprecated)]
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 

@@ -417,6 +417,11 @@ jobs:
           # fast_fading, snr_sweep). Recall protection sits in the
           # non-ignored `q65_roundtrip` / `q65_eme_submodes` /
           # `q65_wsjtx_samples` which already run in default.
+          # Its own job (not a step of the tier A+B one: the release gate matches that job's name): the whole suite with `cells-flow` added.
+          - name: cells-flow is additive — the whole suite
+            kind: cells-flow
+            changes_key: tier_ab
+            push_only: false
           - name: tier C — q65 sweeps
             kind: ignored-integration
             globs: "q65_*"
@@ -537,7 +542,7 @@ jobs:
       # nextest does not run doctests; the `cargo test --doc` line below does. The `-- --ignored` suites stay on
       # `cargo test` (they are a handful of long sweeps, nothing to pool).
       - name: Install cargo-nextest
-        if: steps.gate.outputs.should_run == 'true' && matrix.suite.kind == 'default'
+        if: steps.gate.outputs.should_run == 'true' && (matrix.suite.kind == 'default' || matrix.suite.kind == 'cells-flow')
         uses: taiki-e/install-action@v2
         with:
           tool: nextest
@@ -579,10 +584,12 @@ jobs:
             default)
               cargo nextest run -p mfsk-core --features full,internal-testing --release --no-fail-fast
               cargo test -p mfsk-core --features full,internal-testing --release --doc
-              # S5 (FIXED_POINT_DECOUPLING_PLAN.md): the faithful pipeline beside the cells flows (`cells-flow`, no `old-s3-flow`): T1 whole, and the cells flows' tests
-              cargo test -p mfsk-core --features full,cells-flow,internal-testing --release --no-fail-fast \
-                --test ft8_real_recordings_vs_jt9 --test cells_ap --test cells_backend_parity --test cells_flow_accuracy \
-                --test cells_flow_host_reference --test cells_worker_reuse --test cells_producer --test ft4_cells --test ft4_cells_alloc
+              ;;
+            cells-flow)
+              # `cells-flow` is additive: the WHOLE suite, not the tests that were re-gated for it. Every test that passes under `full` must pass beside
+              # the cells flows, and the cells flows' own tests (and T1 whole: the faithful pipeline is the host's there) run on top. A reviewer found
+              # (2026-12-01) that a selected list had let a public 8 kHz entry change under the feature.
+              cargo nextest run -p mfsk-core --features full,cells-flow,internal-testing --release --no-fail-fast
               ;;
             ignored-integration|catchall)
               test_args=""
@@ -636,9 +643,10 @@ jobs:
           - "alloc jtty"           # JTTY through no_std + alloc (needs num_traits::Float for f64 sin/cos)
           - "alloc jtty fft-extern" # the frame decoder through no_std + alloc + caller-supplied FFT
           - "alloc ft8 fft-extern" # no_std + alloc + caller-supplied FFT (RX preset)
-          - "alloc ft8 fft-extern fixed-point" # full embedded integer pipeline
+          - "alloc ft8 fft-extern fixed-point old-s3-flow" # the boards' integer pipeline (`fixed-point` is the cells flows since 2026-12-01; `old-s3-flow` is the deprecated old flow they still run)
+          - "alloc ft8 fft-extern old-s3-flow"            # the old S3 flow alone
           - "alloc ft4 fft-extern"             # FT4 through the generic pipeline, no_std
-          - "alloc ft4 fft-extern fixed-point" # same, with the integer implications on
+          - "alloc ft4 fft-extern fixed-point" # FT4 with the integer implications on (the cells flows: FT4 has no old flow)
           - "alloc ft8 ft4 fft-extern cells-flow" # S5: the cells flows without `old-s3-flow` (additive; the faithful pipeline stays the host's)
           - "full cells-flow"                       # S5: the faithful pipeline beside the cells flows
           - "alloc fst4 fft-extern"            # FST4 through no_std + alloc: caught a bare `f32::ceil` in fst4::ddc
@@ -646,13 +654,13 @@ jobs:
           - "alloc jt9 fft-extern"   # #390: no longer pinned to rustfft/std
           - "alloc jt65 fft-extern"  # same
           - "alloc q65 fft-extern"   # same
-          - "alloc ft8 fft-extern fixed-point hash-table-small" # the shape the boards build (pre-push had it, CI did not)
+          - "alloc ft8 fft-extern fixed-point old-s3-flow hash-table-small" # the shape the boards build (pre-push had it, CI did not)
           - "alloc ft8 ft4 fst4 jt9 jt65 q65 fft-extern"        # 0.13: AnyDecoder / Decoder<P> under no_std, every mode that builds there
           - "internal-testing"       # `__internal` alone, no FFT backend (#693 review)
           - "alloc ft8 internal-testing fft-extern"
           - "alloc wspr fft-extern"  # WSPR's decoder under no_std (its osd used std's OnceLock, decode a bare String and f32::round)
           - "alloc ft8 ft4 fst4 jt9 jt65 q65 wspr fft-extern" # the same AnyDecoder row with WSPR
-          - "std fixed-point internal-testing profile-coarse hash-table-small ft8 ft4 fft-extern" # union of the board features
+          - "std fixed-point old-s3-flow internal-testing profile-coarse hash-table-small ft8 ft4 fft-extern" # union of the board features
           - "wspr wspr-pass2-topn instrument" # embedded WSPR pass-2 candidate-ladder truncation + budget; `instrument` is the bench counters (L4)
           - "full"
     steps:

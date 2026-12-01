@@ -110,6 +110,7 @@ mod types;
 // file so external callers (`embedded-shared`, integration tests,
 // sibling modules under `ft8/`) see the same
 // `mfsk_core::ft8::decode_block::*` paths.
+pub use band_bb::{BandMem, decode_band_low_mem};
 pub use coarse_sync::{
     GatedSearch, HARD_SYNC_POOL, PartialBlock2, SpecFill, coarse_allsum_len, coarse_sync,
     coarse_sync_banded, coarse_sync_gated, coarse_sync_gated_spec, coarse_sync_with_allsum,
@@ -117,6 +118,7 @@ pub use coarse_sync::{
     coarse_sync_with_allsum_lag_and_rows, coarse_sync_with_lag, coarse_sync_with_lag_and_partial,
     precompute_coarse_allsum, precompute_coarse_allsum_into,
 };
+#[allow(deprecated)]
 pub use fill_symbol_spectra::{
     SymMask, fill_symbol_spectra, fill_symbol_spectra_generic, fill_symbol_spectra_goertzel,
     fill_symbol_spectra_goertzel_at, goertzel_window_end_sample, goertzel_window_end_sample_at,

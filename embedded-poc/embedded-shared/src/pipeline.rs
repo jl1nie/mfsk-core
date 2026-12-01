@@ -128,6 +128,7 @@ impl SpecBundle {
     /// a candidate's Goertzel window fits inside the SpecBundle
     /// audio snapshot (`ready`) or must defer to the post-SlotEnd
     /// path (`deferred`).
+    #[allow(deprecated)] // the old S3 flow's Goertzel window; goes with it
     pub fn audio_end_for_dt(dt_sec: f32) -> usize {
         mfsk_core::ft8::decode_block::goertzel_window_end_sample(dt_sec)
     }

@@ -527,7 +527,9 @@ fn suppress(sorted: &[Pos], limit: usize) -> Vec<Pos> {
 }
 
 /// The search over `src`: the candidates (tone-0 frequency, DT, the score as `score`) with the hard-sync count, in `order`, at
-/// most `keep`. `freq_min .. freq_max` is the carriers' band, `bands` the number of bands the spectrogram is built in.
+/// most `keep`. `freq_min .. freq_max` is the carriers' band, `bands` the number of bands the spectrogram is built in. Read by the public
+/// `coarse_sync_gated` (`old-s3-flow`); the cells flow uses `search_cells` / `coarse_sync_gated_cells`.
+#[cfg(any(feature = "old-s3-flow", test))]
 pub(super) fn search<A: PcmSource>(
     src: &mut A,
     rate: Ft8Rate,
@@ -1009,6 +1011,8 @@ mod tests {
     /// `coarse_sync_gated_cells` returns `coarse_sync_gated`'s list at 8 kHz fixed-point, bit for bit (frequency, DT, score, hard-sync
     /// count, order), whatever the number of bands, and `None` at 12 kHz. **Fails if** the cells-keeping path changes a candidate, or
     /// the rate gate is dropped.
+    // `old-s3-flow` only: it compares the cells search with the public `coarse_sync_gated`, which runs `ft8_lib`'s search there and `sync8` otherwise.
+    #[cfg(feature = "old-s3-flow")]
     #[test]
     fn the_cells_search_returns_the_gated_candidates() {
         let signals = [

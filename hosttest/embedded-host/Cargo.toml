@@ -19,7 +19,9 @@ num-complex = { version = "0.4", default-features = false }
 default = ["osd"]
 # The numeric path the ESP32 boards ship: u16 spectrogram, i16 symbol DFT, `nstep-half` (184 frames).
 # Needs the 16-bit FFT factory too (`fft_shim`).
-fixed-point = ["mfsk-core/fixed-point"]
+# The boards' build: the cells flows and the (deprecated) old S3 flow they still run (`mfsk-core`'s `fixed-point` is the cells flows alone since 2026-12-01).
+old-s3-flow = ["mfsk-core/old-s3-flow"]   # declared: the tests include `mfsk-core/tests/common/*`, which key on it
+fixed-point = ["mfsk-core/fixed-point", "old-s3-flow"]
 # The OSD fallback of the P1-class profile (`decode_block_low_mem` only; `decode_block` is the ESP32 driver and keeps
 # `DecodeDepth::EMBEDDED`).
 osd = ["mfsk-core/osd"]

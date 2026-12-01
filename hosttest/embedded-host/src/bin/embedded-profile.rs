@@ -23,7 +23,7 @@ fn main() {
     let mut cells = false;
     // `--passes N` (with `--cells`): `ft8dec`'s subtraction passes (`decode_block_cells_sic`), N passes in all
     let mut sic_passes = 1usize;
-    // `--reps N`: decode each `--wav` slot N times (the load and the resample once): the difference of two N is the decode's
+    // `--reps N`: decode each `--wav` slot N times, in every `--wav` mode (the load and the resample once): the difference of two N is the decode's
     // instructions alone
     let mut reps = 1usize;
     let mut stream: Option<usize> = None;
@@ -219,14 +219,18 @@ fn main() {
                 continue;
             }
             if band_sic > 0 {
-                let s = profile::run_slot_band_sic_with(
-                    &slot,
-                    max_cand,
-                    bands.unwrap_or(4),
-                    band.unwrap_or(4),
-                    band_sic,
-                    sub,
-                );
+                let mut s = None;
+                for _ in 0..reps {
+                    s = Some(profile::run_slot_band_sic_with(
+                        &slot,
+                        max_cand,
+                        bands.unwrap_or(4),
+                        band.unwrap_or(4),
+                        band_sic,
+                        sub,
+                    ));
+                }
+                let s = s.expect("--reps 0");
                 println!(
                     "\n== {w}  (method C, max_cand {max_cand}, passes {band_sic}, new per pass {:?}, {:.0} ms of which subtraction {:.0}, peak heap {} B)",
                     s.per_pass, s.run.ms, s.subtract_ms, s.run.peak_heap
@@ -238,7 +242,16 @@ fn main() {
                 }
                 continue;
             }
-            let s = profile::run_slot_sic(&slot, max_cand, bands.unwrap_or(4), sic.max(1));
+            let mut s = None;
+            for _ in 0..reps {
+                s = Some(profile::run_slot_sic(
+                    &slot,
+                    max_cand,
+                    bands.unwrap_or(4),
+                    sic.max(1),
+                ));
+            }
+            let s = s.expect("--reps 0");
             println!(
                 "\n== {w}  (max_cand {max_cand}, passes {}, new per pass {:?}, {:.0} ms of which subtraction {:.0})",
                 sic.max(1),

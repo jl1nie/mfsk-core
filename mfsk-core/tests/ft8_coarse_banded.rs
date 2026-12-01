@@ -154,7 +154,7 @@ fn gated_coarse_sync_through_a_counting_source_is_unchanged_and_reads_forward() 
             };
         assert_eq!(key(&want), key(&got), "{bands} bands");
         let c = src.cost();
-        let passes = bands + usize::from(cfg!(feature = "fixed-point"));
+        let passes = bands + usize::from(cfg!(feature = "old-s3-flow"));
         println!(
             "{bands} bands: {} KB moved in {} calls, {} restarts ({passes} passes of {} KB)",
             c.bytes_moved() / 1000,

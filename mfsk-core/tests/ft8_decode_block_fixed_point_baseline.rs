@@ -9,7 +9,7 @@
 //! cargo test --release -p mfsk-core --features fft-rustfft,ft8,fixed-point \
 //!     --test ft8_decode_block_fixed_point_baseline -- --nocapture
 //! ```
-#![cfg(all(feature = "fixed-point", feature = "fft-rustfft"))]
+#![cfg(all(feature = "old-s3-flow", feature = "fft-rustfft"))]
 
 use mfsk_core::ft8::decode::DecodeDepth;
 use mfsk_core::ft8::decode_block::{

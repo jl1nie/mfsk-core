@@ -313,6 +313,7 @@ pub(super) fn fill_from_cd0(
 }
 
 #[cfg(test)]
+#[allow(deprecated)] // the deprecated Goertzel is the reference these tests compare the FIR chain against
 mod tests {
     use super::*;
     use crate::engine::source::{CountingSource, SliceSource};

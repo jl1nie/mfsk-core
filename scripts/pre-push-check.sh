@@ -67,7 +67,9 @@ FEATURE_MATRIX=(
   "alloc jtty"
   "alloc jtty fft-extern"
   "alloc ft8 fft-extern"
-  "alloc ft8 fft-extern fixed-point"
+  # `fixed-point` is the cells flows since 2026-12-01; the boards also name `old-s3-flow` (deprecated: the old S3 flow they still run)
+  "alloc ft8 fft-extern fixed-point old-s3-flow"
+  "alloc ft8 fft-extern old-s3-flow"
   "alloc ft4 fft-extern"
   "alloc ft4 fft-extern fixed-point"
   # S5 of `docs/notes/FIXED_POINT_DECOUPLING_PLAN.md`: `cells-flow` is additive (the faithful pipeline stays the host's) and builds without `old-s3-flow`.
@@ -90,7 +92,7 @@ FEATURE_MATRIX=(
   # split in every method and its own tests. `full` does not include
   # it (host stays on upstream's three tables), which is exactly the
   # situation this matrix exists for.
-  "alloc ft8 fft-extern fixed-point hash-table-small"
+  "alloc ft8 fft-extern fixed-point old-s3-flow hash-table-small"
   # 0.13: `AnyDecoder` and `Decoder<P>` under no_std for every mode that
   # builds there (WSPR is host-only), and the union of what the boards
   # enable (E8 of the 0.13 plan; `internal-testing` is what they call the
@@ -104,7 +106,7 @@ FEATURE_MATRIX=(
   # `String` and `f32::round`, so `alloc wspr fft-extern` did not build until these two rows.
   "alloc wspr fft-extern"
   "alloc ft8 ft4 fst4 jt9 jt65 q65 wspr fft-extern"
-  "std fixed-point internal-testing profile-coarse hash-table-small ft8 ft4 fft-extern"
+  "std fixed-point old-s3-flow internal-testing profile-coarse hash-table-small ft8 ft4 fft-extern"
   "full"
 )
 for features in "${FEATURE_MATRIX[@]}"; do
@@ -138,7 +140,7 @@ done
 fi
 
 if [ "$PREPUSH_MATRIX" = 1 ]; then
-echo "► FT8 recall floors under fixed-point (issue #359)"
+echo "► FT8 recall floors under the boards' build: fixed-point + old-s3-flow (issue #359)"
 # `fixed-point` implies `nstep-half` and is the numeric path every
 # embedded build ships, but nothing routine ran it: the merge gate is
 # `full,internal-testing`, so this drifted silently for three weeks
@@ -153,7 +155,7 @@ echo "► FT8 recall floors under fixed-point (issue #359)"
 # f32's own methods visible and the trait unused. Each site now says so
 # with an `allow`.
 RUSTFLAGS="-D warnings" MFSK_REQUIRE_CORPUS=1 cargo test -p mfsk-core --release --no-default-features \
-  --features full,fixed-point,internal-testing \
+  --features full,fixed-point,old-s3-flow,internal-testing \
   --test ft8_qso3_apoff_recall \
   --test ft8_qso3_apon_recall \
   --test ft8_decode_block_real_qso \
@@ -169,7 +171,7 @@ RUSTFLAGS="-D warnings" MFSK_REQUIRE_CORPUS=1 cargo test -p mfsk-core --release 
 # 12 of 24 there (the half-step search and class C: S5), so no whole-file gate exists yet; the 12 that pass are run by name, and nine of them failed before S3 (eight on
 # the SNR tolerance, `websdr_test11` on a phantom the gate drops): put `not(feature = "fixed-point")` back on `decode.rs`'s xsnr2 sites and this fails. Whole-file at the end of S5.
 RUSTFLAGS="-D warnings" MFSK_REQUIRE_CORPUS=1 cargo test -p mfsk-core --release --no-default-features \
-  --features full,fixed-point,internal-testing --test ft8_real_recordings_vs_jt9 -- --exact \
+  --features full,fixed-point,old-s3-flow,internal-testing --test ft8_real_recordings_vs_jt9 -- --exact \
   recording_191111_110130_matches_jt9 \
   recording_191111_110145_matches_jt9 \
   recording_191111_110200_matches_jt9 \
@@ -182,23 +184,15 @@ RUSTFLAGS="-D warnings" MFSK_REQUIRE_CORPUS=1 cargo test -p mfsk-core --release 
   recording_websdr_test8_matches_jt9 \
   recording_websdr_test9_matches_jt9 \
   the_fixture_is_the_22_recordings
-# S5: the faithful pipeline beside the cells flows, `cells-flow` without `old-s3-flow`: the whole of T1 (`ft8_real_recordings_vs_jt9`, 24 of 24: it fails 12 under
-# `fixed-point`, whose `old-s3-flow` keeps the u16 spectrogram) and the cells flows' tests, which decode there as they do on a board.
+# `cells-flow` is additive (S5; a reviewer found, 2026-12-01, that a selected list let a public 8 kHz entry change under the feature): the WHOLE suite with it added.
+# Every test that passes under `full` must pass beside the cells flows; T1 passes whole there (24 of 24: the faithful pipeline is the host's) and the cells
+# flows' tests run on top. CI runs the same (`cells-flow is additive — the whole suite`).
 RUSTFLAGS="-D warnings" MFSK_REQUIRE_CORPUS=1 cargo test -p mfsk-core --release --no-default-features \
-  --features full,cells-flow,internal-testing \
-  --test ft8_real_recordings_vs_jt9 \
-  --test cells_ap \
-  --test cells_backend_parity \
-  --test cells_flow_accuracy \
-  --test cells_flow_host_reference \
-  --test cells_worker_reuse \
-  --test cells_producer \
-  --test ft4_cells \
-  --test ft4_cells_alloc
-# The fixed-point *unit* tests (`--lib`: `coarse_lib`'s `carrier_scores_are_the_scores_at_every_position`, the cells flow's) exist only under `fixed-point`, which no CI job
-# runs with `--lib`; this is where they run.
+  --features full,cells-flow,internal-testing --no-fail-fast
+# The old S3 flow's *unit* tests (`--lib`: `coarse_lib`'s `carrier_scores_are_the_scores_at_every_position`, the cells flow's) exist only under `old-s3-flow`,
+# which no CI job runs with `--lib`; this is where they run (the cells flows' unit tests run in the whole-suite line above).
 RUSTFLAGS="-D warnings" MFSK_REQUIRE_CORPUS=1 cargo test -p mfsk-core --release --no-default-features \
-  --features full,fixed-point,internal-testing --lib
+  --features full,fixed-point,old-s3-flow,internal-testing --lib
 # The `not(fft-rustfft)` sibling: the driver that actually ships
 # (`decode_block_multipass` has two `#[cfg]`-gated bodies split on
 # that flag — see `ft8_embedded_driver_recall.rs`'s module doc).
@@ -206,7 +200,7 @@ RUSTFLAGS="-D warnings" MFSK_REQUIRE_CORPUS=1 cargo test -p mfsk-core --release 
 # `fixed-point` i16 FFT shim of its own and isn't fixed-point-specific
 # (streaming-vs-batch consistency, unaffected by numeric path).
 RUSTFLAGS="-D warnings" MFSK_REQUIRE_CORPUS=1 cargo test -p mfsk-core --release --no-default-features \
-  --features alloc,ft8,fft-extern,fixed-point,internal-testing \
+  --features alloc,ft8,fft-extern,fixed-point,old-s3-flow,internal-testing \
   --test ft8_embedded_driver_recall
 # The embedded profile's host tests (`hosttest/embedded-host`): the low-memory decode, the band baseband and its
 # subtraction, the hard-sync gate and OSD on the boards' own pieces, against the 22 recordings and `qso3_busy`,

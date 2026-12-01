@@ -10,7 +10,7 @@ Moved out of the repo-root `CLAUDE.md` (2026-10-12): the feature flags that bite
 `mfsk-core/Cargo.toml`, which is worth reading as documentation — each
 flag carries the measurement that justified it. The traps:
 
-- **`fixed-point` is the boards' umbrella of `cells-flow` and `old-s3-flow` (2026-11-30, decoupling plan S5).** `old-s3-flow` implies `nstep-half`, and must. `cells-flow` alone is additive: `full,cells-flow` has the faithful pipeline as the host's (`ft8_real_recordings_vs_jt9` 24 of 24) beside the cells flows, and the pre-push matrix and CI build it.
+- **`fixed-point` = `cells-flow`; `old-s3-flow` is deprecated (2026-12-01, decoupling plan S5).** `cells-flow` is **additive**: `full,cells-flow` passes every test `full` passes (the whole suite, in pre-push and as its own CI job), has the faithful pipeline as the host's (`ft8_real_recordings_vs_jt9` 24 of 24) and the cells flows beside it. `old-s3-flow` implies `nstep-half` (and must) and `cells-flow`, is **not** additive, and is what the boards (`fixed-point` + `old-s3-flow`) and `embedded-host`'s `fixed-point` build; a test of the old flow's numbers is keyed on it, a test of the cells flows on `cells-flow`, and `fixed-point` keys nothing.
 - **(Earlier text, still true of `old-s3-flow`:) `fixed-point` implies `nstep-half`, and must.** Decoupled, host
   fixed-point ran a different time grid (NSTEP=NSPS/4) from embedded
   (NSPS/2) and produced a completely different candidate ranking on the
