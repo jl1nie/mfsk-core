@@ -6,13 +6,15 @@
 
 - **What**: a block whose seven symbols are all on the slot (almost every block) adds its seven table entries at constant offsets 17 apart, with no `k_lo` / `k_hi` and no loop; the blocks at the slot's ends keep the general loop. Integer arithmetic, the same entries: the FT8 and FT4 searches give the same candidates.
 - **Measured** (Cortex-M33, QEMU, `qso3_busy`): window path 209.7 M -> 202.4 M instructions (-3.5 %), late path 427.6 M -> 415.2 M (-2.9 %); `sic_probe` 1 225 decodes on 60 slots identical as bits; the whole `full,cells-flow` suite passes.
-- **Not measured**: x86, armv7, a board.
+- **Measured on a board** (CoreS3, the same two captures): the window path's search 497 ms -> 473 ms (medians), ranges 489-514 and 464-518 ms overlap: **no measurable change** there (the instruction count says about -3 %, about 15 ms of 470); the time after the slot's end 397 -> 423 ms, ranges 385-458 and 407-439 ms: noise.
+- **Not measured**: x86, armv7.
 
 ### The incremental subtraction's inner loops run a zone at a time (`ft8dec_sic`: `sig_corr`, `sig_sub`) (performance; same results bit for bit)
 
 - **What**: the per-sample tests (transition zone or flat, symbol end, amplitude restart) are now run boundaries, so each loop runs over a zone with its accumulators in registers. The arithmetic and its order are unchanged.
 - **Measured**: late path instructions, same slot: Cortex-M33 (QEMU, board build) 495.0 M -> 427.6 M (-13.6 %), median over 64 slots 600 M -> 488 M; armv7 (QEMU user, 3 slots) -8.8 to -9.7 %; x86-64 (valgrind) -9.0 %, wall time on 60 slots -5 %. `examples/sic_probe.rs`: 1 225 decodes on 60 slots, message / frequency / DT / SNR as bits, identical before and after; M33 decode sets on 64 slots identical; the whole `full,cells-flow` suite passes.
-- **Not measured**: a board's time (no cycle table in the Cortex-M33 TRM); the CoreS3's late path flashed with this.
+- **Measured on a board** (CoreS3, ESP32-S3 LX7, `MFSK_CORES3_SIM=1`, `qso3_busy` on loop, 11-13 full slots a build): the late path's subtraction (`LATE slot N: ... SIC ... ms`) **3 833 ms -> 3 442 ms (-10.2 %)** (ranges 3 796-3 984 and 3 413-3 610 ms: no overlap), the same 13-14 decodes. Logs: `embedded-poc/m5stack-cores3-app/logs/sic_rewrite_{before,after}_2026-12-01.log` (not tracked).
+- **Not measured**: a Pico 2 (no board).
 
 ### `CellsProducer` can be fed a sliding window of the slot (`advance_window`, `finish_window`, `first_needed`) (additive; boards with little RAM)
 
