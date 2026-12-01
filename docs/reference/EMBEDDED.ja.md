@@ -173,7 +173,7 @@ worked example。
 
 ```toml
 [dependencies]
-mfsk-core = { version = "0.16", default-features = false, features = [
+mfsk-core = { version = "0.17", default-features = false, features = [
     "alloc",            # Vec / Box / String — decode 必須
     "ft8",              # FT8 protocol glue
     "fft-extern",       # 呼び出し側が FFT バックエンドを供給
@@ -483,6 +483,20 @@ post-SlotEnd ~2 秒だから。数値は
    core が反対側に落ちた遅い / 失敗 candidate で stall しない。
    qso3 (15 cand 中 ~半数が失敗し 4 種類の LLR variant 全部走る)
    で per-cand BP wall-clock variance を吸収する。
+
+## マイクロコントローラでのセルの流れのメモリと時間 (2026-12-01 の測定)
+
+PSRAM のない部品で、**window path** と **late path** (`CellsOptions::p0_window()` / `p0_late()`) にかかるコストです。RP2350 (Pico 2: Cortex-M33 が 2 つ、150 MHz、SRAM 520 KB) を **QEMU 上で、ボードなしで測った、命令数とピーク・ヒープであり、時間ではありません**
+(`embedded-poc/rp2350-qemu`、実スロット 64 件の `run-slots.sh`。Cortex-M33 の TRM には命令ごとのサイクル表がないので、1 命令あたりのサイクルは不明です)。
+
+* **生産者には、スロットではなくスライディングウィンドウを渡す。** `CellsProducer::advance_window(&window, first)` / `finish_window` / `first_needed()` が必要とするのは、`first_needed()` 以降の音声だけです (8 kHz で行のペアあたり 3 200 サンプル)。window path のピーク・ヒープは、最大 4 800 サンプルのウィンドウで
+  **最大 295 KB**、スロットの 240 KB を 172 KB のセルと並べて持つと 514 KB です。`SnrBaselineAccum` は、行が書かれるたびに SNR の基準を足していきます。
+* **late path はスロット全体の音声が要ります** (引き算が、それから残差のセルを作るため): 最大 624 KB で、**520 KB に収まりません**。PSRAM のある部品 (Pico Plus 2) なら動かせます。引き算は `ft8dec` の増分のもので、`SicStorage` の上で動きます。
+* **64 スロットでの命令数**: window path は中央値 175 M (最悪 208 M)、f32 の内側の FFT カーネル (microfft) で。ライブラリの i16 のカーネルは 12 % 多くなります。late path は中央値 488 M (最悪 532 M)。1 秒あたり 0.12〜0.17 G 命令と仮定すると、信号の終了後の仕事は、スロットの境界までの 1.86 秒のうちの 0.7〜1.3 秒です。
+  CMSIS-DSP の `arm_cfft_q15` / `arm_cfft_f32` は、Cortex-M33 で、microfft の f32 カーネルを (命令数で) 上回りませんでした。
+* **再現率** (`jt9` v3.3.0-beta6 と ft8_lib の一覧に対する 60 スロット): window path 73.4 % (1 338 件中 982)、late path 87.6 % (1 172)。整数の前段は WSJT-X のものではなく (`sync8` は浮動小数)、f32 の前段でも、4 メッセージ以内で同じです。
+* **CoreS3** (Xtensa LX7 が 2 つ、PSRAM あり。繰り返しの `qso3_busy`): 復号が QSO のロジックに渡るのは、スロット終了の 230 ms 後です (復号ログを受け渡しの後にし、SNR の基準を受信中に足し、emit の探索と準備ができた復号をコア 1 と分ける前は 396 ms)
+  (`docs/notes/FT8_WINDOW_AND_COARSE_DESIGN.md` の section 36h。試して取りやめた案もそこにあります)。
 
 ## Streaming RX pipeline アーキテクチャ
 

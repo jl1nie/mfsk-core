@@ -179,7 +179,7 @@ those off and pick the embedded baseline:
 
 ```toml
 [dependencies]
-mfsk-core = { version = "0.16", default-features = false, features = [
+mfsk-core = { version = "0.17", default-features = false, features = [
     "alloc",            # Vec / Box / String — required for decode
     "ft8",              # FT8 protocol glue
     "fft-extern",       # caller supplies the FFT backend
@@ -502,6 +502,20 @@ The two wall-clock improvements that put both chips in this range:
    that landed on the other side. On qso3 (where ~half of 15 cands
    fail and run all four LLR variants), this absorbs the per-cand
    BP wall-clock variance.
+
+## Memory and time of the cells flow on a microcontroller (measured 2026-12-01)
+
+What the **window path** and the **late path** (`CellsOptions::p0_window()` / `p0_late()`) cost on a part with no PSRAM, from an RP2350 (Pico 2: two Cortex-M33, 150 MHz, 520 KB SRAM) **under QEMU, no board: instructions and peak
+heap, not time** (`embedded-poc/rp2350-qemu`, `run-slots.sh` over 64 real slots; the Cortex-M33 TRM has no per-instruction cycle table, so cycles per instruction are unknown).
+
+* **Feed the producer a sliding window, not the slot.** `CellsProducer::advance_window(&window, first)` / `finish_window` / `first_needed()` need only the audio from `first_needed()` on (3 200 samples a pair of rows at 8 kHz). The window path's peak heap
+  is **295 KB at most** with a window of at most 4 800 samples, against 514 KB when the slot's 240 KB is held beside the 172 KB of cells; `SnrBaselineAccum` sums the SNR baseline as the rows are written.
+* **The late path needs the whole slot's audio** (the subtraction makes the cells of the residual from it): 624 KB at most, so it **does not fit 520 KB**; a part with PSRAM (a Pico Plus 2) can. Its subtraction is `ft8dec`'s incremental one, over a `SicStorage`.
+* **Instructions over 64 slots**: the window path 175 M median (208 M worst) with an f32 inner FFT kernel (microfft; the library's i16 kernel 12 % more), the late path 488 M median (532 M worst). At an assumed 0.12-0.17 G instructions a second
+  the work after the signals' end is 0.7-1.3 s of the 1.86 s before the slot's boundary. CMSIS-DSP's `arm_cfft_q15` / `arm_cfft_f32` did not beat microfft's f32 kernel on a Cortex-M33 (instructions).
+* **Recall** (60 slots against `jt9` v3.3.0-beta6 and ft8_lib's lists): the window path 73.4 % (982 of 1 338), the late path 87.6 % (1 172); the integer front end is not WSJT-X's (its `sync8` is float), and the f32 front end gives the same within 4 messages.
+* **The CoreS3** (two Xtensa LX7 cores, PSRAM; the looped `qso3_busy`): the decodes reach the QSO logic 230 ms after the slot's end, 396 ms before the decode log came after the hand-off, the SNR baseline was summed during the reception and
+  the emit's search and the ready decodes were shared with core 1 (`docs/notes/FT8_WINDOW_AND_COARSE_DESIGN.md` section 36h: what was tried and dropped is there too).
 
 ## Streaming RX pipeline architecture
 
