@@ -4,6 +4,8 @@ A resident process that decodes and encodes through `mfsk-core`. One JSON object
 
 > **A sample app.** It is `publish = false`, has no tag of its own, and was written to show how to hold decoders across slots from a program in
 > another language. It reads and writes files and stdin/stdout only: no network, no authentication.
+>
+> **A host program, not `no_std`.** It uses `std` (files, clocks, `catch_unwind`), `serde_json` and `rayon`. A microcontroller does not run it: its firmware drives the library's cells-flow pieces (`CellsProducer`, `search_cells`, `CellsWorker`, `sic_passes_osd`) over its own memory, as `embedded-poc/rp2350-qemu` and the CoreS3 app do; `flow` here is for a small Linux board (`docs/notes/PROFILES.md`, class 2).
 
 ## 1. Why a resident process
 

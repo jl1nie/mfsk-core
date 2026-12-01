@@ -4,6 +4,8 @@
 
 > **サンプルアプリです。** `publish = false` で、独自のタグはありません。他の言語のプログラムから、スロットをまたいでデコーダを保持する使い方を示すために書かれました。
 > 読み書きするのはファイルと stdin/stdout だけで、ネットワークも認証もありません。
+>
+> **ホスト向けのプログラムで、`no_std` ではありません。** `std`(ファイル、時計、`catch_unwind`)と `serde_json`、`rayon` を使います。マイコンでは動かしません。マイコンのファームは、ライブラリのセルの流れの部品(`CellsProducer`、`search_cells`、`CellsWorker`、`sic_passes_osd`)を、自分のメモリの上で直接呼びます(`embedded-poc/rp2350-qemu` と CoreS3 のアプリがその例)。ここの `flow` は、小型の Linux ボード(`docs/notes/PROFILES.md` のクラス 2)のためのものです。
 
 ## 1. なぜ常駐プロセスか
 
