@@ -5,6 +5,23 @@ It is **not** a performance claim. Only the ESP32-S3 (CoreS3) has been measured 
 there is no Cortex-A9, Raspberry Pi 3B or Pi 4+ here, so no figure below for those classes is a measurement, and none should be quoted as one. Where a cell says "not built" or "to measure", that is the work this note
 exists to plan. Normative rules stay in `CLAUDE.md`; WSJT-X remains the reference (principle 1): every divergence below is an *option*, off by default, marked in code and in Issue #766.
 
+## 0. Update 2026-12-01: three classes, and the reply deadline
+
+**Three classes** (owner's decision, 2026-12-01). The four profiles of section 1 stay below as the history of how they were reached; where they disagree with this section, this section holds.
+
+| class | was | hardware (floor first) | build | decoder |
+|---|---|---|---|---|
+| **1. MCU** | P0, P0-lite, and the P1 once pictured as a Cortex-A9 without Linux | ESP32-S3 (CoreS3, **measured**); RP2350 (Pico 2: 520 KB SRAM, no PSRAM; **Pimoroni Pico Plus 2: 8 MiB PSRAM**); Teensy 4.1 | `no_std` (`alloc` + `fft-extern`) | the **cells flow**: window path (72 % of the references), late path (85.7 %; needs the audio, so PSRAM on a board with 520 KB) |
+| **2. Small Linux** | P2 | **Raspberry Pi Zero 2 W** (4 x Cortex-A53 1 GHz, 512 MB) as the floor; Pi 3B | std, **64-bit OS** (faithful's instruction count is 2.7 times lower than on 32-bit armv7) | faithful `Decoder<Ft8>`; for a reply, the cells window path |
+| **3. Large Linux** | P3 | Pi 4 and later | std, 64-bit OS | faithful, up to Deep |
+
+Why P1 dissolves: the cells flow's options are bit-defined, so its window path decodes the same rows on an RP2350 as on an ESP32-S3 (72 %, 85.7 % with the late path): the two differ in **speed and memory**, not in recall; and a Cortex-A9 with Linux is not a target (ICAP, the A9 with 240 KiB inside an IC-705, is an exception).
+The recall each board reaches by the boundary and after it, the instruction counts (x86, Apple M5, 32-bit ARM under QEMU) and the estimate that joins them: `P1_P2_DECODER_DESIGN.md` section 0.
+
+**The reply deadline is the slot boundary, not boundary + 0.5 s** (`embedded-poc/embedded-shared/src/dual_core.rs` 448-500, `embedded-poc/m5stack-cores3-app/src/decode_pipeline.rs` 296-317): WSJT-X commits the next message at the boundary, the 0.5 s after it is the transceiver's (PTT, rig turnaround,
+modulator padding), and the CoreS3's 500 ms is its audio pipeline's allowance ("the number to watch once the board transmits is `post_slotend` against 0"). On air the CoreS3's window path ends 0.3-0.5 s **after** the boundary (median 332 ms, 2026-09-19): by this reading it is a decode for the log today, and the board does not transmit.
+Sections 1, 8 and 10 below say "boundary + 0.5 s": read it as the audio pipeline's bound.
+
 ## 1. The profiles
 
 The class names are the owner's. The descriptions are the public, approximate characteristics of each class (to be replaced by measurements of the actual boards); what matters for the design is the *kind* of constraint.
@@ -13,7 +30,7 @@ The class names are the owner's. The descriptions are the public, approximate ch
 |---|---|---|---|---|
 | core | Xtensa LX7 (S3) / LX6 (classic ESP32), 240 MHz, two cores, single-precision FPU, no OS threads beyond FreeRTOS | ARMv7, about 1 GHz, 1-2 cores, VFP / NEON, Linux | Cortex-A53, 4 cores, about 1.2 GHz, AArch64 NEON, Linux | Cortex-A72 / A76, 4 cores, 1.5-2.4 GHz, AArch64 NEON, Linux |
 | memory | 512 KB SRAM (about 280 KB usable on the classic ESP32), 8 MB PSRAM: **the binding constraint** (internal-DRAM floor of the running firmware 15.8 KB; a PSRAM miss is 1.1 us and two cores do not get two) | hundreds of MB; caches 32 KB + L2 | 1 GB | 1-8 GB |
-| deadline | the radio's reply: the decode must end by the boundary + 0.5 s to answer in the next slot | typically a receiver / logger: no reply deadline, or an auto-QSO host with one | receiver / skimmer; an operator console with a deadline is possible | skimmer, multi-band, heavy modes; operator console |
+| deadline | the radio's reply: the next message is committed **at the boundary** (section 0; the CoreS3's boundary + 0.5 s is its audio pipeline's bound, not the reply's) | typically a receiver / logger: no reply deadline, or an auto-QSO host with one | receiver / skimmer; an operator console with a deadline is possible | skimmer, multi-band, heavy modes; operator console |
 | today | **built and measured** (cells flow, OSD options, two cores) | nothing built for it; the host library builds for it in principle (unverified) | the same | the same; `apps/skimmer` runs on desktop-class hosts |
 
 P0 is the CoreS3 (the main embedded target). The classic ESP32 (LX6, Core2) is P0 with less memory and no measurement of the cells flow: **P0-lite** below.
@@ -136,7 +153,7 @@ compute-bound ones. The S3's two-core costs (section 3 of `ESP32S3_TWO_CORE_BEHA
 The cells rows beyond the first two are the least certain (the SIC's passes were last counted before the BP speed-ups: 628 / 930 M for 2 / 3 passes with the OSD off; the OSD adds about 120-250 M a round).
 
 **What it says for the assignment.**
-- **P1 (A9)**: the cells flow with the SIC and the OSD `AD` *at once* (no deferral, no cap, no gate) fits a reply deadline of boundary + 0.5 s on **one core** for the 1-pass flow (finishing about -0.1 s) and plausibly for a 2-pass SIC (about +0.1-0.6 s); the
+- **P1 (A9)** (a class that no longer exists, section 0; kept as the extrapolation it was): the cells flow with the SIC and the OSD `AD` *at once* (no deferral, no cap, no gate) fits a deadline of boundary + 0.5 s (**the boundary, by section 0**) on **one core** for the 1-pass flow (finishing about -0.1 s) and plausibly for a 2-pass SIC (about +0.1-0.6 s); the
   cap K and the deferral that P0 needs are unnecessary there. The faithful pipeline (Normal) takes 7-12 s on one core: inside the 15 s slot, outside any reply deadline: a logger / receiver option, with two threads about 4-7 s.
   Deep (13-21 s on one core) does not fit a slot on one core.
 - **P2 (Pi 3B)**: the same flows; with four threads the faithful pipeline (Normal) is 2-5 s and Deep 4-9 s: **host-equivalent decoding (the faithful pipeline, equal to jt9 on the golden tests) fits a slot on this class**; the cells flow with a 3-pass SIC
@@ -182,7 +199,7 @@ the real sink at real time, WiFi up) unless it says host; the design note sectio
 
 | | FT8 cells (`ft8-cells-flow`) | FT4 cells (`ft4-cells-flow`) |
 |---|---|---|
-| slot / reply deadline | 15 s / the boundary + 0.5 s | 7.5 s / 1 025 ms after the capture closes (`BUDGET_MS`) |
+| slot / reply deadline | 15 s / the boundary (+ 0.5 s: the audio pipeline's bound; the window path ends 0.3-0.5 s after the boundary on air) | 7.5 s / 1 025 ms after the capture closes (`BUDGET_MS`) |
 | front end, during capture | 8 kHz, half-dB byte cells (`CellsProducer`), emit at row pair 87 (14.08 s) | 12 kHz, half-dB byte rows of a 1 152-point FFT of 576 samples (`Ft4CellsProducer`) |
 | search | 2-D over the cells; **24** candidates in the window path, 30 in the late path (36d-36e) | the four Costas blocks over carrier x start row, top **30** (FT4 sections 9, 13) |
 | refinement, symbol spectra | from the cells | from the 16 sync symbols' phases; a direct DFT of the audio per candidate (FT4 sections 11-12) |
