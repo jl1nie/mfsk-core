@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### `mfsk-serve decode --flow window|late|faithful`: the cells flow's P0 presets from the command line (sample app)
+
+- **What**: a `decode` request (and `mfsk-serve decode FILE --flow F`) takes `flow`: `faithful` (the default, as before), or `window` / `late`, FT8's `CellsOptions::p0_window()` / `p0_late()` on the slot resampled to 8 kHz, answered in the faithful call's `row` / `done` lines (`done` carries `flow`). They refuse `depth`, `prefix`, `budget_ms`, `learn` and `period`, and any mode but FT8. `apps/serve` builds `mfsk-core` with `cells-flow` (additive: the faithful call is unchanged).
+- **Measured** (`qso3_busy`, a host, one thread): `faithful` 21 messages in 0.75 s, `late` 13 in 56 ms, `window` 11 in 36 ms; the cells flows' messages are a subset of the faithful call's. `cargo test -p mfsk-serve --release`: 11 tests, 2 of them new. Manual: `docs/reference/MANUAL_SERVE.md` and `.ja.md`.
+- **Not measured**: a small Linux board (`docs/notes/PROFILES.md`, class 2); the other slots' recall of the two flows through this entry (the 60-slot figures are in the design notes).
+
 ### `fixed-point` is now the cells flows (`cells-flow`, additive); `old-s3-flow` (the boards' old flow) is deprecated (**feature change**; host and boards)
 
 - **What**: `fixed-point = ["cells-flow"]`. `cells-flow` (the FT8 / FT4 cells flows and the integer front end they read) is **additive**: with it added to `full` every function keeps its results (the faithful pipeline is the host's, `ft8_real_recordings_vs_jt9` 24 of 24, and the beside-it 8 kHz entries are unchanged), so `mfsk-serve` or any host can take the cells flows without changing what it did not ask for. **`old-s3-flow` (new, deprecated)** is what `fixed-point` used to add: the `u16` spectrogram, the sliding sums, and at 8 kHz the Hann windows and `ft8_lib`'s search in `coarse_sync_gated` / `decode_block_low_mem` / the Goertzel; implies `nstep-half` and `cells-flow`; not additive; to go with the old S3 flow (`PROFILES.md` section 9). **A build that used `fixed-point` for the old flow must now name `old-s3-flow` too**: the four board crates and `embedded-shared` do (their decodes are bit for bit as before), `embedded-host`'s `fixed-point` still means the boards' build. Step S5 of `FIXED_POINT_DECOUPLING_PLAN.md`.

@@ -30,7 +30,7 @@ cargo install --git https://github.com/jl1nie/mfsk-core --rev <commit> --profile
 
 ```text
 mfsk-serve                                    stdin が閉じるまでリクエストを処理する
-mfsk-serve decode FILE [--mode M] [--depth D] [--band LO-HI]    1 リクエストを処理し、stdout に答える
+mfsk-serve decode FILE [--mode M] [--depth D] [--band LO-HI] [--flow F]    1 リクエストを処理し、stdout に答える
 mfsk-serve bench FILE [--mode M] [--iters N]                    FILE でデコーダの時間を測る
 ```
 
@@ -57,6 +57,9 @@ mfsk-serve bench FILE [--mode M] [--iters N]                    FILE でデコ�
 | `learn` | | デコードの前に `learn_callsign` に渡すコールサイン |
 | `prefix` | | `true`: 呼び出しは `Decoder::decode_prefix`、`wav` はそれまでの周期。`period` が必要 |
 | `samples` | | ファイルの先頭からこのサンプル数だけを使う。録音全体をチェックポイントごとに再生できる |
+| `flow` | | FT8 のみ。`faithful`(既定: `Decoder<Ft8>`、WSJT-X の流れ。`depth` で労力を決める)、または、8 kHz に変換したスロットへの、セルの流れの P0 プリセット 2 種: `window`(候補 30、BP の段階的な試行、上限 6 の OSD。ボードがスロットの境界の前に出せる分)と `late`(同じ流れに、引き算を 2 回加える。復号が増え、ホストで `window` の約 1.5 倍の手間)。これらが受け付けるのは `band` だけで、忠実版の呼び出しの `depth`、`prefix`、`budget_ms`、`learn`、`period` は断られる。ハッシュ化されたコールサインは `<...>` と表示される(ハッシュ表がない)。`done` の行には `flow` が付き、`candidates` と `budget` は付かない |
+
+同梱の `qso3_busy` のスロット(ホスト、1 スレッド)では、`faithful` が 21 件で 0.75 秒、`late` が 13 件で 56 ms、`window` が 11 件で 36 ms。セルの流れの 2 つのメッセージは、いずれも忠実版の呼び出しの部分集合です。この流れは、スロットの中で返答しなければならない、小型の Linux ボードのためのものです(`docs/notes/PROFILES.md`)。
 
 depth、帯域などの設定はこのリクエストのものです。省略したリクエストは、前のリクエストの値ではなく既定値になります。
 
