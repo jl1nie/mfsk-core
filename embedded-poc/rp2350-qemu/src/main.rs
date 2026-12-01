@@ -211,7 +211,7 @@ struct P16;
 impl FftPlanner16 for P16 {
     fn plan_forward(&mut self, len: usize) -> Box<dyn Fft16> {
         assert_eq!(len, 2560, "the FT8 cells producer at 8 kHz asks for 2560");
-        if option_env!("RP2350_FRONT") == Some("f32") {
+        if option_env!("RP2350_FRONT") != Some("i16") {
             Box::new(F32Plan2560::new())
         } else {
             Box::new(F16_2560(Plan2560Sc16::new()))
@@ -229,7 +229,13 @@ pub extern "Rust" fn mfsk_core_make_default_fft_planner_16() -> Box<dyn FftPlann
 
 // ---- the run ---------------------------------------------------------------------------------------------------------------
 
-static SLOT: &[u8] = include_bytes!("../qso3_busy_8k.raw");
+/// The slot, 120 000 samples (15 s at 8 kHz) of i16, little endian: **loaded by QEMU into the machine's PSRAM at run time** (`-device loader,file=<slot.raw>,addr=0x80000000`),
+/// where a board would have its capture: the firmware does not hold it in its own RAM (the window below is what it holds).
+const SLOT_ADDR: usize = 0x8000_0000;
+const SLOT_SAMPLES: usize = 120_000;
+fn slot_bytes() -> &'static [u8] {
+    unsafe { core::slice::from_raw_parts(SLOT_ADDR as *const u8, 2 * SLOT_SAMPLES) }
+}
 
 fn norm(s: &str) -> String {
     s.split_whitespace()
@@ -336,8 +342,8 @@ fn main() -> ! {
     // The slot arrives in 800-sample blocks (a CoreS3 chunk, 100 ms at 8 kHz) from flash, as from a capture; only a sliding window of it is held in RAM
     // (`CellsProducer::advance_window`): the slot's 240 KB would not fit a Pico 2 beside the cells. `RP2350_WHOLE_SLOT=1` keeps the whole slot in the heap, as the first
     // version did (the 514 KB figure).
-    let slot = |i: usize| i16::from_le_bytes([SLOT[2 * i], SLOT[2 * i + 1]]);
-    let n_samples = SLOT.len() / 2;
+    let slot = |i: usize| i16::from_le_bytes([slot_bytes()[2 * i], slot_bytes()[2 * i + 1]]);
+    let n_samples = SLOT_SAMPLES;
     let peak_abs = (0..n_samples)
         .map(|i| (slot(i) as i32).abs())
         .max()

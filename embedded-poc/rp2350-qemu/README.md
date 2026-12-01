@@ -8,6 +8,7 @@ not `decode_block_cells_with`, which builds the whole band in one call for the h
 (`docs/notes/P1_P2_DECODER_DESIGN.md` section 0).
 
 ```sh
+./run-slots.sh ../assets/*.wav   # the Pico 2 path over many slots against the host's embedded-p0 window
 ./run.sh fit        # RAM 512 KB, heap 360 KB: does it fit a Pico 2
 ./run.sh measure    # RAM 2 MB: the peak is printed whatever it is
 FRONT=f32 ./run.sh measure   # the front end's 2560-point FFT with an f32 inner kernel (microfft)
@@ -28,6 +29,18 @@ The window path makes **92 i16 2560-point FFTs and no f32 FFT**: the front end i
 **Does it fit a Pico 2 (520 KB SRAM)?** With the whole slot held, no: `CellsProducer::finish(&audio)` reads the slot from its start, so the slot's 240 KB (8 kHz) sits beside the 172 KB cell store: **514 KB** of heap. With the producer fed a **sliding window** (`advance_window` / `finish_window` / `first_needed`, blocks of 800 samples as a CoreS3 chunk), the audio held is at most 4 800 samples (9 KB) and the peak heap is **280 KB**; `./run.sh fit` (heap 360 KB, RAM 512 KB) runs and decodes the same 11 messages. (A first version of this note said 280 KB for the whole-slot flow: that figure left the audio out of the count.) Instructions: 251.6 M with the window against 231.1 M with the whole slot (+3.6 M the producer; about 14 M sits in the code after it and is not explained); the front end's f32 kernel takes 14.6 % off.
 
 256-point FFT kernel, instructions each (M33, QEMU, `RP2350_BENCH`, a fresh input every time, the refill subtracted): library i16 46 385; CMSIS-DSP `arm_cfft_q15` 18 552; CMSIS-DSP `arm_cfft_f32` 17 659; microfft f32 16 271. CMSIS-DSP (`cmsis/build.sh`, clang, Apache-2.0, not vendored) does not beat the pure-Rust f32 kernel on the M33, so it is not used. Cycles are not known: the Cortex-M33 TRM (r1p0) has no per-instruction timing table (checked 2026-12-01: in-order pipeline, limited dual issue of 16-bit pairs, FPv5 single precision with fused MAC, DWT `CYCCNT` / `CPICNT` / `LSUCNT`), so the order of the kernels in time is for a board to say.
+
+## The Pico 2 path (provisional): what `run-slots.sh` measured
+
+The path is the window path of the cells flow as the firmware here drives it: the slot arrives in 800-sample blocks, `CellsProducer::advance_window` makes the cells from a window of 4 800 samples at most, the front end's 2560-point FFT has microfft's f32 inner kernel, `search_cells` + `merge_cells_parts`, `CellsWorker` over the candidates and the deferred OSD pass (best 6), **one core**. RAM 512 KB, heap arena 360 KB. 26 vendored slots (the `embedded-poc/assets` wavs), the host reference is `embedded-p0 window` (the board's build), 2026-12-01:
+
+| | host (`embedded-p0 window`) | M33 under QEMU, f32 front end | M33, i16 front end |
+|---|---:|---:|---:|
+| messages, 26 slots | 303 | **301**, none that the host lacks | 303 (the same set, slot by slot, on the two slots that differ) |
+| peak heap | | **max 292 KB** (273-292), no allocation failure | 282 / 291 on the two slots |
+| instructions per slot | | median 196 M, max 228 M | 217 M / 221 M on the two slots (+12 %) |
+
+The f32 front end loses one message on each of two slots (`191111_110700`: `CQ M0NPT IO92`; `websdr_test7`: `DK7LE DO5HOK JO42`): a candidate at the edge, not a failure of the flow. Those two slots have no `.ref` file, so whether the messages were real signals is **not known**. It is a trade, 0.7 % of the host's messages against 12 % of the instructions; `FRONT=i16` is the other side of it. Not measured: time on a Pico 2, the second core, any slot with a `.ref` count of the recall (the host's own recall of this path is 71.8 % of the references on 60 slots).
 
 Not measured: a Pico 2's time (no board), the late path, CMSIS-DSP's q15 (SIMD) against this Rust i16 kernel (it could reverse the comparison), 60 slots with an
 f32 front end (one slot here).

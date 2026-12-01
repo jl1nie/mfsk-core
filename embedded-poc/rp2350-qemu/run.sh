@@ -2,7 +2,8 @@
 # The FT8 cells flow's window path on a Cortex-M33 under QEMU (`qemu-system-arm -M mps2-an505`): decodes, peak heap, instructions.
 #   ./run.sh fit               the Pico 2's sizes: RAM 512 KB, heap arena 360 KB (the link fails, or the run panics, if it does not fit)
 #   ./run.sh measure           RAM 2 MB, heap arena 1536 KB: the PEAK heap is printed whatever it is
-#   FRONT=f32 ./run.sh ...     the front end's 2560-point FFT with microfft's f32 inner kernel instead of the library's i16 one (same contract)
+#   FRONT=i16 ./run.sh ...     the front end's 2560-point FFT in the library's i16 kernel (the default is microfft's f32 inner kernel: same contract, 14.6 % fewer instructions)
+#   SLOT=<file.raw> ./run.sh   the slot (240 000 bytes, i16 8 kHz; default qso3_busy), loaded into the machine's PSRAM at run time
 #   PRESET=late ./run.sh ...   p0_late instead of p0_window
 # Needs: qemu-system-arm (apt), gcc + libglib2.0-dev (the plugin), `rustup target add thumbv8m.main-none-eabihf`, curl (qemu-plugin.h, once).
 set -euo pipefail
@@ -28,4 +29,5 @@ E=target/thumbv8m.main-none-eabihf/release/rp2350-qemu
 ls -l "$E" | awk '{print "image (with debug info):", $5, "bytes"}'
 size_out=$(cargo size --release 2>/dev/null || true); [ -n "$size_out" ] && echo "$size_out"
 timeout 600 qemu-system-arm -M mps2-an505 -cpu cortex-m33 -nographic -semihosting-config enable=on,target=native \
+  -device loader,file="${SLOT:-qso3_busy_8k.raw}",addr=0x80000000 \
   -plugin "$PWD/target/plugin/libinsncount.so" -kernel "$E" 2>&1
