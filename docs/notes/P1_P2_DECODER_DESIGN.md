@@ -12,6 +12,39 @@ plan and a `reviewer` before anything is built from it (a reviewer read the firs
 candidates the coarse pass found and could not decode. The earlier text, sections 1-4 and the `pi3_sweep` configurations (`hybrid`, `hybrid2`, ...) call it "the hybrid"; that name suggested two decoders
 in one binary, which it is not, and it says nothing of what it does. Sections 5-7 use the new name; the configuration names stay as they are in the code.
 
+## 0. Decision (2026-12-01): three classes, what each runs, and how that was estimated without hardware
+
+**There is no real board for any class but the CoreS3**, so every figure below joins two kinds of fact: **measured** (instruction counts on x86 with callgrind, on an Apple M5 with `time -l`, and on 32-bit ARM, no NEON, under QEMU user-mode with a counting plugin; peak heap with the host's heap meter;
+recall on the 60 slots) and an **assumed** throughput of each core (G instructions a second: from clock and a typical IPC, **not measured**). A configuration is "sure" when the pessimistic end of the assumed range still gives it twice the throughput it needs, "optimistic" when the optimistic end does.
+
+**The classes** (the same table is `PROFILES.md` section 0):
+
+| class | hardware, floor first | decoder |
+|---|---|---|
+| **1. MCU** (`no_std`: `alloc` + `fft-extern`) | CoreS3 (ESP32-S3, measured); **Pico 2** (RP2350, 520 KB SRAM, no PSRAM) and **Pimoroni Pico Plus 2** (RP2350B, 8 MiB PSRAM; Switch Science 2 651 yen); Teensy 4.1 | the cells flow: window path, then the late path (needs the audio: PSRAM on a 520 KB part) |
+| **2. Small Linux** (std, **64-bit OS**) | **Pi Zero 2 W** (4 x A53 1 GHz, 512 MB, 3 250 yen at Akizuki) as the floor; Pi 3B | faithful `Decoder<Ft8>`; for a reply, the cells window path |
+| **3. Large Linux** | Pi 4 and later | faithful up to Deep |
+
+**What a class can reach, as recall of the 1 338 references** (sure / optimistic; "reply" = decoded before the slot boundary, the only decodes that can change the next message (5.0); "receive" = decoded after it, for the log):
+
+| board | reply | receive | what runs |
+|---|---|---|---|
+| Pico 2 (no PSRAM) | 0 % / 0 % | 71.8 % / 71.8 % | cells window path only (251 KiB; no room for the audio) |
+| Pico Plus 2 (PSRAM) | 0 % / 0 % | 85.7 % / 85.7 % | window + late path |
+| Teensy 4.1 | 71.8 % / 71.8 % | 92.8 % / 92.8 % | cells window; `band_bb` (`std`-free, optional) |
+| **Pi Zero 2 W**, 64-bit | 71.8 % / 90.1 % | 97.0 % / 98.7 % | reply: cells window, optimistic faithful Deep early stage; receive: faithful Normal / Deep |
+| Pi Zero 2 W, 32-bit | 71.8 % / 71.8 % | 90.3 % / 97.0 % | faithful's instruction count is 2.7 times higher: coarse-to-fine, or Normal |
+| Pi 3B, 64-bit | 84.0 % / 90.1 % | 97.0 % / 98.7 % | faithful Normal early stage |
+| Pi 4, 64-bit | 90.1 % / 90.1 % | 98.7 % / 98.7 % | faithful Deep |
+
+**The CoreS3, as built, is in "receive" today**: its window path ends 0.3-0.5 s after the boundary on air (5.0). The cells flow's options are bit-defined, so the window path decodes the same rows on every CPU: the MCU boards differ in speed and memory, not in recall.
+
+**Off the recommended set, kept as measured options** (5.1): `sic3osd` (2.2 points over `p0_late` for 2.4 times the cost, and beaten by coarse-to-fine at the same cost), **coarse-to-fine** (needs the faithful pipeline, so Linux only; useful where Normal does not fit and the cells flow's 85.7 % is not enough: a 32-bit Pi), `band_bb` (the best `std`-free decode, 92.8 % at 3.8 G instructions
+on 32-bit ARM; above the Pico 2's floor), `decode_block_low_mem` (68 %, beaten by `p0_late` on every axis), faithful Fast. **Open**: whether `decode_band_low_mem` and `decode_block_low_mem` stay public in 0.17.0.
+
+**What is assumed and what is not known**: the throughput of every core; the A stage's instruction count on ARM (taken as 35 % / 38 % of Normal's / Deep's, the share of the x86 time); the RP2350's double precision (not found in the sources read; `band_bb`'s subtraction uses `f64`); a Zero 2 W's clock under a continuous load; the Pico Plus 2's PSRAM speed (QSPI).
+**One measurement settles most of it**: run `scripts/arm-profile.sh` on a Pi Zero 2 W and compare the times with the limits of 5.1 (3.2 s for an early stage, 0.92 s for the cells window path, 15 s for a whole decode).
+
 ## 1. The question
 
 P1 (Cortex-A9, Linux, 1-2 cores) and P2 (Raspberry Pi 3B class, 4 cores): a receiver / logger (no reply deadline) and an auto-QSO station (a reply deadline, boundary
