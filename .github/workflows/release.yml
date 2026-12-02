@@ -344,6 +344,10 @@ jobs:
       # `version.workspace = true`, so this one field gates the
       # publishable crate (mfsk-core) and both binary-tarball crates
       # at once.
+      # The crate's changelog is a copy of the root one; the package takes only the copy.
+      - name: CHANGELOG.md in the crate is the root one
+        run: scripts/sync-changelog.sh --check
+
       - name: Check tag matches Cargo.toml version
         id: version
         run: |
@@ -385,6 +389,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build
         run: cargo build -p mfsk-ffi --release
+      # The C ABI's own tests (desktop, then mobile: no rayon, no serde) run here and no longer on every push: ci.yml runs
+      # them when the ABI or a binding changes (2026-12-02). Before a publish is the place that has to know.
+      - name: cargo test -p mfsk-ffi (Rust-level ABI tests)
+        env:
+          RUN_FST4_ROUNDTRIP: "1"
+        run: cargo test -p mfsk-ffi --release
+      - name: cargo test -p mfsk-ffi (mobile)
+        run: cargo test -p mfsk-ffi --release --no-default-features --features mobile
       - name: Package
         run: |
           set -euo pipefail
@@ -452,6 +464,39 @@ jobs:
         # crates.io index focused on the library consumers depend on.
         run: cargo publish -p mfsk-core --features full
 
+      # The GitHub release (with the FFI binaries) comes right after the publish, before the two confirmations below
+      # (2026-12-02): they wait on crates.io (up to 5 min) and docs.rs (up to 30 min), and a docs.rs that is slow or fails
+      # used to leave a crate on crates.io with no release and no binaries. Now a red confirmation is a red release that
+      # still has its release page.
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            ffi-artifacts/*.tar.gz
+            ffi-artifacts/*.zip
+            ffi-artifacts/*.sha256
+          fail_on_unmatched_files: true
+          body: |
+            Published to crates.io as [`mfsk-core ${{ github.ref_name }}`](https://crates.io/crates/mfsk-core).
+
+            Release notes are auto-generated from merged PRs; see the crate's
+            [CHANGELOG.md](https://github.com/jl1nie/mfsk-core/blob/main/CHANGELOG.md)
+            for curated release notes.
+
+            **Prebuilt `mfsk-ffi` binaries** (the all-mode C ABI), attached below:
+            `linux-x86_64`; `windows-x86_64-msvc` (a DLL with the C runtime linked in, so
+            no VC++ Redistributable, and its import library) and `windows-x86_64-gnu`
+            (MinGW: DLL, import library, static library), both run on Windows with the
+            C++ driver before they are attached; `android-arm64-v8a` (a jniLibs tree,
+            16 KB aligned, `mobile` features); `ios.xcframework.zip` with its
+            `.sha256` (device + simulator, `mobile` features, for a SwiftPM
+            `.binaryTarget`). See
+            [`mfsk-ffi/README.md`](https://github.com/jl1nie/mfsk-core/blob/main/mfsk-ffi/README.md)
+            and the Kotlin/JNI scaffold in
+            [`bindings/kotlin/`](https://github.com/jl1nie/mfsk-core/blob/main/bindings/kotlin/)
+            for the integration guide.
+
       # ── Confirm the publish actually landed ──────────────────────
       # `cargo publish` returns when crates.io has accepted the upload,
       # not when the registry serves it, and not at all with respect to
@@ -517,32 +562,3 @@ jobs:
           done
           echo "::error::docs.rs did not report a successful build of mfsk-core ${VERSION} within 30 min — see ${page}"
           exit 1
-
-      - name: Create GitHub release
-        uses: softprops/action-gh-release@v2
-        with:
-          generate_release_notes: true
-          files: |
-            ffi-artifacts/*.tar.gz
-            ffi-artifacts/*.zip
-            ffi-artifacts/*.sha256
-          fail_on_unmatched_files: true
-          body: |
-            Published to crates.io as [`mfsk-core ${{ github.ref_name }}`](https://crates.io/crates/mfsk-core).
-
-            Release notes are auto-generated from merged PRs; see the crate's
-            [CHANGELOG.md](https://github.com/jl1nie/mfsk-core/blob/main/CHANGELOG.md)
-            for curated release notes.
-
-            **Prebuilt `mfsk-ffi` binaries** (the all-mode C ABI), attached below:
-            `linux-x86_64`; `windows-x86_64-msvc` (a DLL with the C runtime linked in, so
-            no VC++ Redistributable, and its import library) and `windows-x86_64-gnu`
-            (MinGW: DLL, import library, static library), both run on Windows with the
-            C++ driver before they are attached; `android-arm64-v8a` (a jniLibs tree,
-            16 KB aligned, `mobile` features); `ios.xcframework.zip` with its
-            `.sha256` (device + simulator, `mobile` features, for a SwiftPM
-            `.binaryTarget`). See
-            [`mfsk-ffi/README.md`](https://github.com/jl1nie/mfsk-core/blob/main/mfsk-ffi/README.md)
-            and the Kotlin/JNI scaffold in
-            [`bindings/kotlin/`](https://github.com/jl1nie/mfsk-core/blob/main/bindings/kotlin/)
-            for the integration guide.

@@ -11,7 +11,7 @@
 //! 635 here): with `fft-rustfft` the staircase ran the blind-CQ AP step on every cells candidate that failed (`process_candidates.rs`
 //! step 4), which the board does not; S4 made it `CellsOptions::ladder_ap`, off in every preset, and this passes since.
 //! `scripts/pre-push-check.sh` runs it. Measured the same day with that rung switched off in a scratch build: the 611 rows
-//! equal, bit for bit, although the builds also differ in `std` (glibc's `exp` / `ln` / `tanh` here, the `libm` crate there). That
+//! equal, bit for bit on the machine they were recorded on (elsewhere the SNR is compared within 1e-3 dB and its mean gap within 1e-4 dB, see the end of the test), although the builds also differ in `std` (glibc's `exp` / `ln` / `tanh` here, the `libm` crate there). That
 //! holds on these 22 recordings on this host; another architecture is "equivalent" (tier B), not covered here.
 #![cfg(all(feature = "cells-flow", feature = "fft-rustfft", feature = "ft8"))]
 
@@ -65,9 +65,40 @@ fn the_cells_flow_decodes_as_in_the_boards_build() {
         .filter(|l| l.starts_with("cells_"))
         .map(|l| format!("{l}\n"))
         .collect();
-    snapshot::compare(
-        "the board build's cells rows (embedded_rows_ft8.tsv)",
-        &want,
-        &(rows.join("\n") + "\n"),
-    );
+    // The reference is a committed file taken on another machine, so it is not bit for bit; but the limits are this flow's own,
+    // not `Tol::PLATFORM`'s (0.1 dB, set from the f32 `decode_snapshot`, #579). Measured 2026-12-02 on Apple Silicon against the
+    // 611 recorded rows: 548 equal, 63 differ in the last bits of the SNR only, max 1.9e-5 dB, mean +3.5e-7 dB (38 up, 25 down);
+    // frequency and DT identical. So SNR gets 1e-3 dB (~50x), frequency and DT and the hard-error count none, and the mean SNR gap
+    // is held to 1e-4 dB: a per-row limit cannot see a bias smaller than itself, and AWGN makes a bias the likelier fault than one
+    // wild row. Text, 77 bits, pass and the row count stay exact. On a mismatch `compare` panics with the rows that differ.
+    const TOL: snapshot::Tol = snapshot::Tol {
+        freq_hz: 0.0,
+        dt_sec: 0.0,
+        snr_db: 1e-3,
+        hard_errors: 0,
+    };
+    const MEAN_SNR_GAP_DB: f64 = 1e-4;
+    let got = rows.join("\n") + "\n";
+    let snr = |row: &str| {
+        let c = row
+            .split('\t')
+            .nth(5)
+            .and_then(|x| u32::from_str_radix(x, 16).ok());
+        f64::from(f32::from_bits(c.expect("a nine-column row with an SNR")))
+    };
+    let n = want.lines().count().max(1) as f64;
+    let mean_gap = want
+        .lines()
+        .zip(got.lines())
+        .map(|(w, g)| snr(g) - snr(w))
+        .sum::<f64>()
+        / n;
+    if !snapshot::rows_match_with(&want, &got, &TOL) || mean_gap.abs() > MEAN_SNR_GAP_DB {
+        eprintln!("mean SNR gap {mean_gap:e} dB (limit {MEAN_SNR_GAP_DB:e})");
+        snapshot::compare(
+            "the board build's cells rows (embedded_rows_ft8.tsv)",
+            &want,
+            &got,
+        );
+    }
 }

@@ -1,0 +1,90 @@
+# The feature combinations `mfsk-core` must build under (`--no-default-features --features <row>`, release).
+# One row per line, features separated by spaces; `""` is no features at all. Blank lines are skipped, `#` lines are comments.
+# Read by scripts/pre-push-check.sh and by ci.yml's `feature-matrix` job (through its `changes` job), so the two cannot differ:
+# before 2026-12-02 each had its own list, and `msk144` and `wspr wspr-pass2-topn instrument` were in CI's only.
+
+# no features at all — foundation-only
+""
+ft8
+ft4
+fst4
+
+# FST4W: codec, 0.6 message, tones; shares fst4's front end
+fst4w
+wspr
+jt9
+jt65
+q65
+msk144
+
+# #477: wire level; no FFT, no std needed
+jtty
+uvpacket
+
+# no_std + alloc baseline (TX-side host compile)
+alloc ft8
+
+# JTTY through no_std + alloc (needs num_traits::Float for f64 sin/cos)
+alloc jtty
+
+# the frame decoder through no_std + alloc + caller-supplied FFT
+alloc jtty fft-extern
+
+# no_std + alloc + caller-supplied FFT (RX preset)
+alloc ft8 fft-extern
+
+# the boards' integer pipeline (`fixed-point` is the cells flows since 2026-12-01; `old-s3-flow` is the deprecated old flow they still run)
+alloc ft8 fft-extern fixed-point old-s3-flow
+
+# the old S3 flow alone
+alloc ft8 fft-extern old-s3-flow
+
+# FT4 through the generic pipeline, no_std
+alloc ft4 fft-extern
+
+# FT4 with the integer implications on (the cells flows: FT4 has no old flow)
+alloc ft4 fft-extern fixed-point
+
+# S5: the cells flows without `old-s3-flow` (additive; the faithful pipeline stays the host's)
+alloc ft8 ft4 fft-extern cells-flow
+
+# S5: the faithful pipeline beside the cells flows
+full cells-flow
+
+# FST4 through no_std + alloc: caught a bare `f32::ceil` in fst4::ddc
+alloc fst4 fft-extern
+
+# FST4W through no_std + alloc (the codec and 0.6 packer must not reach for std)
+alloc fst4w fft-extern
+
+# #390: no longer pinned to rustfft/std
+alloc jt9 fft-extern
+
+# same
+alloc jt65 fft-extern
+
+# same
+alloc q65 fft-extern
+
+# the shape the boards build (pre-push had it, CI did not)
+alloc ft8 fft-extern fixed-point old-s3-flow hash-table-small
+
+# 0.13: AnyDecoder / Decoder<P> under no_std, every mode that builds there
+alloc ft8 ft4 fst4 jt9 jt65 q65 fft-extern
+
+# `__internal` alone, no FFT backend (#693 review)
+internal-testing
+alloc ft8 internal-testing fft-extern
+
+# WSPR's decoder under no_std (its osd used std's OnceLock, decode a bare String and f32::round)
+alloc wspr fft-extern
+
+# the same AnyDecoder row with WSPR
+alloc ft8 ft4 fst4 jt9 jt65 q65 wspr fft-extern
+
+# union of the board features
+std fixed-point old-s3-flow internal-testing profile-coarse hash-table-small ft8 ft4 fft-extern
+
+# embedded WSPR pass-2 candidate-ladder truncation + budget; `instrument` is the bench counters (L4)
+wspr wspr-pass2-topn instrument
+full

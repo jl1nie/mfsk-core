@@ -57,6 +57,10 @@ either: as of 2026-08-24 the script reports `0.10.0` bumped, its
 CHANGELOG section written and current, and **no tag** — but run it rather
 than quoting that sentence.
 
+**The changelog in the package.** `cargo package` takes only files inside `mfsk-core/`, so the root `CHANGELOG.md` is copied to
+`mfsk-core/CHANGELOG.md` (`scripts/sync-changelog.sh`; 0.17.0 shipped without one, found 2026-12-02). Edit the root file, run the script, commit
+both: pre-commit refuses a commit that leaves them different, and `publish-dry-run` and `release.yml` check it again.
+
 **API check, before the version is chosen: `scripts/semver-check.sh`** (`cargo-semver-checks`, 2026-11-30). It compares `mfsk-core`'s
 public Rust API at HEAD with the last tag's, with the features the release publishes (`full`). A reported break means a **minor** bump
 while the crate is 0.x (the bump rule below) and an `**API change**` mark on the CHANGELOG entry that caused it. What it does not see: the

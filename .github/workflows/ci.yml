@@ -101,8 +101,16 @@ jobs:
       bindings: ${{ steps.filter.outputs.bindings }}
       tier_ab: ${{ steps.filter.outputs.tier_ab }}
       hosttest: ${{ steps.filter.outputs.hosttest }}
+      apps: ${{ steps.filter.outputs.apps }}
+      features: ${{ steps.features.outputs.features }}
     steps:
       - uses: actions/checkout@v4
+
+      # The feature matrix's rows, from the one list pre-push uses too (scripts/feature-matrix.txt).
+      - id: features
+        run: |
+          set -euo pipefail
+          echo "features=$(jq -Rsc '[split("\n")[] | select(length > 0 and (startswith("#") | not)) | if . == "\"\"" then "" else . end]' scripts/feature-matrix.txt)" >> "$GITHUB_OUTPUT"
 
       - id: filter
         uses: dorny/paths-filter@v3
@@ -133,11 +141,9 @@ jobs:
               - 'mfsk-core/examples/**'
               - 'mfsk-core/benches/**'
               - 'mfsk-ffi/**'
-              - 'apps/sdr-io/**'
-              - 'apps/skimmer/core/**'
-              - 'apps/skimmer/cli/**'
-              - 'apps/serve/**'
               - 'wasm-smoke/**'
+              # The feature matrix's rows (also read by pre-push).
+              - 'scripts/feature-matrix.txt'
             # Tier A+B is the only job that reads the recordings, so a
             # change to one runs that job and not `src`'s others
             # (feature matrix, ffi, cross, bindings), none of which
@@ -147,6 +153,14 @@ jobs:
               - 'embedded-poc/assets/golden/**'
               - 'embedded-poc/assets/*.wav'
               - 'embedded-poc/assets/*.bin'
+            # The apps built on the library (skimmer core and cli, the IQ clients, mfsk-serve) are tested by the `ffi` job's
+            # app steps. They are not `src` (2026-12-02): a change confined to them is no reason to run tier A+B, the
+            # feature matrix, wasm or the cross-compiles on a pull request (a push runs every job as before).
+            apps:
+              - 'apps/sdr-io/**'
+              - 'apps/skimmer/core/**'
+              - 'apps/skimmer/cli/**'
+              - 'apps/serve/**'
             # `hosttest/mfsk-app-shared` compiles modules out of
             # `embedded-poc/mfsk-app-shared/src/` and runs in the `ffi`
             # job. Neither path was in `src`, so a change to either
@@ -168,6 +182,7 @@ jobs:
               - '.github/workflows/**'
               - 'bindings/**'
               - 'mfsk-ffi/**'
+              - 'mfsk-ffi-abi/**'
             ft8:
               - '.github/workflows/**'
               - 'mfsk-core/Cargo.toml'
@@ -626,43 +641,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        features:
-          - ""           # no features at all — foundation-only
-          - "ft8"
-          - "ft4"
-          - "fst4"
-          - "fst4w"                            # FST4W: codec, 0.6 message, tones; shares fst4's front end
-          - "wspr"
-          - "jt9"
-          - "jt65"
-          - "q65"
-          - "msk144"
-          - "jtty"         # #477: wire level; no FFT, no std needed
-          - "uvpacket"
-          - "alloc ft8"            # no_std + alloc baseline (TX-side host compile)
-          - "alloc jtty"           # JTTY through no_std + alloc (needs num_traits::Float for f64 sin/cos)
-          - "alloc jtty fft-extern" # the frame decoder through no_std + alloc + caller-supplied FFT
-          - "alloc ft8 fft-extern" # no_std + alloc + caller-supplied FFT (RX preset)
-          - "alloc ft8 fft-extern fixed-point old-s3-flow" # the boards' integer pipeline (`fixed-point` is the cells flows since 2026-12-01; `old-s3-flow` is the deprecated old flow they still run)
-          - "alloc ft8 fft-extern old-s3-flow"            # the old S3 flow alone
-          - "alloc ft4 fft-extern"             # FT4 through the generic pipeline, no_std
-          - "alloc ft4 fft-extern fixed-point" # FT4 with the integer implications on (the cells flows: FT4 has no old flow)
-          - "alloc ft8 ft4 fft-extern cells-flow" # S5: the cells flows without `old-s3-flow` (additive; the faithful pipeline stays the host's)
-          - "full cells-flow"                       # S5: the faithful pipeline beside the cells flows
-          - "alloc fst4 fft-extern"            # FST4 through no_std + alloc: caught a bare `f32::ceil` in fst4::ddc
-          - "alloc fst4w fft-extern"           # FST4W through no_std + alloc (the codec and 0.6 packer must not reach for std)
-          - "alloc jt9 fft-extern"   # #390: no longer pinned to rustfft/std
-          - "alloc jt65 fft-extern"  # same
-          - "alloc q65 fft-extern"   # same
-          - "alloc ft8 fft-extern fixed-point old-s3-flow hash-table-small" # the shape the boards build (pre-push had it, CI did not)
-          - "alloc ft8 ft4 fst4 jt9 jt65 q65 fft-extern"        # 0.13: AnyDecoder / Decoder<P> under no_std, every mode that builds there
-          - "internal-testing"       # `__internal` alone, no FFT backend (#693 review)
-          - "alloc ft8 internal-testing fft-extern"
-          - "alloc wspr fft-extern"  # WSPR's decoder under no_std (its osd used std's OnceLock, decode a bare String and f32::round)
-          - "alloc ft8 ft4 fst4 jt9 jt65 q65 wspr fft-extern" # the same AnyDecoder row with WSPR
-          - "std fixed-point old-s3-flow internal-testing profile-coarse hash-table-small ft8 ft4 fft-extern" # union of the board features
-          - "wspr wspr-pass2-topn instrument" # embedded WSPR pass-2 candidate-ladder truncation + budget; `instrument` is the bench counters (L4)
-          - "full"
+        features: ${{ fromJSON(needs.changes.outputs.features) }}
     steps:
       - uses: actions/checkout@v4
 
@@ -739,10 +718,15 @@ jobs:
     # push-to-main rationale.
     # `hosttest` beside `src`: this job also runs
     # `mfsk-app-shared-hosttest`, whose sources are not under `src`.
+    # This job also carries the apps' tests (skimmer-core, sdr-io, mfsk-serve, app-shared): they run as before. The C ABI's own
+    # steps (build, header checks, mfsk-ffi tests, C++ driver, mobile) run only when the ABI or a binding changes (2026-12-02, on a
+    # push too): a library change that breaks the ABI's build is caught by clippy / the workspace tests, and `release.yml` runs
+    # `cargo test -p mfsk-ffi` before it publishes.
     if: >-
       github.event_name == 'push'
       || needs.changes.outputs.src == 'true'
       || needs.changes.outputs.hosttest == 'true'
+      || needs.changes.outputs.apps == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -779,6 +763,7 @@ jobs:
         run: cargo test -p mfsk-serve --release
 
       - name: Build mfsk-ffi
+        if: needs.changes.outputs.bindings == 'true'
         run: cargo build -p mfsk-ffi --release
 
       # The build above regenerates `include/mfsk.h` into the source tree,
@@ -788,6 +773,7 @@ jobs:
       # compiles against the freshly-regenerated copy in the runner's
       # checkout, never the committed one.
       - name: Committed headers are current
+        if: needs.changes.outputs.bindings == 'true'
         run: |
           git diff --exit-code -- mfsk-ffi/include \
             || { echo "::error::include/ is stale — run 'cargo build -p mfsk-ffi' and commit"; exit 1; }
@@ -797,17 +783,21 @@ jobs:
       # unit, as C11 and as C++17, so a header that only works because
       # `main.cpp` happens to include something else first fails here.
       - name: Headers compile standalone (C11 + C++17)
+        if: needs.changes.outputs.bindings == 'true'
         run: bash mfsk-ffi/tests/header_compile.sh
 
       - name: cargo test -p mfsk-ffi (Rust-level ABI tests)
+        if: needs.changes.outputs.bindings == 'true'
         env:
           RUN_FST4_ROUNDTRIP: "1"
         run: cargo test -p mfsk-ffi --release
 
       - name: Run C++ driver (default + multi-thread tests)
+        if: needs.changes.outputs.bindings == 'true'
         run: bash mfsk-ffi/examples/cpp_smoke/build.sh
 
       - name: Run C++ driver (including gated FST4 roundtrip)
+        if: needs.changes.outputs.bindings == 'true'
         env:
           RUN_FST4_ROUNDTRIP: "1"
         run: |
@@ -818,6 +808,7 @@ jobs:
       # referenced from this crate's own source — so nothing here would
       # notice it breaking except a build that actually selects it.
       - name: "Build + test mfsk-ffi (mobile — no rayon, no serde)"
+        if: needs.changes.outputs.bindings == 'true'
         run: |
           cargo build -p mfsk-ffi --release --no-default-features --features mobile
           cargo test  -p mfsk-ffi --release --no-default-features --features mobile
@@ -973,10 +964,8 @@ jobs:
   kotlin:
     name: Kotlin binding (JVM)
     needs: changes
-    if: >-
-      github.event_name == 'push'
-      || needs.changes.outputs.src == 'true'
-      || needs.changes.outputs.bindings == 'true'
+    # Only when the ABI or a binding changes, push included (see the `ffi` job).
+    if: needs.changes.outputs.bindings == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -1024,10 +1013,8 @@ jobs:
   swift:
     name: Swift binding (macOS) + iOS build
     needs: changes
-    if: >-
-      github.event_name == 'push'
-      || needs.changes.outputs.src == 'true'
-      || needs.changes.outputs.bindings == 'true'
+    # Only when the ABI or a binding changes, push included (see the `ffi` job).
+    if: needs.changes.outputs.bindings == 'true'
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -1194,6 +1181,13 @@ jobs:
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
+
+      # What the package carries, not only that it builds: cargo packages only files inside mfsk-core/, so the changelog is
+      # a copy of the root one (scripts/sync-changelog.sh). Missing from 0.17.0's package until 2026-12-02.
+      - name: The package carries a current CHANGELOG.md
+        run: |
+          scripts/sync-changelog.sh --check
+          cargo package -p mfsk-core --list --allow-dirty | grep -qx 'CHANGELOG.md'
 
       - name: Dry run (--features full)
         # Run the dry-run with every protocol feature enabled so a

@@ -12,7 +12,7 @@ Host workspace members (`Cargo.toml` `[workspace] members`):
 | `mfsk-ffi/` | C ABI over *all* protocols; `include/mfsk.h` is cbindgen-generated and committed; `examples/cpp_smoke/` is a real C++ driver run by CI | no |
 | `mfsk-ffi-abi/` | shared `#[repr(C)]` mode / status / params / row types `mfsk-ffi` re-emits (issue #205) | no |
 | `hosttest/mfsk-app-shared/` | runs the host-testable parts of `embedded-poc/mfsk-app-shared` under a normal `cargo test` | no |
-| `hosttest/embedded-host/` | the embedded profile's host tests: the low-memory decode, the band baseband and its subtraction, and the hard-sync gate / OSD on the ESP32 pipeline's own pieces, at the radio's 8 kHz input under a heap meter, on the 22 real recordings vs `jt9` and `qso3_busy`; **run by package** (`-p embedded-host-hosttest`, f32 and `--features fixed-point`) by CI's `embedded-host-hosttest` job and, fixed-point, by pre-push. Not the radio app (`embedded-poc/embedded-host/` does not exist yet) | no |
+| `hosttest/embedded-host/` | the embedded profile's host tests: the low-memory decode, the band baseband and its subtraction, and the hard-sync gate / OSD on the ESP32 pipeline's own pieces, at the radio's 8 kHz input under a heap meter, on the 22 real recordings vs `jt9` and `qso3_busy`; **run by package** (`-p embedded-host-hosttest`, f32 and `--features fixed-point`) by CI's `embedded-host-hosttest` job (not by pre-push since 2026-12-02). Not the radio app (`embedded-poc/embedded-host/` does not exist yet) | no |
 | `apps/skimmer/core/`, `apps/skimmer/cli/` | sample app: mfsk-skimmer over `IqReceiver` (`skimmer-core` + the `skimmer` CLI); see `apps/skimmer/README.md`. `mfsk-core` itself has no network code, by decision | no |
 | `apps/sdr-io/` | std-only IQ clients (SpyServer, `rtl_tcp`), the NTP clock and the stream anchor, split out of `skimmer-core` (which re-exports them) so a light receiver can use them without its SQLite store, PSK Reporter and every mode; takes only `IqSampleFormat` from `mfsk-core` | no |
 | `apps/serve/` | sample app: `mfsk-serve`, one resident process that decodes and encodes through `mfsk-core` on JSON lines (stdin/stdout), keeping each mode's decoder (hash table, period checkpoints) between requests; `bench` times a recording per depth. Installed with `cargo install --git`, no tag of its own; see `apps/serve/README.md` (#760) | no |
@@ -35,8 +35,8 @@ build` would try to compile them with the stable toolchain and fail:
 - `apps/skimmer/gui/` — the skimmer's Tauri + Svelte GUI over
   `skimmer-core`; needs a webview (WebView2 / webkit2gtk) and Node, which
   host CI lacks. `skimmer-installers.yml` builds it on Windows and macOS
-  (PRs touching `apps/skimmer/**`, and `skimmer-vX.Y.Z` tags, whose
-  `skimmer-release.yml` makes a release of its own); locally, Windows or a
+  (`skimmer-vX.Y.Z` tags, whose
+  `skimmer-release.yml` makes a release of its own, and by hand; not on pull requests since 2026-12-02); locally, Windows or a
   Mac. **The skimmer has its own version (0.9.x is the beta; 1.0.0 is the first with PSK Reporter in production)**, not the workspace's:
   four files carry it and that workflow checks them. The library's
   `vX.Y.Z` releases no longer attach the installers (2026-10-11).

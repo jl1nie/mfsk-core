@@ -98,8 +98,8 @@ scripts/ci-wait.sh --need 'Kotlin|Swift'   # after a push: CI for HEAD, one last
 
 - **Scope**: every gate runs only what the changed paths need (`scripts/scope.sh`; docs / bindings / GUI / embedded-only changes compile nothing on the host). Nothing runs twice: `pre-commit` stamps the tree it linted, `pre-push` skips fmt/clippy/rustdoc for that tree, `scripts/verify.sh` stamps a commit it passed and the push hook then skips its gate; the merge gate runs once, on a clean checkout of HEAD (`--tree` adds the working tree). `PRECOMMIT_FULL=1` / `PREPUSH_LINT=1` / `verify.sh --all` force everything.
 - `pre-commit`: fmt, clippy `-D warnings -D clippy::perf` (`--features full,internal-testing`), rustdoc `-D warnings`.
-  `pre-push` (`scripts/pre-push-check.sh`): adds `-D clippy::perf`, the feature matrix, `mfsk-ffi` tests, FT8
-  fixed-point floors.
+  `pre-push` (`scripts/pre-push-check.sh`): adds `-D clippy::perf`, the feature matrix (`scripts/feature-matrix.txt`, also ci.yml's list), the `mfsk-ffi` tests
+  (only when `mfsk-ffi*` or the gate itself changed; `release.yml` runs them too), FT8 fixed-point floors. The embedded-host hosttest is CI's only.
 - Set `MFSK_REQUIRE_CORPUS=1` locally too, or a mis-resolved asset path silently skips. FST4 tests need `--release`.
 - **A test passes only if it passes on a clean checkout.** Generated corpora are `.gitignore`d (`embedded-poc/assets/*_sweep`):
   tier B reads vendored files or a signal synthesised in the test, never those. `scripts/verify.sh` runs the gate on a clean

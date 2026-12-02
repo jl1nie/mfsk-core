@@ -13,6 +13,11 @@ cd "$(git rev-parse --show-toplevel)"
 # Scope by the staged paths (scripts/scope.sh, shared with pre-push and verify.sh): a commit of docs, bindings,
 # the embedded crates or the GUI compiles nothing here, so it checks nothing. PRECOMMIT_FULL=1 forces everything.
 staged="$(git diff --cached --name-only)"
+# The crates.io package carries mfsk-core/CHANGELOG.md, a copy of the root CHANGELOG.md (scripts/sync-changelog.sh). A commit that
+# touches either must leave them equal; this runs before the scope exit below, since a changelog is not a Rust path.
+if grep -qE '^(mfsk-core/)?CHANGELOG\.md$' <<< "$staged"; then
+  scripts/sync-changelog.sh --check
+fi
 eval "$(scripts/scope.sh <<< "$staged")"
 if [ "${PRECOMMIT_FULL:-0}" = 1 ]; then lib=1 ffi=1 rust=1; fi
 if [ "$rust" = 0 ]; then
