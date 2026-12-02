@@ -7,7 +7,11 @@
 //!
 //! `slot.wav` is a 12 kHz mono 16-bit slot with `slot.ref` beside it (one reference message a line). `config`:
 //! - `deep:full`, `deep:cq`, `deep:off`, `normal:full|cq|off`, `fast:full|cq|off`: the faithful `Decoder<Ft8>` (`Depth`, `ApMode`);
-//! - `cells:p0_window`, `cells:p0_late`, `cells:sic<N>[osd][:c<M>]`: the cells flow at 8 kHz (`fixed-point`): N passes (1 = the plain flow), the faithful OSD at once with `osd`, M candidates (default 30).
+//! - `cells:p0_window`, `cells:p0_late`, `cells:sic<N>[osd][:c<M>]`: the cells flow at 8 kHz (`cells-flow`): N passes (1 = the plain flow), the faithful OSD at once with `osd`, M candidates (default 30).
+//! - `hybrid:<N>[:<K>[:win|late]]`, `hybrid2:<N1>:<N2>[:<K>[:known|known<M>|near<P>]]`: the cells flow, then the faithful `Decoder<Ft8>` on the candidates it failed (`PI3_JT9_GAP.md` sections 15-16);
+//! - `hybrid3:<win|late>:<N>[:<K>[:exact|refinefreq|lpfonly]]`: the cells flow, then **the faithful subtractor** on its K strongest decodes, then **the cells flow again** on the residual: how much of the
+//!   hybrid's gain is the subtraction (`docs/notes/P1_P2_DECODER_DESIGN.md`);
+//! - `hybrid4:<p1>:<K>:<variant>:<p2>`: `hybrid3` with the first stage `sic<p1>osd` (what a P1 / P2 may run: no OSD cap), `p2` passes in the second, and the subtraction's own wall time on stderr.
 //!
 //! Threads are the rayon pool's: `RAYON_NUM_THREADS=n`, with `taskset -c 0-(n-1)` to keep the machine's other cores out of it.
 //! stdout: `S <slot> <decodes> <in the reference> <ms>` per slot, `D <slot> <message>` per decode, `T <total decodes> <hits> <extras> <ms>`.
@@ -248,6 +252,193 @@ fn hybrid2(spec: &str, audio: &[i16]) -> Vec<String> {
         results.len(),
         open.len() - sent0,
         known_list.len()
+    );
+    msgs
+}
+
+/// `hybrid3:<win|late>:<N>[:<K>[:<variant>]]` (the measurements of `docs/notes/P1_P2_DECODER_DESIGN.md`): the cells flow's `p0_late` decodes; then **the faithful subtractor**
+/// (`subtract_tones_lpf`) removes its decodes (all of them, or the K strongest) from the 12 kHz audio, at the places `variant` says (`exact`, the default: the frequency and the DT refined;
+/// `refinefreq`: the frequency refined; `lpfonly`: the cells' own); then **the cells flow again** (`p0_window` or `p0_late`, N candidates, no faithful ladder) decodes the residual.
+/// Splits the hybrid's gain into the subtraction and the faithful decode. Prints `H3 <known subtracted> <first pass decodes> <second pass decodes> new <new>` on stderr.
+#[cfg(feature = "cells-flow")]
+fn hybrid3(spec: &str, audio: &[i16]) -> Vec<String> {
+    use mfsk_core::engine::dsp::resample::resample_to_8k;
+    use mfsk_core::engine::dsp::subtract::{
+        GfskParams, SubtractCfg, refine_freq, subtract_tones_lpf_refine_dt,
+    };
+    use mfsk_core::ft8::decode_block::{
+        CellsOptions, Ft8Rate, GatedSearch, decode_block_cells_with,
+    };
+    use mfsk_core::msg::wsjt77::unpack77;
+    let mut parts = spec.split(':');
+    let mode = parts.next().unwrap();
+    let n: usize = parts.next().unwrap().parse().expect("N");
+    let k: usize = parts.next().map_or(usize::MAX, |x| x.parse().expect("K"));
+    // `exact` (default): refine_freq + subtract_tones_lpf_refine_dt; `refinefreq`: refine_freq + subtract_tones_lpf; `lpfonly`: the cells' place + subtract_tones_lpf
+    let variant = parts.next().unwrap_or("exact");
+    let a = resample_to_8k(audio, 12_000);
+    let search = GatedSearch::new(200.0, 3000.0, 1.3, 100);
+    let first = decode_block_cells_with(&a, Ft8Rate::Hz8000, &search, &CellsOptions::p0_late())
+        .expect("8 kHz");
+    let mut msgs: Vec<String> = first
+        .iter()
+        .filter_map(|d| unpack77(d.message77()))
+        .map(|m| norm(&m))
+        .collect();
+    let cfg = SubtractCfg {
+        sample_rate: 12_000.0,
+        tone_spacing_hz: 6.25,
+        samples_per_symbol: 1920,
+        base_offset_s: 0.5,
+        gfsk: Some(GfskParams {
+            bt: 2.0,
+            hmod: 1.0,
+            ramp_samples: 1920 / 8,
+            frame_ramp: false,
+        }),
+    };
+    let mut known: Vec<_> = first.to_vec();
+    known.sort_by(|a, b| b.snr_db.total_cmp(&a.snr_db));
+    known.truncate(k);
+    let mut r = audio.to_vec();
+    for d in &known {
+        let tones = mfsk_core::engine::tx::message_to_tones::<Ft8>(d.message77());
+        match variant {
+            "lpfonly" => mfsk_core::engine::dsp::subtract::subtract_tones_lpf(
+                &mut r, &tones, d.freq_hz, d.dt_sec, &cfg, 2000, true,
+            ),
+            "refinefreq" => {
+                let f0 = refine_freq(&r, &tones, d.freq_hz, d.dt_sec, &cfg, 2.5, 0.1);
+                mfsk_core::engine::dsp::subtract::subtract_tones_lpf(
+                    &mut r, &tones, f0, d.dt_sec, &cfg, 2000, true,
+                );
+            }
+            _ => {
+                let f0 = refine_freq(&r, &tones, d.freq_hz, d.dt_sec, &cfg, 2.5, 0.1);
+                subtract_tones_lpf_refine_dt(&mut r, &tones, f0, d.dt_sec, &cfg, 2000, true);
+            }
+        }
+    }
+    let a2 = resample_to_8k(&r, 12_000);
+    let opts = match mode {
+        "late" => CellsOptions::p0_late().with_max_cand(n),
+        _ => CellsOptions::p0_window().with_max_cand(n),
+    };
+    let second = decode_block_cells_with(&a2, Ft8Rate::Hz8000, &search, &opts).expect("8 kHz");
+    let mut new = 0;
+    for d in &second {
+        if let Some(m) = unpack77(d.message77()) {
+            let m = norm(&m);
+            if !msgs.contains(&m) {
+                new += 1;
+            }
+            msgs.push(m);
+        }
+    }
+    eprintln!(
+        "H3 {} {} {} new {new}",
+        known.len(),
+        first.len(),
+        second.len()
+    );
+    msgs
+}
+
+/// `hybrid4:<p1>:<K>:<variant>:<p2>` (the measurements of `docs/notes/P1_P2_DECODER_DESIGN.md`): the first stage is the cells flow with `p1` SIC passes and the OSD at once (`sic<p1>osd`: what a P1 / P2 may run, no cap);
+/// the K strongest decodes are subtracted from the 12 kHz audio with `variant` (`lpfonly`, `refinefreq`, `exact`: `hybrid3`'s); the second stage is the cells flow with `p2` passes on
+/// the residual. Prints `H4 <known> <first> <second> new <new> sub_ms <total> <calls>` on stderr: the subtraction's own wall time (the first 3 calls of a process excluded: planner and buffers).
+#[cfg(feature = "cells-flow")]
+fn hybrid4(spec: &str, audio: &[i16]) -> Vec<String> {
+    use mfsk_core::engine::dsp::resample::resample_to_8k;
+    use mfsk_core::engine::dsp::subtract::{
+        GfskParams, SubtractCfg, refine_freq, subtract_tones_lpf, subtract_tones_lpf_refine_dt,
+    };
+    use mfsk_core::ft8::decode::DecodeDepth;
+    use mfsk_core::ft8::decode_block::{
+        Ft8Rate, GatedSearch, decode_block_cells, decode_block_cells_sic,
+    };
+    use mfsk_core::msg::wsjt77::unpack77;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    let mut parts = spec.split(':');
+    let p1: usize = parts.next().unwrap().parse().expect("p1");
+    let k: usize = parts.next().unwrap().parse().expect("K");
+    let variant = parts.next().unwrap_or("lpfonly");
+    let p2: usize = parts.next().unwrap_or("1").parse().expect("p2");
+    let a = resample_to_8k(audio, 12_000);
+    let search = GatedSearch::new(200.0, 3000.0, 1.3, 30);
+    let depth = DecodeDepth {
+        osd: true,
+        ..DecodeDepth::EMBEDDED
+    };
+    let run = |x: &[i16], passes: usize| {
+        if passes == 1 {
+            decode_block_cells(x, Ft8Rate::Hz8000, &search, 30, depth)
+        } else {
+            decode_block_cells_sic(x, Ft8Rate::Hz8000, &search, 30, depth, passes)
+        }
+        .expect("8 kHz")
+    };
+    let first = run(&a, p1);
+    let mut msgs: Vec<String> = first
+        .iter()
+        .filter_map(|d| unpack77(d.message77()))
+        .map(|m| norm(&m))
+        .collect();
+    let cfg = SubtractCfg {
+        sample_rate: 12_000.0,
+        tone_spacing_hz: 6.25,
+        samples_per_symbol: 1920,
+        base_offset_s: 0.5,
+        gfsk: Some(GfskParams {
+            bt: 2.0,
+            hmod: 1.0,
+            ramp_samples: 1920 / 8,
+            frame_ramp: false,
+        }),
+    };
+    let mut known: Vec<_> = first.to_vec();
+    known.sort_by(|a, b| b.snr_db.total_cmp(&a.snr_db));
+    known.truncate(k);
+    let mut r = audio.to_vec();
+    let (mut sub_s, mut sub_n) = (0.0f64, 0usize);
+    for d in &known {
+        let tones = mfsk_core::engine::tx::message_to_tones::<Ft8>(d.message77());
+        let t = Instant::now();
+        match variant {
+            "lpfonly" => subtract_tones_lpf(&mut r, &tones, d.freq_hz, d.dt_sec, &cfg, 2000, true),
+            "refinefreq" => {
+                let f0 = refine_freq(&r, &tones, d.freq_hz, d.dt_sec, &cfg, 2.5, 0.1);
+                subtract_tones_lpf(&mut r, &tones, f0, d.dt_sec, &cfg, 2000, true);
+            }
+            _ => {
+                let f0 = refine_freq(&r, &tones, d.freq_hz, d.dt_sec, &cfg, 2.5, 0.1);
+                subtract_tones_lpf_refine_dt(&mut r, &tones, f0, d.dt_sec, &cfg, 2000, true);
+            }
+        }
+        let ms = t.elapsed().as_secs_f64() * 1e3;
+        if CALLS.fetch_add(1, Ordering::Relaxed) >= 3 {
+            sub_s += ms;
+            sub_n += 1;
+        }
+    }
+    let a2 = resample_to_8k(&r, 12_000);
+    let second = run(&a2, p2);
+    let mut new = 0;
+    for d in &second {
+        if let Some(m) = unpack77(d.message77()) {
+            let m = norm(&m);
+            if !msgs.contains(&m) {
+                new += 1;
+            }
+            msgs.push(m);
+        }
+    }
+    eprintln!(
+        "H4 {} {} {} new {new} sub_ms {sub_s:.1} {sub_n}",
+        known.len(),
+        first.len(),
+        second.len()
     );
     msgs
 }
@@ -1770,6 +1961,28 @@ fn main() {
                 {
                     let _ = spec;
                     panic!("hybrid needs --features fixed-point")
+                }
+            }
+            Some(("hybrid4", spec)) => {
+                #[cfg(feature = "cells-flow")]
+                {
+                    hybrid4(spec, &audio)
+                }
+                #[cfg(not(feature = "cells-flow"))]
+                {
+                    let _ = spec;
+                    panic!("hybrid4 needs --features fixed-point")
+                }
+            }
+            Some(("hybrid3", spec)) => {
+                #[cfg(feature = "cells-flow")]
+                {
+                    hybrid3(spec, &audio)
+                }
+                #[cfg(not(feature = "cells-flow"))]
+                {
+                    let _ = spec;
+                    panic!("hybrid3 needs --features fixed-point")
                 }
             }
             Some(("hybrid2", spec)) => {

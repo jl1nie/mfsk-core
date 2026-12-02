@@ -204,6 +204,8 @@ host instructions at 30 candidates, OSD off) and decodes more (974 against 822 o
 
 New open decisions: **D6** the inventory of step 3 (what the old flow's pieces are still used by); **D7** whether the classic ESP32 / Core2 app moves to the cells flow in the same change or keeps the old flow until D5 is answered.
 
+**D9** (2026-11-30) the decoder of P1 / P2: the hybrid (the cells flow, then the faithful `Decoder<Ft8>` on its failures) looked lopsided; `P1_P2_DECODER_DESIGN.md` analyses why (implementations grown per target; variation as crate-wide cfgs) and measures it: on the host the hybrid with a few faithful candidates is cheaper than the alternatives tried at the same recall. **Under review, no architecture proposed**: the open design step is the stages of the pipeline and which of their choices are values. Until it is decided, nothing here assumes the hybrid for P1 / P2 and nothing assumes the faithful pipeline for a Pi 3B.
+
 ## 10. P0 as built and measured: the FT8 and FT4 cells flows on the CoreS3 (2026-11-30)
 
 Both are options over the WSJT-X reference, off by default in the library and behind a Cargo feature in the app (`ft8-cells-flow`,
