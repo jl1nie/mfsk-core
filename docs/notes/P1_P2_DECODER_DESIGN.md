@@ -65,6 +65,9 @@ Three FT8 decoder families live in one crate: the faithful `Decoder<Ft8>` (`ft8:
 and `embedded-shared`'s `dual_core`), and the cells flow (8 kHz, half-dB cells, `ft8dec`'s streaming subtraction). What picks among them is mostly **compile-time features
 that act on the whole crate**: `fixed-point`, `nstep-half`, `fixed-point-llr` (144 sites, `FIXED_POINT_CFG_INVENTORY.md`).
 
+*Since 2026-12-01 (decoupling plan S5, `de0a182`)* this paragraph is the state the analysis started from, not the current one: `fixed-point` is now `cells-flow`, which is additive
+(`full,cells-flow` keeps the host's faithful pipeline beside the cells flows), and the old S3 flow is behind `old-s3-flow`, deprecated and not additive; its per-candidate Goertzel is deprecated with it (`4309461`).
+
 ## 3. Why it is lopsided (the analysis)
 
 **Facts** (history and documents):
@@ -105,6 +108,8 @@ decoder, one numeric path". It kept causes 1 and 2 and chose a different composi
 | the hybrid needs the whole decoupling plan before it can be built | 2 |
 | "the faithful" in earlier measurements was another build | 2, 5 |
 | every option (OSD cap, SIC passes, AP, depth) exists as a flow-specific knob | 1, 2 |
+
+*Since 2026-12-01 (S5)*: the third row no longer holds: the hybrid builds in one `full,cells-flow` binary, and the measurements of section 5 were taken in that build. The other rows still hold.
 
 ## 5. Measurements
 
