@@ -468,3 +468,8 @@ required-features = ["cells-ap"]
 [[example]]
 name              = "pi3_sic_split"
 required-features = ["cells-flow"]
+
+# The QSO-context AP together with the SIC in a busy band (docs/notes/FT8_REPLY_TIMELINE.md): the cells flow and its AP rung.
+[[example]]
+name              = "ap_busy_cells"
+required-features = ["cells-ap"]

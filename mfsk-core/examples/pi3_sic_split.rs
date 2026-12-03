@@ -14,6 +14,8 @@
 //! - `round<i>`: the closure's time in round `i` (the candidates' BP staircase and the capped OSD: independent per candidate, the part a second core can take);
 //! - `rest` = `sic` - sum of the rounds: the subtraction, the residual's search, the signal bookkeeping: **serial**.
 //!
+//! `osd=inline` / `osd=inline-ad` as the first argument: the OSD at once instead of the board's capped one.
+//!
 //! stdout per slot: `S <slot> <decodes> <build_ms> <sic_ms> <round_1_ms> <round_2_ms> ... <rest_ms>`. Nothing here changes a decode: the closure is `sic_passes_osd`'s.
 use std::time::Instant;
 
@@ -22,7 +24,7 @@ use mfsk_core::engine::scalar::Cmplx;
 use mfsk_core::engine::source::SliceSource;
 use mfsk_core::ft8::decode_block::{
     CellTables, CellsOptions, CellsWorker, Ft8BpScratch, Ft8Rate, GatedSearch, OsdOptions,
-    SicStorage, coarse_sync_gated_cells, sic_passes_with, sic_signal_capacity,
+    OsdSeeds, SicStorage, coarse_sync_gated_cells, sic_passes_with, sic_signal_capacity,
 };
 
 /// `cells_flow::RETRY_MIN_SHIFT` (not exported): a quarter cell.
@@ -42,6 +44,15 @@ fn load(path: &str) -> Vec<i16> {
 
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // `osd=inline` / `osd=inline-ad`: the OSD at once (WSJT-X's order) instead of the board's capped one
+    let osd_inline: Option<OsdSeeds> = match args.first().map(String::as_str) {
+        Some("osd=inline") => Some(OsdSeeds::Faithful),
+        Some("osd=inline-ad") => Some(OsdSeeds::AD),
+        _ => None,
+    };
+    if osd_inline.is_some() {
+        args.remove(0);
+    }
     let passes: usize = match args.first().and_then(|a| a.parse().ok()) {
         Some(n) => {
             args.remove(0);
@@ -49,7 +60,11 @@ fn main() {
         }
         None => 2,
     };
-    let opts = CellsOptions::p0_late();
+    let mut opts = CellsOptions::p0_late();
+    if let Some(seeds) = osd_inline {
+        opts = opts.with_osd(OsdOptions::Inline { seeds });
+    }
+    let inline = matches!(opts.osd, OsdOptions::Inline { .. });
     let depth = opts.depth();
     let osd_k = match opts.osd {
         OsdOptions::Capped { k, .. } => k,
@@ -91,15 +106,20 @@ fn main() {
             &mut storage.scratch(),
             |cells, cands, max_cand, known| {
                 let t = Instant::now();
-                worker.decode_round_osd(
-                    cells,
-                    cands,
-                    max_cand,
-                    depth,
-                    RETRY_MIN_SHIFT,
-                    known,
-                    osd_k,
-                );
+                if inline {
+                    let _ =
+                        worker.decode_round(cells, cands, max_cand, depth, RETRY_MIN_SHIFT, known);
+                } else {
+                    worker.decode_round_osd(
+                        cells,
+                        cands,
+                        max_cand,
+                        depth,
+                        RETRY_MIN_SHIFT,
+                        known,
+                        osd_k,
+                    );
+                }
                 rounds.push(t.elapsed().as_secs_f64() * 1e3);
             },
         );

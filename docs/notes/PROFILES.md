@@ -12,7 +12,7 @@ exists to plan. Normative rules stay in `CLAUDE.md`; WSJT-X remains the referenc
 | class | was | hardware (floor first) | build | decoder |
 |---|---|---|---|---|
 | **1. MCU** | P0, P0-lite, and the P1 once pictured as a Cortex-A9 without Linux | ESP32-S3 (CoreS3, **measured**); RP2350 (Pico 2: 520 KB SRAM, no PSRAM; **Pimoroni Pico Plus 2: 8 MiB PSRAM**); Teensy 4.1 | `no_std` (`alloc` + `fft-extern`) | the **cells flow**: window path (72 % of the references; Cortex-M33 under QEMU, `embedded-poc/rp2350-qemu`: **280 KB peak heap** with the producer fed a sliding window, 514 KB with the whole slot held), late path (85.7 %; needs the audio, so PSRAM on a board with 520 KB) |
-| **2. Small Linux** | P2 | **Raspberry Pi Zero 2 W** (4 x Cortex-A53 1 GHz, 512 MB) as the floor; Pi 3B | std, **64-bit OS** (faithful's instruction count is 2.7 times lower than on 32-bit armv7) | faithful `Decoder<Ft8>`; for a reply, the cells window path |
+| **2. Small Linux** | P2 | **Raspberry Pi Zero 2 W** (4 x Cortex-A53 1 GHz, 512 MB) as the floor; Pi 3B | std, **64-bit OS** (faithful's instruction count is 2.7 times lower than on 32-bit armv7) | the **cells flow alone** (no faithful pass, no hybrid): the SIC (the OSD at once) started at 14.0 s on a copy of the store, the tail after the slot's end, the QSO-context AP pass; **measured on a Zero 2 W, 2026-12-04** (`FT8_REPLY_TIMELINE.md` sections 6-8) |
 | **3. Large Linux** | P3 | Pi 4 and later | std, 64-bit OS | faithful, up to Deep |
 
 Why P1 dissolves: the cells flow's options are bit-defined, so its window path decodes the same rows on an RP2350 as on an ESP32-S3 (72 %, 85.7 % with the late path): the two differ in **speed and memory**, not in recall; and a Cortex-A9 with Linux is not a target (ICAP, the A9 with 240 KiB inside an IC-705, is an exception).
@@ -22,6 +22,19 @@ The recall each board reaches by the boundary and after it, the instruction coun
 **The reply deadline is the slot boundary, not boundary + 0.5 s** (`embedded-poc/embedded-shared/src/dual_core.rs` 448-500, `embedded-poc/m5stack-cores3-app/src/decode_pipeline.rs` 296-317): WSJT-X commits the next message at the boundary, the 0.5 s after it is the transceiver's (PTT, rig turnaround,
 modulator padding), and the CoreS3's 500 ms is its audio pipeline's allowance ("the number to watch once the board transmits is `post_slotend` against 0"). On air the CoreS3's window path ends 0.3-0.5 s **after** the boundary (median 332 ms, 2026-09-19): by this reading it is a decode for the log today, and the board does not transmit.
 Sections 1, 8 and 10 below say "boundary + 0.5 s": read it as the audio pipeline's bound.
+
+**Update 2026-12-04: P2 measured on a Raspberry Pi Zero 2 W** (4 x A53 at 1 GHz, 64-bit Raspberry Pi OS Lite; one core; 60 slots of ft8_lib; every figure and the way to repeat it in `FT8_REPLY_TIMELINE.md`):
+- **Structure (decided 2026-12-04, owner): the cells flow alone.** No faithful pass (Normal is 9.55 s and Deep 14.7 s on one core, against a 2.36 s budget; four threads give 1.1-1.2 x) and no hybrid (two decoders glued).
+  The SIC (two passes, **the OSD at once** as WSJT-X runs it, not the board's capped one: a Pi has no such budget) is started **before** the slot's end, at **14.0 s**, on a copy of the store: it costs 0.52 s
+  (the cells are built during reception), so its decodes are out 0.47 s before the end, and the tail **and the QSO-context AP pass** are done **15.14 s into the period at the latest** (15.07 s median; the 15.5 s audio start
+  leaves about 0.36 s for the encode and the output chain, **not measured**). An ordinary partner is decoded by the AP pass before the slot's end (-0.43 s median, -0.20 s at most).
+  **The QSO context must be set on the worker for the SIC's rounds** (not only for a separate pass on the original store): a reply overlapped by a strong neighbour is decoded only after the subtraction, and then
+  the AP adds (`FT8_REPLY_TIMELINE.md` section 8.6); in a clear spot the AP pass alone gives +2.6 to +4.1 dB and the SIC +0.3 dB.
+- **Recall** on the 22 recordings with `jt9` as the reference (today's build): 67.2 % for the window path alone; the SIC with the board's capped OSD 78.1 % at 14.5 s (78.6 % at the slot's end); **with the OSD at once 80.3 % at 14.0 s** (80.8 % at the slot's end); 93.8 % / 96.8 % for the
+  faithful Normal / Deep. The cells flow with the OSD at once reaches `ft8dec`'s list on `qso3_busy` (16 of 16 with three passes); the cap was the gap (`FT8_REPLY_TIMELINE.md` section 8.5). The 60-slot SIC figures of `PI3_JT9_GAP.md` section 1 (88-90 %) are higher: they ran the blind-CQ AP rung the board does not have (that note's section 21), and the busy slots' reference lists are incomplete; the board figures of this section (72 %, 85.7 %) were not re-measured here.
+- **A second core barely helps the SIC** (the rounds are 31 % of the capped SIC, 58 % with the OSD at once: at most 1.18 x / 1.41 x), and it is not needed: the SIC at 14.0 s finishes before the slot's end on one core. The cells flow does not scale with rayon threads either (1.0 x).
+- **The reply deadline**: the protocol's own bound is the audio start, 15.5 s (`FT8_REPLY_TIMELINE.md` section 4); "the boundary" in this section is WSJT-X's GUI. The note lists where the documents disagree (its section 5).
+- **Not measured**: the encode and the output chain (the IC-705's USB audio and VOX), the 38 busy slots' recall, `Finalize`'s equivalent, a live capture.
 
 ## 1. The profiles
 
@@ -122,7 +135,7 @@ The discipline of `AGENT_WORKFLOW.md` holds: host first, predictions written bef
 
 ## 7. Open decisions (owner)
 
-- **D1** whether the cells flow is a Linux profile at all.
+- **D1** whether the cells flow is a Linux profile at all. **P2: yes, decided 2026-12-04 (owner)**: the cells flow alone, measured on a Zero 2 W (section 0, `FT8_REPLY_TIMELINE.md`). P1 and P3 are not decided here.
 - **D2** where profile presets live (library constants or application configuration). **Decided 2026-11-27: the library; revised 2026-11-29: only for the cells flow.** `CellsOptions::p0_window()` / `p0_late()` stay in `mfsk-core`: they are values of **one flow** that the board, the host floors (`embedded-p0`, the tier B tests) and the benches all run, so they must be the same values. **A named hardware class for the faithful pipeline (P1 / P2: `Depth`, AP, lanes, a share of the period) is an application's policy, not a decoder's**: the library holds the knobs (`DecodeParams`, `Depth`, `ApMode`, `PeriodBudget`), the application (skimmer, `mfsk-serve`) or this document holds the recipe. A `mfsk_core::decoder::Profile` was written (commit 51bc9003, branch `wip/profile-p1-p2`) and **left out of `main`**: its values are extrapolated from the host's time, not measured on an A9 or a Pi 3B, and a public type would fix them in the semver. Take it up again when a Pi has measured them.
 - **D3** whether `OsdSeeds::AD` and the capped OSD may become the default on any profile (Issue #766: all are options, off, until the owner agrees and a reviewer has seen the public API).
 - **D4** whether P0 keeps the post-window SIC (needs the second cell store and the held audio, plan section 14) or stays inside the window.

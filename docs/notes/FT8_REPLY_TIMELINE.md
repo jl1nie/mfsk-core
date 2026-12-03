@@ -222,8 +222,100 @@ after the slot's end completes it. The message sets equal the x86 host's on all 
 - **Started at 14.5 s the SIC's decodes are out 0.17 s before the slot's end** (14.83 s) and all the work is done 30 ms (median; 49 ms at most) after it: **15.05 s, which leaves 0.45 s of the 15.5 s
   audio start for E and L**, with **78.1 % instead of the window path's 67.2 %** (for DT <= 0.5 s: 170 against 144 of 228). Started at the slot's end it is done 15.35 s (median; 15.39 s at most).
 - The cost of starting early is 2 hits (14.5 s) to 6 (13.5 s) of 402; on the 60 slots the SIC finds 1 192 / 1 186 / 1 164 decodes at 14.5 / 14.0 / 13.5 s against 1 198 at 15.0 s.
-- **Not in this run**: the QSO-context AP pass (section 6: 0.7 ms median, 80 ms at most, on the same core), E and L, a second core, the 38 busy slots' recall (no complete reference), and the
-  window path's own emit (this mode replaces it: the SIC at T is the only decode before the tail). A slot's late-DT signals are decoded from an incomplete audio (about 79 % of them, section 8.2).
+- **Not in this run** (the AP pass is in section 8.4): E and L, a second core, the 38 busy slots' recall (no complete reference), and the window path's own emit (this mode replaces it:
+  the SIC at T is the only decode before the tail). A slot's late-DT signals are decoded from an incomplete audio (about 79 % of them, section 8.2).
+
+### 8.4 With the AP pass in the stream (`pi3_stream sic=14.5` and the window path, Pi, one core, 60 slots)
+
+The QSO-context AP pass (section 6) runs on the same core as soon as the rows it reads are written. Two stations of each slot play the partner: the one with the **latest DT** (its rows are
+written last: the hardest case) and the one with the DT nearest **0.2 s** (an ordinary partner).
+
+| (Pi, 60 slots) | ordinary partner (DT median 0.34 s) | latest-DT partner (DT median 1.84 s) |
+|---|---|---|
+| the AP pass decodes it, against the slot's end (median / max) | **-856 / -126 ms** (14.14 s) | +33 / +59 ms |
+| after the partner's last symbol (median / p90 / max) | 710 / 888 / 978 ms | 50 / 625 / 697 ms |
+| the pass's cost (median / max) | 0.8 / 43.5 ms | 0.7 / 32.9 ms |
+| **all work (the SIC, the tail, the AP pass) done after the slot's end** (median / max) | 30 / 48 ms | 34 / 59 ms |
+
+- An ordinary partner is decoded by the AP pass about **0.7 s after its last symbol, 0.86 s before the slot's end and before the SIC at 14.5 s has started**. The latest-DT partner is decoded
+  in the tail. **Everything is done 15.06 s into the period at the latest: 0.44 s of the 15.5 s audio start is left for E and L**; the window path with the AP pass is done at 15.12 s.
+- Read "the AP pass added a decode" (55 of 57 ordinary partners in the `sic=14.5` run) as an artefact: the pass runs before the SIC, so what it finds is not yet in hand. It is not a recall figure.
+
+### 8.5 The OSD at once instead of the board's capped OSD (`osd=inline`, Pi, the same corpus; measured 2026-12-04)
+
+The board caps the OSD at 6 attempts a round (the CoreS3's budget). A Pi has no such budget: `OsdOptions::Inline` runs the OSD for every attempt the BP staircase fails (`ft8b.f90`'s
+ten runs), as WSJT-X does. `pi3_sic_split osd=inline` and `pi3_stream sic=T osd=inline`.
+
+| the SIC alone (Pi, one core, 60 slots, 2 passes) | median | max | rounds / rest | 2 cores (4) at best |
+|---|---|---|---|---|
+| OSD capped at 6 (`p0_late`) | 310 ms | 346 ms | 94 / 216 ms (31 % rounds) | 1.18 x (1.30 x) |
+| **OSD at once** | **511 ms** | 635 ms | 295 / 218 ms (58 % rounds) | **1.41 x** (1.77 x) |
+
+| start T, OSD at once | hits of 402 | refs DT <= 0.5 (228) | extras | the SIC's cost (median / max) | the SIC's decodes done, against the slot's end (median / max) | all work done after the end (median / max) |
+|---|---|---|---|---|---|---|
+| 15.0 s | 325 (80.8 %) | 180 | 8 | 528 / 651 ms | +533 / +651 ms | 551 / 674 ms |
+| 14.5 s | 324 (80.6 %) | 179 | 8 | 532 / 640 ms | +40 / +140 ms | 76 / 177 ms |
+| **14.0 s** | **323 (80.3 %)** | 178 | 7 | 524 / 642 ms | **-472 / -358 ms** | **52 / 112 ms** |
+| 13.5 s | 322 (80.1 %) | 178 | 7 | 499 / 634 ms | -996 / -865 ms | 69 / 139 ms |
+| (section 8.3, capped, 14.5 s) | 314 (78.1 %) | 170 | 7 | 329 / 365 ms | -166 / -135 ms | 30 / 49 ms |
+
+- `sic=15.0 osd=inline` equals the batch `cells:sic2osd` (325 hits, 8 extras), and the Pi's message sets equal the x86 host's. The OSD at once is **+2.2 to +2.5 points** over the cap at the same T
+  (323 against 312 at 14.0 s, 324 against 314 at 14.5 s); for DT <= 0.5 s it is +8 hits. It costs 0.2 s more of the SIC.
+- **Against `ft8dec`** (icap-sdk, the C flow the cells SIC is ported from; its list on `qso3_busy` is the 16 of `tests/cells_flow_host_reference.rs`): the capped late path decodes 12 of the 16, the SIC with the
+  OSD at once 15 (two passes) and 16 (three passes, plus one `ft8dec` does not list); the faithful Normal and Deep decode all 16 and five more. On the 60 slots with `jt9`'s references
+  (`PROFILES.md` section 4, a host measurement older than section 21): `ft8dec` at 30 candidates and 2 / 3 passes 1 036 / 1 053, at its default (300 candidates, 3 passes) 1 204; the cells flow with the OSD at once
+  1 192 / 1 206. The gap to `ft8dec` was the board's cap, not the flow.
+- **The best trade measured: T = 14.0 s with the OSD at once**: the SIC's decodes are out 0.47 s before the slot's end (14.53 s), everything (the SIC and the tail) is done 15.05 s into the period (median;
+  15.11 s at most), which leaves 0.39 s of the 15.5 s audio start for E and L, with 80.3 % on the 22 recordings. T = 14.5 s adds 0.3 points and ends 15.18 s at most.
+- **With the AP pass in the same run** (the `P` rows of the same runs; two stations a slot play the partner, section 8.4): at **T = 14.0 s** the latest-DT partner is decoded +60 ms (median; +135 ms at most) after the
+  slot's end and **all work including the AP pass is done 69 ms (median) / 135 ms (at most) after the end: 15.14 s, 0.36 s of the audio start left for E and L**. An ordinary partner (DT median 0.28 s) is decoded
+  at -433 ms (median; -199 ms at most), later than at T = 14.5 s (-825 ms) only because the model's core is not pre-emptible: the AP pass becomes ready (about 14.06 s) while the SIC runs (14.0-14.5 s) and waits;
+  it costs 1 ms (80 ms at most), so a pre-emption or a second core removes the wait. At T = 14.5 s: all work 91 / 189 ms after the end. The AP pass costs 0.7-0.8 ms (median), 56-80 ms (max).
+- Predicted before the run: the SIC at 0.45-0.60 s (0.51 s), the 2-core bound at 1.3-1.5 x (1.41 x); the maximum of the work after the end at 14.5 s was predicted within 150 ms and is 177 ms.
+- A second core (the rounds are 58 % now) would give at most 1.41 x; the SIC at 14.0 s already finishes before the slot's end on one core.
+
+### 8.6 What the AP pass and the SIC each give the partner's reply, in a busy band (`ap_busy_cells`, host x86, 60 recordings; measured 2026-12-04)
+
+The method of `ap_qso busy` (`PI3_JT9_GAP.md` section 23) for the cells flow: a real recording is the background; the reply `K1JT HA0DU RR73` (stage Rogers) or `-15` (Replying) is added at two start times at an SNR on
+the faithful decoder's own scale (its reading of the reply at a calibrated amplitude); the QSO context says where the partner was last heard (frequency + 1 Hz, DT + 20 ms); a **hit** is the reply's text among the decodes.
+Compared: `win` the window path's flow on the whole slot; `win+ap` the same with the context in the rounds and `decode_partner`; `sic` the late path's flow with the OSD at once and two SIC passes started at 14.0 s
+(the audio zero after it); `sic+ap` the same with the context **in every round** and `decode_partner` on the original store; `sic+ap+r` also `decode_partner` on the residual store the SIC leaves; `deep` / `deep+ap` the
+faithful `Decoder<Ft8>` at `Depth::Deep` without / with the AP (the ceiling).
+
+**The reply at a free frequency** (nothing the faithful decode finds within 40 Hz; 112 trials a cell, the recordings with a usable ruler: 56 of 60). Hits in percent, and the SNR at which half are decoded (linear interpolation):
+
+| reply | `win` | `win+ap` | `sic` | `sic+ap` | `sic+ap+r` |
+|---|---|---|---|---|---|
+| `RR73`: -16 / -18 / -20 / -22 / -24 dB | 68 / 57 / 47 / 29 / 18 | 85 / 77 / 72 / 66 / 46 | 70 / 58 / 49 / 37 / 21 | 85 / 77 / 72 / 66 / 46 | 85 / 78 / 72 / 66 / 46 |
+| `RR73`: 50 % at | -19.5 dB | **-23.6 dB** | -19.8 dB | -23.6 dB | -23.6 dB |
+| `-15`: -16 / -18 / -20 / -22 / -24 dB | 71 / 58 / 47 / 31 / 20 | 78 / 73 / 66 / 51 / 38 | 71 / 60 / 49 / 34 / 23 | 78 / 73 / 66 / 51 / 38 | 79 / 74 / 66 / 51 / 38 |
+| `-15`: 50 % at | -19.5 dB | **-22.1 dB** | -19.8 dB | -22.1 dB | -22.1 dB |
+
+- **The AP pass gives +4.1 dB (`RR73`) and +2.6 dB (`-15`)** on the window path, +3.8 / +2.3 dB on the SIC: the same as in AWGN (`PI3_JT9_GAP.md` section 24: +4.6 / +2.6 dB).
+- **The SIC alone gives the reply +0.3 dB** (within the trials' noise: a hit rate near 50 % has a standard error of about 5 points, 0.3-0.5 dB), and `sic+ap` equals `win+ap` hit for hit: the AP pass finds
+  what the SIC would. **The AP pass on the residual store adds nothing** (+0.00 dB; at most one hit in a cell).
+- **False accepts**: the recordings with no reply, the context set at the free frequency and at 100 Hz either side, the SIC flow with the AP: **0 of 180 slots** for each stage (a message with both calls). That bounds
+  the rate at about 1.7 % a slot (95 %); `PI3_JT9_GAP.md` section 24's 0 in 6 000 per stage (the DT window of +-0.4 s) is the stronger evidence.
+
+**The reply beside a strong signal** (`near`: 25 Hz from the strongest signal the faithful decode finds, inside its 50 Hz: the case the SIC is for; 90 trials a cell, 45 recordings with a ruler), hits in percent at
+-16 / -18 / -20 / -22 / -24 dB:
+
+| reply | `win` and `win+ap` | `sic` | `sic+ap` | `sic+ap+r` | `deep` | `deep+ap` |
+|---|---|---|---|---|---|---|
+| `RR73` | 0 / 0 / 0 / 0 / 0 | 8 / 1 / 0 / 0 / 0 | **12 / 9 / 4 / 2 / 0** | 13 / 10 / 4 / 2 / 0 | 14 / 9 / 2 / 0 / 1 | **18 / 14 / 10 / 7 / 3** |
+| `-15` | 0 / 0 / 0 / 0 / 0 | 8 / 3 / 0 / 0 / 0 | **9 / 7 / 3 / 1 / 0** | 9 / 7 / 3 / 1 / 0 | 14 / 9 / 6 / 0 / 0 | **18 / 13 / 9 / 2 / 2** |
+
+- **Without the SIC nothing is decoded, with or without the AP pass** (0 of 90 in every cell of both columns): the strong neighbour masks the reply, and only its subtraction makes the reply decodable. **With the SIC the AP pass
+  adds** (`RR73` at -18 dB: 1 to 8 hits): here the combination matters.
+- **The AP pass has to be in the SIC's rounds.** In `sic+ap` the context is set on the worker for every round (the AP rung runs on the candidates near the partner **after** the subtraction); a `decode_partner` pass on the
+  original store alone (the stream measurement of section 8.4) would be `win+ap`: 0. `pi3_stream` runs the pass on the original store and does **not** set the context in the rounds: its timing stands, its recall benefit
+  for an overlapped partner does not.
+- **Against the faithful pipeline**: `sic+ap` is at the level of the faithful `Deep` without the AP, and about 1.5-2 dB under `deep+ap`. The scenario is hard for both (14-18 % at -16 dB).
+
+**Not shown**: the cost of the context in the rounds on the Pi (`PI3_JT9_GAP.md` section 24: +2-5 ms a slot on the host; not measured on the Pi); one geometry of overlap (25 Hz, one strong neighbour); fading; the partner at a
+DT far from its last one; the phantoms near a strong signal. The window variants run on the whole slot (an upper bound for the window path at its emit).
+
+How to repeat it: `ap_busy_cells [near] [faithful] <the 60 wavs of section 7's corpus>` (`cells-ap` build; about 2 minutes for the sweep, 3 more with `faithful`), `ap_busy_cells phantoms <wavs>` for the false accepts.
 
 How to repeat it: `pi3_sic_split [passes] <wavs>` for 8.1; for 8.2 the wavs with the samples after T zeroed, `pi3_sweep cells:p0_late`; for 8.3 `pi3_stream sic=T <wavs>` (`cells-ap` build, as section 6),
 scored against `ft8_lib_jt9_beta6.tsv` as in section 7.

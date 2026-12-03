@@ -24,9 +24,12 @@
 //!   the slot. The partner's own regular decode is *not* withheld: `added` counts what the pass added beyond the decodes already in hand at that moment.
 //! - `Q`: every such station of the slot as a partner on the **complete store with nothing known**: the pass's cost, and whether it recovers the station's message by itself.
 //!
+//! **`osd=inline`** / **`osd=inline-ad`** (right after `sic=T`): the OSD at once for every attempt the BP staircase fails (`ft8b.f90`'s ten runs, or the four of seeds `a` and `d`), the OSD cap of the board's
+//! `p0_late` off: what a Pi has the time for.
+//!
 //! **`sic=T`** (first argument): no emit; at `T` seconds into the slot the late path's flow (`CellsOptions::p0_late`: 30 candidates, SIC 2 passes, the OSD capped at 6 a round) runs once on a **copy** of the
 //! store as it is then and the audio so far (zero beyond), as the board's late path is handed a copy of the cells and the audio; the tail after the slot's end completes it. `E <slot> <start_ms> <cost_ms> <decodes>`
-//! is added per slot; the AP measurements (`P`, `Q`) are off in this mode.
+//! is added per slot; `P` (the AP pass in the stream, for two partners) runs in this mode too, with the SIC at `T` in the stream; `Q` is the window path's mode only.
 //!
 //! The stage is `Rogers` (passes 9, 10, 11, 8) for a message ending `RRR`, `RR73` or `73`, otherwise `Replying` (passes 8, 5).
 //!
@@ -35,7 +38,7 @@
 //!
 //! stdout: `S <slot> <decodes> <emit_ms_start> <emit_cost_ms> <emit_decodes> <backlog_max_ms> <chunk_max_ms> <tail_cost_ms> <post_slotend_ms>` per slot,
 //! `D <slot> <message> <dt> <freq> <done_after_slot_end_ms> <done_after_last_symbol_ms> <where>` per decode (`where` = `emit`, `tail` or `osd`),
-//! `P <slot> <partner> <stage> <dt> <freq> <ready_after_last_symbol_ms> <done_after_last_symbol_ms> <done_after_slot_end_ms> <ap_cost_ms> <added> <post_slotend_with_ap_ms>`,
+//! `P <slot> <latest|typical> <partner> <stage> <dt> <freq> <ready_after_last_symbol_ms> <done_after_last_symbol_ms> <done_after_slot_end_ms> <ap_cost_ms> <added> <post_slotend_with_ap_ms>`,
 //! `Q <slot> <partner> <stage> <cost_ms> <recovered 0|1>`, `T <decodes> <median post_slotend> <max post_slotend>` at the end. A negative `..after_slot_end` means done before the end.
 use std::collections::HashSet;
 use std::time::Instant;
@@ -46,7 +49,7 @@ use mfsk_core::engine::source::SliceSource;
 use mfsk_core::ft8::decode::DecodeDepth;
 use mfsk_core::ft8::decode_block::{
     ApContext, ApStage, CellTables, CellsOptions, CellsProducer, CellsWorker, Found, Ft8BpScratch,
-    Ft8Rate, GatedSearch, HalfDbCells, OsdOptions, SicStorage, candidate_ready,
+    Ft8Rate, GatedSearch, HalfDbCells, OsdOptions, OsdSeeds, SicStorage, candidate_ready,
     gain_shift_for_peak, merge_cells_parts, search_cells, sic_passes_with, sic_signal_capacity,
 };
 use mfsk_core::msg::wsjt77::unpack77;
@@ -290,7 +293,12 @@ fn run_slot(
                 tables,
                 &mut storage.scratch(),
                 |cells, cands, max_cand, known| {
-                    worker.decode_round_osd(cells, cands, max_cand, depth, 0.25, known, osd_k);
+                    if matches!(options.osd, OsdOptions::Inline { .. }) {
+                        // the OSD at once, inside the staircase (`sic_passes`' round)
+                        let _ = worker.decode_round(cells, cands, max_cand, depth, 0.25, known);
+                    } else {
+                        worker.decode_round_osd(cells, cands, max_cand, depth, 0.25, known, osd_k);
+                    }
                 },
             );
             sic_cost = t1.elapsed().as_secs_f64();
@@ -421,6 +429,15 @@ fn main() {
         }
         None => None,
     };
+    // `osd=inline` / `osd=inline-ad`: the OSD at once for every attempt the staircase fails (`ft8b.f90`'s ten runs / the four of seeds `a`, `d`), instead of the board's capped one
+    let osd_inline: Option<OsdSeeds> = match args.first().map(String::as_str) {
+        Some("osd=inline") => Some(OsdSeeds::Faithful),
+        Some("osd=inline-ad") => Some(OsdSeeds::AD),
+        _ => None,
+    };
+    if osd_inline.is_some() {
+        args.remove(0);
+    }
     let emit_rows: usize = match args.first().and_then(|a| a.parse().ok()) {
         Some(n) => {
             args.remove(0);
@@ -428,11 +445,14 @@ fn main() {
         }
         None => 174,
     };
-    let options = if early_sic.is_some() {
+    let mut options = if early_sic.is_some() {
         CellsOptions::p0_late()
     } else {
         CellsOptions::p0_window()
     };
+    if let Some(seeds) = osd_inline {
+        options = options.with_osd(OsdOptions::Inline { seeds });
+    }
     let depth = options.depth();
     let pool = if early_sic.is_some() {
         100
@@ -504,34 +524,48 @@ fn main() {
         total += uniq.len();
         posts.push(post);
 
-        // Q: every station as a partner, on the complete store, nothing known
-        let all = if early_sic.is_some() {
-            Vec::new()
-        } else {
-            stations(&run)
-        };
-        for p in &all {
-            worker.set_ap_context(Some(p.ctx));
-            let mut known: Vec<Found> = Vec::new();
-            let t = Instant::now();
-            worker.decode_partner(&run.store, depth, 0.25, &mut known);
-            let cost = t.elapsed().as_secs_f64();
-            worker.set_ap_context(None);
-            let rec = known.iter().any(|f| message(f) == p.msg);
-            println!(
-                "Q {slot} {} {} {:.1} {}",
-                p.msg.replace(' ', "_"),
-                p.stage,
-                cost * 1e3,
-                u8::from(rec)
-            );
+        let all = stations(&run);
+        // Q: every station as a partner, on the complete store, nothing known (the window path's mode only)
+        if early_sic.is_none() {
+            for p in &all {
+                worker.set_ap_context(Some(p.ctx));
+                let mut known: Vec<Found> = Vec::new();
+                let t = Instant::now();
+                worker.decode_partner(&run.store, depth, 0.25, &mut known);
+                let cost = t.elapsed().as_secs_f64();
+                worker.set_ap_context(None);
+                let rec = known.iter().any(|f| message(f) == p.msg);
+                println!(
+                    "Q {slot} {} {} {:.1} {}",
+                    p.msg.replace(' ', "_"),
+                    p.stage,
+                    cost * 1e3,
+                    u8::from(rec)
+                );
+            }
         }
 
-        // P: the latest-DT station as the partner, the pass in the stream
-        if let Some(p) = all
-            .iter()
-            .max_by(|x, y| x.dt.partial_cmp(&y.dt).unwrap_or(std::cmp::Ordering::Equal))
+        // P: two stations as the partner, the pass in the stream: the one with the **latest DT** (its rows are written last: the hardest case) and the one with the DT
+        // nearest 0.2 s (an ordinary partner)
+        let by_dt = |x: &&Partner, y: &&Partner| {
+            x.dt.partial_cmp(&y.dt).unwrap_or(std::cmp::Ordering::Equal)
+        };
+        let near = |x: &&Partner, y: &&Partner| {
+            (x.dt - 0.2)
+                .abs()
+                .partial_cmp(&(y.dt - 0.2).abs())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        };
+        let mut picks: Vec<(&str, &Partner)> = Vec::new();
+        if let Some(p) = all.iter().max_by(by_dt) {
+            picks.push(("latest", p));
+        }
+        if let Some(p) = all.iter().min_by(near)
+            && !picks.iter().any(|(_, q)| q.msg == p.msg)
         {
+            picks.push(("typical", p));
+        }
+        for (kind, p) in picks {
             let with = run_slot(
                 &a,
                 emit_rows,
@@ -540,12 +574,12 @@ fn main() {
                 &tables,
                 &mut worker,
                 Some(p),
-                None,
+                early_sic,
             );
             if let Some(r) = &with.partner {
                 let last = LAST_SYMBOL_S + p.dt as f64;
                 println!(
-                    "P {slot} {} {} {:.2} {:.1} {:.0} {:.0} {:.0} {:.1} {} {:.1}",
+                    "P {slot} {kind} {} {} {:.2} {:.1} {:.0} {:.0} {:.0} {:.1} {} {:.1}",
                     p.msg.replace(' ', "_"),
                     p.stage,
                     p.dt,
