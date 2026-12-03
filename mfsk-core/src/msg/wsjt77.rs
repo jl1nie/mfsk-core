@@ -223,8 +223,8 @@ fn unpack28_word(n28: u32) -> Option<Word> {
         // Specials and hashes: only the blank-inside test of `:1088` applies,
         // and `CQ_aaaa` is one word there (`_` is a blank only on output).
         match s.strip_prefix("CQ ") {
-            Some(rest) => !rest.contains(' '),
-            None => !s.contains(' '),
+            Some(rest) => !rest.bytes().any(|c| c == b' '),
+            None => !s.bytes().any(|c| c == b' '),
         }
     };
     ok.then_some(w)
@@ -238,7 +238,8 @@ pub(crate) fn callok(w: &str) -> bool {
     if n < 3 || b[0] == b'Q' {
         return false;
     }
-    if b.contains(&b' ') {
+    // a byte loop, not `contains` (`memchr`, 240 bytes of the armv7a FT4 image)
+    if w.bytes().any(|c| c == b' ') {
         return false;
     }
     let i0 = (1..=n)

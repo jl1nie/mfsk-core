@@ -104,6 +104,8 @@ to see inside `probe`. Each change below leaves the results bit for bit, with th
 | `Word::as_str` without UTF-8 validation (`Word::push` stores ASCII only) | `ft8win` 59 656 | **53 812** | `lite_is_unpack77_fields` |
 | the search's best positions drained from the heap by `pop`, not `into_sorted_vec` (its `ptr::swap` of the 6-byte `Pos` linked `memmove`) | `ft8win` 59 104 | | the tier A+B suite (the FT8 cells goldens, `ft8_cells_bounded_selection*`) |
 | `bp_step_select` `#[inline(always)]`: inlined where the cells worker asks for min-sum, the sum-product arm folds away (`bp_step_select`, 2 888 bytes, leaves the image; `platanh`, `tanh_approx`, `ensure_tanhtoc` stay: the OSD fallback calls them) | `ft8win` **57 644** | | the tier A+B suite |
+| FT4's search drains its bounded heap by `pop`, written from the back, instead of collecting it and `sort_by` (the heap's key is the sort's order reversed, and total) | | 53 020 | `ft4_cells_decode_as_recorded`, the FT4 search's bounded-vs-full tests |
+| `callok` and `unpack28_word`'s blank tests as byte loops, not `contains` (`memchr`) | `ft8win` **57 380** | **52 772** | `lite_is_unpack77_fields`, `unpack77_text_digest_is_the_recorded_one` |
 
 The edge accessors cost FT4 238 bytes: the two BP algorithms (FT8's AP rung runs the sum-product, the cells flows NMS) give different
 results, so only their tables could be shared, and FT4 does not link the sum-product's. `engine::trig`'s two functions are never
@@ -111,7 +113,7 @@ inlined: inlined into `ft4::cells::decode_slot_at` (through the Nuttall window) 
 inlined whole into its only caller, large reduction included. `ft8win` is 70 680 after both.
 
 FT4 does not take `unpack77_lite`: through it FT4's image was 4.6 KB larger than through `unpack77_ok` (the lite form keeps the
-words the verdict reads, FT4's check needs only whether the bits unpack). After the FT8 row, `ft8win` is 65 712, and **63 252** without the AP rung (`cells-ap`, the next row), **57 644** after the rows below it (`ft8w` 64 100; without the OSD, `ft8n`, 45 804); FT8 with no text at
+words the verdict reads, FT4's check needs only whether the bits unpack). After the FT8 row, `ft8win` is 65 712, and **63 252** without the AP rung (`cells-ap`, the next row), **57 380** after the rows below it (`ft8w` 64 100 before the last row; without the OSD, `ft8n`, 45 804); FT8 with no text at
 all (no verdict) would be 56 004, so what is left of the text is the verdict itself (`is_plausible_call` 1.5 KB, `call28_word` 1.2 KB).
 
 **FT8 without the OSD** (2026-12-03, probe `ft8n`: `OsdOptions::Off`, no `mfsk-core/osd`, no AP): **52 064** (`.text` 44 376,
