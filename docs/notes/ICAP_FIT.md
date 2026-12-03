@@ -36,3 +36,33 @@ plus the producer's buffers. Narrowing the band shrinks the store in proportion.
 Code, the same build at both rows (2026-12-03): `ft8w` 86 429 bytes (`.text` 67 788, `.rodata` 18 641), with the decodes'
 text 86 697; `ft4c` 72 581, with the text 72 493 (the decoders already call `unpack77` inside, for the plausibility checks). No
 `MOVW`/`MOVT`. Both are above the 54 KB a decoder has.
+
+## FT4 at 8 kHz (`Ft4Rate::Hz8000`, 2026-12-03)
+
+The FT4 cells flow ran on 12 kHz audio only. At 8 kHz a symbol is 384 samples, and the row transform is 768 points
+(`engine::dsp::fft_mixed_768_sc16`: 128 x 6, gain 1/128, as the 1152-point one). The store's grid does not change: a bin is 10.42 Hz
+and a row is 24 ms at both rates, so the store, the search and a candidate's rows are the same code. The SNR periodogram
+(`Ft4SavgBuilder::with_nsps(384, ..)`) has the same 5.208 Hz bins, 768 of them. A candidate's decode reads the slot through
+`Ft4Audio` one symbol at a time: 16 symbols for the refinement and 103 for the spectra. So a receiver can keep the slot on SD or in
+SDRAM and give the decoder the symbols it asks for.
+
+| measured on the host | 12 kHz (`p0`) | 8 kHz (`p0_for(Hz8000)`) |
+|---|---|---|
+| WSJT-X sample (resampled to 8 kHz with `resample_to_8k`) against `jt9`'s 14 | 9, no phantom | **10**, no phantom (`W9JA PY2APK RRR` also decodes) |
+| noise only, 10 000 slots, gate `> 10`: plain / own-call AP | 0 / 1 (FT4 design note section 21) | 1 / 4 |
+| the same at gate `> 11` | 0 / 1 | **0 / 2** |
+| the WSJT-X sample, decodes at gate `> 10` / `> 11` / `> 12` | | 13 / 13 / 12 (with the three above 2 700 Hz) |
+| heap peak, the slot streamed in 100 ms blocks, the worker reading through `Ft4Audio` | | 161 kB (153 kB at the end of the capture; store 86 kB for 7.5 s) |
+| image (`armv7a-size`) | 73 525 B (72 581 before the rate was a parameter) | 73 541 B |
+
+The 8 kHz preset is `p0` with `nsync > 11`. The one plain phantom at `> 10` (seed 824) is an OSD decode with 41 hard errors at
+`nsync` 11. The heap peak is the host's, with rustfft's plans for the 768- and 1 536-point transforms. A board's planner, and a
+store cut to its band, give less; that has not been measured on a target. The subtraction (`subtract_fixed_blocks`) is 12 kHz only,
+and P0 runs none.
+
+## What is not done
+
+- Neither image is under 54 KB. The decoders call `unpack77` inside (the plausibility checks), so leaving the text to the caller saves
+  nothing: `ft8w` and `ft8w,text` differ by 268 bytes. The next cut has to come out of the decoder itself (the plausibility checks
+  without strings, the ladder's rungs a target does not use), measured one change at a time with `armv7a-size`.
+- Nothing here has run on an ICAP radio or on an armv7a target. The heap numbers are a Cortex-M33 under QEMU (FT8) and the host (FT4).

@@ -33,6 +33,21 @@ impl Ft4CellsOptions {
     }
 }
 
+impl Ft4CellsOptions {
+    /// The preset for audio at `rate`: [`p0`](Self::p0) at 12 kHz; at 8 kHz the same with `nsync > 11`. Measured on 10 000
+    /// noise-only slots at 8 kHz (`docs/notes/ICAP_FIT.md`): `> 10` let 1 plain and 4 own-call AP phantoms through (12 kHz: 0 and 1),
+    /// `> 11` 0 and 2; the WSJT-X recording resampled to 8 kHz decodes 13 at both.
+    pub const fn p0_for(rate: super::Ft4Rate) -> Self {
+        match rate {
+            super::Ft4Rate::Hz8000 => Self {
+                nsync_gate: 11,
+                ..Self::p0()
+            },
+            _ => Self::p0(),
+        }
+    }
+}
+
 impl Default for Ft4CellsOptions {
     fn default() -> Self {
         Self::p0()

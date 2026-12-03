@@ -6,6 +6,9 @@
 //! phasor by the carrier's step and the GFSK deviation's (at most 0.033 rad a sample, so a short series), renormalised every
 //! symbol, twice (the fit, then the subtraction), and holds no table but the pulse. A divergence from WSJT-X's `subtractft4.f90` (which
 //! low-pass filters a time-varying amplitude), as the reference it replaces already was.
+//!
+//! **12 kHz audio only** (`Ft4Rate::Hz12000`): a decode of an 8 kHz slot is not subtracted by these (its `dt_sec` and the pulse are
+//! read at 12 kHz). The P0 presets run no subtraction at either rate (FT4 section 17); one at 8 kHz is not written.
 
 use alloc::vec::Vec;
 

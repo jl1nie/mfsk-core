@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build each probe for armv7a-none-eabihf as ICAP's loader takes it (word relocations only: +no-movt) and print its size and
 # its relocation types. Needs the nightly named below (build-std, immediate-abort) and arm-none-eabi binutils.
-#   ./run.sh                 # ft8w ft4c, each with and without text
+#   ./run.sh                 # ft8w ft4c ft4c8, each with and without text
 #   ./run.sh ft4c,text       # one
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -10,7 +10,7 @@ OUT=${CARGO_TARGET_DIR:-$PWD/target}
 mkdir -p "$OUT"
 arm-none-eabi-as -mcpu=cortex-a9 host.s -o "$OUT/host.o"
 probes=("$@")
-[ ${#probes[@]} -eq 0 ] && probes=(ft8w ft8w,text ft4c ft4c,text)
+[ ${#probes[@]} -eq 0 ] && probes=(ft8w ft8w,text ft4c ft4c,text ft4c8 ft4c8,text)
 for f in "${probes[@]}"; do
   t="$OUT/${f//,/-}"
   CARGO_TARGET_DIR="$t" RUSTFLAGS="-Zunstable-options -Cpanic=immediate-abort -Ctarget-cpu=cortex-a9 -Ctarget-feature=+no-movt" \

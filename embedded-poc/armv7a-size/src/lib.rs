@@ -72,13 +72,25 @@ pub extern "C" fn probe(pcm: *const i16, n: usize) -> usize {
     count(&decode_block_cells_with(a, Ft8Rate::Hz8000, &s, &o).unwrap_or_default())
 }
 
-#[cfg(feature = "ft4c")]
+#[cfg(all(feature = "ft4c", not(feature = "ft4c8")))]
 #[unsafe(no_mangle)]
 pub extern "C" fn probe(pcm: *const i16, n: usize) -> usize {
     let a = unsafe { core::slice::from_raw_parts(pcm, n) };
     count(&mfsk_core::ft4::cells::decode_slot(
         a,
         &mfsk_core::ft4::cells::Ft4CellsOptions::p0(),
+    ))
+}
+
+#[cfg(feature = "ft4c8")]
+#[unsafe(no_mangle)]
+pub extern "C" fn probe(pcm: *const i16, n: usize) -> usize {
+    use mfsk_core::ft4::cells::{Ft4CellsOptions, Ft4Rate, decode_slot_at};
+    let a = unsafe { core::slice::from_raw_parts(pcm, n) };
+    count(&decode_slot_at(
+        a,
+        Ft4Rate::Hz8000,
+        &Ft4CellsOptions::p0_for(Ft4Rate::Hz8000),
     ))
 }
 

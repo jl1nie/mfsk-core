@@ -2879,6 +2879,14 @@ half-dB の行スペクトルの 2 次元探索 (4 つの Costas ブロック、
 * 測定 (ホスト): WSJT-X の FT4 サンプルで `jt9` の 14 件中 9 件、幻なし、SNR は `jt9` と 0.6 dB 以内 (減算なし。本家経路は 3 ラウンド
   の減算で 14)。合成した混雑スロット 10 個で 150 局中 144 局。ノイズのみ 1 000 スロットで復号なし。**既知の損失**: 20 dB 強い局から
   100-200 Hz 離れた弱い局 (設計ノート §7)。
+* **8 kHz** (もう一つの相違: WSJT-X は 12 kHz だけを読む): `Ft4Rate::{Hz12000, Hz8000}`。`decode_slot_at(audio, rate, &opts)`、
+  `Ft4CellsProducer::new_at(rate, ..)`、`Ft4Cells::new_at`、`snr_profile_at` (取り込み中は `Ft4SavgBuilder::with_nsps(rate.nsps(), ..)`)、
+  `Ft4CellsOptions::p0_for(rate)` (8 kHz では `nsync > 11`)。ストアの格子は両レートで同じ (24 ms ごとの行、10.42 Hz のビン)。8 kHz
+  の行変換は 768 点 (`engine::dsp::fft_mixed_768_sc16`、利得は 1152 点と同じ 1/128。`fft-extern` のボードは自前で用意する)。候補は
+  ストアのレートを持つ (`Ft4CellsCand::rate`)。`Ft4CellsWorker::decode_candidate_from(&mut A, ..)` はスロットを `Ft4Audio` 経由で
+  1 シンボルずつ読む (候補 1 つで 119 回) ので、受信機はスロットをデコーダのメモリの外 (SD、SDRAM) に置ける。ホスト: WSJT-X の
+  サンプルを 8 kHz に変換したもので `jt9` の 14 件中 10 件、幻なし。ノイズのみ 1 000 スロットで復号なし。ストリーミングでヒープの
+  ピーク 161 kB (`docs/notes/ICAP_FIT.md`)。減算は 12 kHz のみ。
 * AP: `Ft4CellsWorker::set_ap(Option<&ApHint>)` (`clear_ap` で無効、既定は無効): 本家の受信側の仮説をラダーの最後の段で試す。
   仮説はブラインドの `CQ ??? ???` と、ヒントのコールがあれば `MyCall ??? ???`。unpack できない復号は捨てる
   (`ft4_decode.f90:447-448`)。ホスト: 1 局の閾値が 0.25-0.43 dB 下がり、他局どうしの交信とノイズでは余計な復号なし。

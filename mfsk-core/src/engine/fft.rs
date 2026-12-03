@@ -448,6 +448,20 @@ mod rustfft_backend_i16 {
         }
     }
 
+    /// The 768-pt FFT of the FT4 cells' rows at 8 kHz (`Ft4Rate::Hz8000`): 128 x 6, the 1152 plan's kernel and gain `1/128`.
+    struct MixedRadix768Sc16Adapter {
+        plan: crate::engine::dsp::fft_mixed_768_sc16::Plan768Sc16,
+    }
+
+    impl Fft16 for MixedRadix768Sc16Adapter {
+        fn process(&self, buf: &mut [Complex<i16>]) {
+            self.plan.process(buf);
+        }
+        fn len(&self) -> usize {
+            768
+        }
+    }
+
     impl FftPlanner16 for RustFftPlanner16 {
         fn plan_forward(&mut self, len: usize) -> Box<dyn Fft16> {
             if len == 3840 {
@@ -465,13 +479,18 @@ mod rustfft_backend_i16 {
                     plan: crate::engine::dsp::fft_mixed_1152_sc16::Plan1152Sc16::new(),
                 });
             }
+            if len == 768 {
+                return Box::new(MixedRadix768Sc16Adapter {
+                    plan: crate::engine::dsp::fft_mixed_768_sc16::Plan768Sc16::new(),
+                });
+            }
             Box::new(RustFft16Adapter {
                 inner: self.inner.plan_fft_forward(len),
             })
         }
         fn plan_inverse(&mut self, len: usize) -> Box<dyn Fft16> {
             assert!(
-                len != 3840 && len != 2560 && len != 1152,
+                len != 3840 && len != 2560 && len != 1152 && len != 768,
                 "inverse 3840- and 2560-pt sc16 FFTs not implemented \
                  (FT8 spectrogram path is forward only)"
             );

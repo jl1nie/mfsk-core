@@ -16,9 +16,11 @@ mfsk-core = { path = "../../mfsk-core", default-features = false, features = ["a
 num-complex = { version = "0.4", default-features = false }
 
 [features]
-# One entry each: the FT8 cells flow's window path at 8 kHz (with the OSD), the FT4 cells flow.
+# One entry each: the FT8 cells flow's window path at 8 kHz (with the OSD), the FT4 cells flow at 12 kHz.
 ft8w = ["mfsk-core/ft8", "mfsk-core/osd"]
 ft4c = ["mfsk-core/ft4", "mfsk-core/ft8"]
+# The FT4 cells flow at 8 kHz (`Ft4Rate::Hz8000`, the preset `p0_for`).
+ft4c8 = ["ft4c"]
 # The decodes turned into text in the image (`unpack77`); without it the caller gets the 77 bits.
 text = []
 

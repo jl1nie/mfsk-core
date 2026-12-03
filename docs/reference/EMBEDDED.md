@@ -214,7 +214,7 @@ Feature reference:
 | `alloc` | `extern crate alloc` + Vec / Box. | All decode paths. |
 | `fft-extern` | FFT backend via `mfsk_core_make_default_fft_planner` extern fn (and the i16 variant `_planner_16`). | Any embedded target. |
 | `fft-rustfft` | rustfft as the FFT backend. | Host only. |
-| `fixed-point` | The cells flows (= `cells-flow`): FT8 / FT4 at 8 kHz from half-dB cells. **Additive** (2026-12-01). Before that it was the embedded integer pipeline, which is now `old-s3-flow`. Does **not** imply the Q11i16 LLR/BP hot loop (`fixed-point-llr`, opt-in since #349). | Any embedded target; an application that wants the cells flows beside the faithful pipeline. |
+| `fixed-point` | The cells flows (= `cells-flow`): FT8 at 8 kHz and FT4 at 12 or 8 kHz (`Ft4Rate`), from half-dB cells. **Additive** (2026-12-01). Before that it was the embedded integer pipeline, which is now `old-s3-flow`. Does **not** imply the Q11i16 LLR/BP hot loop (`fixed-point-llr`, opt-in since #349). | Any embedded target; an application that wants the cells flows beside the faithful pipeline. |
 | `old-s3-flow` | **Deprecated.** The old S3 flow: u16 spectrogram + i16 internal DFT, the sliding sums, and at 8 kHz other windows and another search in the public 8 kHz entries. Implies `nstep-half` and `cells-flow`. **Not additive.** | The boards (StickS3, Core2, CoreS3), with `fixed-point`. |
 | `nstep-half` | NSTEP = NSPS/2 (vs WSJT-X-faithful NSPS/4) for the spectrogram column rate. | Auto-enabled by `old-s3-flow`. Don't enable independently on a host build unless you're explicitly simulating the embedded path. |
 | `parallel` | Rayon-parallel candidate processing. | Host only. Always off on embedded (no `std::thread`). |
