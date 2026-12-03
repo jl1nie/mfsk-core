@@ -605,6 +605,10 @@ jobs:
               # the cells flows, and the cells flows' own tests (and T1 whole: the faithful pipeline is the host's there) run on top. A reviewer found
               # (2026-12-01) that a selected list had let a public 8 kHz entry change under the feature.
               cargo nextest run -p mfsk-core --features full,cells-flow,internal-testing --release --no-fail-fast
+              # The FT4 cells flow at 8 kHz on mfsk-core's own FFT (`engine::fft::BuiltinPlanner*`), as an app without an FFT library
+              # runs it: built only without `fft-rustfft`, so it is not in the suite above.
+              cargo test -p mfsk-core --release --no-default-features --features std,ft4,ft8,cells-flow,fft-extern,internal-testing \
+                --test ft4_cells_8k_builtin_fft
               ;;
             ignored-integration|catchall)
               test_args=""

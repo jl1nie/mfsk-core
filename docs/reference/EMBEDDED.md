@@ -212,7 +212,7 @@ Feature reference:
 |---|---|---|
 | `std` | Pulls in `std::env`, `std::time::Instant`. Decoupled from rustfft. | esp-idf-svc-style targets that have std. Optional on bare-metal. |
 | `alloc` | `extern crate alloc` + Vec / Box. | All decode paths. |
-| `fft-extern` | FFT backend via `mfsk_core_make_default_fft_planner` extern fn (and the i16 variant `_planner_16`). | Any embedded target. |
+| `fft-extern` | FFT backend via `mfsk_core_make_default_fft_planner` extern fn (and the i16 variant `_planner_16`). A target with no FFT library can return mfsk-core's own, `engine::fft::BuiltinPlanner` / `BuiltinPlanner16` (pure Rust), or a single `Plan768Sc16` / `Plan2560Sc16` for the one flow it runs. | Any embedded target. |
 | `fft-rustfft` | rustfft as the FFT backend. | Host only. |
 | `fixed-point` | The cells flows (= `cells-flow`): FT8 at 8 kHz and FT4 at 12 or 8 kHz (`Ft4Rate`), from half-dB cells. **Additive** (2026-12-01). Before that it was the embedded integer pipeline, which is now `old-s3-flow`. Does **not** imply the Q11i16 LLR/BP hot loop (`fixed-point-llr`, opt-in since #349). | Any embedded target; an application that wants the cells flows beside the faithful pipeline. |
 | `old-s3-flow` | **Deprecated.** The old S3 flow: u16 spectrogram + i16 internal DFT, the sliding sums, and at 8 kHz other windows and another search in the public 8 kHz entries. Implies `nstep-half` and `cells-flow`. **Not additive.** | The boards (StickS3, Core2, CoreS3), with `fixed-point`. |

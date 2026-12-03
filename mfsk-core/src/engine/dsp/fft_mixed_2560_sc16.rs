@@ -129,6 +129,16 @@ impl Plan2560Sc16 {
     }
 }
 
+/// The plan as an [`Fft16`](crate::engine::fft::Fft16), forward only: a `fft-extern` planner can hand it out as it is.
+impl crate::engine::fft::Fft16 for Plan2560Sc16 {
+    fn process(&self, buf: &mut [Complex<i16>]) {
+        Plan2560Sc16::process(self, buf);
+    }
+    fn len(&self) -> usize {
+        2560
+    }
+}
+
 impl Default for Plan2560Sc16 {
     fn default() -> Self {
         Self::new()

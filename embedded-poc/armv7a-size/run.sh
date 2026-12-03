@@ -10,7 +10,7 @@ OUT=${CARGO_TARGET_DIR:-$PWD/target}
 mkdir -p "$OUT"
 arm-none-eabi-as -mcpu=cortex-a9 host.s -o "$OUT/host.o"
 probes=("$@")
-[ ${#probes[@]} -eq 0 ] && probes=(ft8w ft8w,text ft4c ft4c,text ft4c8 ft4c8,text)
+[ ${#probes[@]} -eq 0 ] && probes=(ft8w ft8w,text ft4c ft4c,text ft4c8 ft4c8,text ft8w,fft ft4c8,fft)
 for f in "${probes[@]}"; do
   t="$OUT/${f//,/-}"
   CARGO_TARGET_DIR="$t" RUSTFLAGS="-Zunstable-options -Cpanic=immediate-abort -Ctarget-cpu=cortex-a9 -Ctarget-feature=+no-movt" \

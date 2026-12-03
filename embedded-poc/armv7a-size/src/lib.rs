@@ -1,26 +1,34 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! The size probe: one `probe` entry per feature, linked at 0 with `--gc-sections` by `run.sh`. The FFT planner is a stub (the
-//! host brings its own, CMSIS-DSP or the like), so it is not counted; the allocator and the panic go to the host (`host.s`).
+//! host brings its own, CMSIS-DSP or the like), so it is not counted, unless `fft` links mfsk-core's own
+//! (`BuiltinPlanner` / `BuiltinPlanner16`); the allocator and the panic go to the host (`host.s`).
 #![no_std]
 extern crate alloc;
 use alloc::boxed::Box;
+#[cfg_attr(feature = "fft", allow(unused_imports))]
 use mfsk_core::engine::fft::{Fft, Fft16, FftPlanner, FftPlanner16};
+#[cfg_attr(feature = "fft", allow(unused_imports))]
 use num_complex::{Complex, Complex32};
 
+#[cfg(not(feature = "fft"))]
 struct N(usize);
+#[cfg(not(feature = "fft"))]
 impl Fft for N {
     fn process(&self, _: &mut [Complex32]) {}
     fn len(&self) -> usize {
         self.0
     }
 }
+#[cfg(not(feature = "fft"))]
 impl Fft16 for N {
     fn process(&self, _: &mut [Complex<i16>]) {}
     fn len(&self) -> usize {
         self.0
     }
 }
+#[cfg(not(feature = "fft"))]
 struct P;
+#[cfg(not(feature = "fft"))]
 impl FftPlanner for P {
     fn plan_forward(&mut self, n: usize) -> Box<dyn Fft> {
         Box::new(N(n))
@@ -29,6 +37,7 @@ impl FftPlanner for P {
         Box::new(N(n))
     }
 }
+#[cfg(not(feature = "fft"))]
 impl FftPlanner16 for P {
     fn plan_forward(&mut self, n: usize) -> Box<dyn Fft16> {
         Box::new(N(n))
@@ -37,13 +46,40 @@ impl FftPlanner16 for P {
         Box::new(N(n))
     }
 }
+#[cfg(not(feature = "fft"))]
 #[unsafe(no_mangle)]
 pub extern "Rust" fn mfsk_core_make_default_fft_planner() -> Box<dyn FftPlanner> {
     Box::new(P)
 }
+#[cfg(not(feature = "fft"))]
 #[unsafe(no_mangle)]
 pub extern "Rust" fn mfsk_core_make_default_fft_planner_16() -> Box<dyn FftPlanner16> {
     Box::new(P)
+}
+#[cfg(feature = "fft")]
+#[unsafe(no_mangle)]
+pub extern "Rust" fn mfsk_core_make_default_fft_planner() -> Box<dyn FftPlanner> {
+    Box::new(mfsk_core::engine::fft::BuiltinPlanner)
+}
+#[cfg(feature = "fft")]
+#[unsafe(no_mangle)]
+pub extern "Rust" fn mfsk_core_make_default_fft_planner_16() -> Box<dyn FftPlanner16> {
+    // The one row transform the flow plans, as an app that runs one flow would (`BuiltinPlanner16` holds all four: ~6 KB more).
+    struct One;
+    impl FftPlanner16 for One {
+        fn plan_forward(&mut self, _: usize) -> Box<dyn Fft16> {
+            #[cfg(feature = "ft4c8")]
+            return Box::new(mfsk_core::engine::dsp::fft_mixed_768_sc16::Plan768Sc16::new());
+            #[cfg(all(feature = "ft4c", not(feature = "ft4c8")))]
+            return Box::new(mfsk_core::engine::dsp::fft_mixed_1152_sc16::Plan1152Sc16::new());
+            #[cfg(not(feature = "ft4c"))]
+            return Box::new(mfsk_core::engine::dsp::fft_mixed_2560_sc16::Plan2560Sc16::new());
+        }
+        fn plan_inverse(&mut self, _: usize) -> Box<dyn Fft16> {
+            unsafe { host_halt() }
+        }
+    }
+    Box::new(One)
 }
 
 /// What a decode hands the caller: its text (`text`) or its 77 bits.

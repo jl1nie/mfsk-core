@@ -60,6 +60,23 @@ The 8 kHz preset is `p0` with `nsync > 11`. The one plain phantom at `> 10` (see
 store cut to its band, give less; that has not been measured on a target. The subtraction (`subtract_fixed_blocks`) is 12 kHz only,
 and P0 runs none.
 
+## The FFT in the image (`engine::fft::BuiltinPlanner`, 2026-12-03)
+
+The rows above stub the FFT (the app brings its own). An ICAP app has no FFT library, so mfsk-core now has its own: `BuiltinPlanner`
+(f32, `2^a x {1,3,5,9,15}`: radix-2 columns, a twiddle, direct short DFTs) and `BuiltinPlanner16` (the host's sc16 plans; each
+`Plan*Sc16` is also an `Fft16` on its own). Measured with `armv7a-size`, the same build on the same day:
+
+| | FFT stubbed | `BuiltinPlanner16` (all four sc16 plans) | the one sc16 plan the flow needs (`fft` feature of the probe) |
+|---|---|---|---|
+| `ft8w` (2 560-point sc16 only) | 87 361 | 96 977 | **90 897** (+3.6 KB) |
+| `ft4c8` (768-point sc16, 1 536-point f32) | 73 549 | 87 345 | **81 301** (+7.8 KB) |
+
+`BuiltinPlanner16` chooses by length at run time, so all four mixed plans are linked (about 6 KB): an app that runs one flow returns its
+one plan. The FT4 8 kHz golden through the built-in planners (`tests/ft4_cells_8k_builtin_fft.rs`, a build without `fft-rustfft`, run
+by CI's cells-flow suite) decodes the same 10 of 14 with the same frequency, DT and SNR as printed as the rustfft run, 0 extra. The
+noise-only guard has not been run on the built-in FFT (the f32 transform only feeds the SNR periodogram). ft8w's stubbed size moved
+from 86 429 to 87 361 between the two days' builds without a change to the FT8 code measured here; not investigated.
+
 ## For comparison: icap-sdk's own FT8.APP (2026-12-03)
 
 `apps/ft8` (`ft8dec.c` around ft8_lib, MIT; built with `sh build.sh compile`, arm-none-eabi-gcc 12) is one image of 61 196 bytes on the

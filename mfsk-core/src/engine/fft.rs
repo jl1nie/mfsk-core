@@ -21,6 +21,9 @@
 //!   this on ESP32-S3 to bridge to `esp-dsp` via `esp-idf-sys`, on
 //!   RP2350 to bridge to CMSIS-DSP, or for any custom backend (FPGA
 //!   accelerator, etc.). See [`default_planner`] for the contract.
+//!   A target with no FFT library can return [`BuiltinPlanner`] /
+//!   [`BuiltinPlanner16`] from those factories: pure Rust, `no_std`,
+//!   the lengths the decoders plan.
 //!
 //! ## Trait shape
 //!
@@ -34,6 +37,9 @@
 //!
 //! Backends are free to cache plans internally; callers should keep
 //! a single planner per decode session and reuse it across sizes.
+
+mod builtin;
+pub use builtin::{BuiltinPlanner, BuiltinPlanner16};
 
 use alloc::boxed::Box;
 
