@@ -92,7 +92,14 @@ to see inside `probe`. Each change below leaves the results bit for bit, with th
 | `BuiltinPlanner`'s twiddles in f32 (no f64 `sin` / `cos` / `rem_pio2`) | 84 496 | 71 764 | `builtin_f32_matches_rustfft`, `ft4_cells_8k_builtin_fft` |
 | FT4's unpack check reads `unpack77_fields`, not the rendered text | | 70 394 | (`unpack77` is `unpack77_fields` + `to_string`) |
 | FT8's `ft8b.f90` `/R` / `TU; ` drop reads `Wsjt77Fields::standard_pieces`, not a `String` | 82 406 | | `quirky_from_pieces_is_quirky_from_text` (300 000 payloads) |
-| the unpack side builds its strings without `format!`; `Wsjt77Fields::render` (what `unpack77` returns) without `core::fmt` | **79 694** | **67 706** | `unpack77_text_digest_is_the_recorded_one` (640 000 payloads) |
+| the unpack side builds its strings without `format!`; `Wsjt77Fields::render` (what `unpack77` returns) without `core::fmt` | 79 694 | 67 706 | `unpack77_text_digest_is_the_recorded_one` (640 000 payloads) |
+| one set of LDPC edge accessors (`mn` / `nm` / `nrw`) over the NMS edge tables BP already links, each table field its own allocation | 78 592 | 67 944 | `accessor_tests::accessors_read_the_raw_tables` |
+| `engine::trig`: under no_std, `sinf` / `cosf` are libm 0.2.16's without `rem_pio2_large` (std builds keep `f32::sin` / `cos`) | **75 888** | **65 328** | `port_is_libm_bit_for_bit` (every 7th f32 below 2^28·π/2, both signs, the branch edges) |
+
+The edge accessors cost FT4 238 bytes: the two BP algorithms (FT8's AP rung runs the sum-product, the cells flows NMS) give different
+results, so only their tables could be shared, and FT4 does not link the sum-product's. `engine::trig`'s two functions are never
+inlined: inlined into `ft4::cells::decode_slot_at` (through the Nuttall window) they cost 2.5 KB there, and one `cos` left on libm is
+inlined whole into its only caller, large reduction included. `ft8win` is 70 680 after both.
 
 No `core::fmt` is left in either image. With the text rendered in the image (`text`): `ft8w` 80 766, `ft4c8` 69 342.
 
@@ -103,8 +110,7 @@ text). The subtraction is 5.2 KB.
 What is left, largest first (`ft8w`, after the above): the flow's own code inlined into the entry (the producer, the search, the
 driver: about 13 KB), `unpack77_fields` with `unpack28_h` and the plausibility checks (about 9.5 KB, its tables 2 KB), BP (NMS 1.6 KB
 with 3.4 KB of edge tables, and the AP rung's sum-product, 1 KB with 1.2 KB of tables), the OSD (2.9 KB, its column table 2 KB, the
-fallback 1.2 KB), `rem_pio2f` (2 KB: `sinf` / `cosf`'s large-argument reduction, linked though no caller passes a large argument),
-the 2 560-point FFT 1.6 KB, the encoder 1.4 KB. icap-sdk's FT8.APP (below) does the same work in about 32 KB of C.
+fallback 1.2 KB), the 2 560-point FFT 1.6 KB, the encoder 1.4 KB. icap-sdk's FT8.APP (below) does the same work in about 32 KB of C.
 
 ## For comparison: icap-sdk's own FT8.APP (2026-12-03)
 
@@ -118,6 +124,9 @@ Thumb-2/ARM C; `ft8w` is 86 KB for the window path without subtraction.
 
 ## What is not done
 
+- 54 KB is not ICAP's limit; it is the app window (IC-9700 76 KiB, IC-705 80 KiB) less about 22 KB for the app's C, measured on
+  Q65.APP (FT8.APP's shell, `digiapp.c`, is 19 342 bytes). The real test is the decoder plus its own shell against the window, and
+  that shell is not written.
 - Neither image is under 54 KB. The decoders call `unpack77` inside (the plausibility checks), so leaving the text to the caller saves
   nothing: `ft8w` and `ft8w,text` differ by 268 bytes. The next cut has to come out of the decoder itself (the plausibility checks
   without strings, the ladder's rungs a target does not use), measured one change at a time with `armv7a-size`.

@@ -23,6 +23,7 @@
 //! (`downsample`'s taper, `msk144::spd`'s `rcw`) are mirror images of each other
 //! with different rounding. Each keeps its own few lines, and this note.
 
+use crate::engine::trig;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::f32::consts::TAU;
@@ -75,7 +76,7 @@ pub(crate) fn cosine_sum(n: usize, coeffs: &[f32], form: Form) -> Vec<f32> {
                 // `(j·2π·k) / n`: how `get_spectrum_baseline.f90` is ported.
                 Form::Periodic => jtau * k as f32 / denom,
             };
-            acc += c * phase.cos();
+            acc += c * trig::cosf(phase);
         }
         *slot = acc;
     }

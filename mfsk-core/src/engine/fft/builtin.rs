@@ -39,6 +39,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
+use crate::engine::trig;
 use num_complex::{Complex, Complex32};
 #[cfg(not(feature = "std"))]
 #[allow(unused_imports)]
@@ -59,7 +60,7 @@ pub struct BuiltinPlanner16;
 /// armv7a) to an image that has the f32 ones already. `k` is reduced mod `n` first, so the angle stays within one turn.
 fn cis(k: usize, n: usize, sign: f32) -> Complex32 {
     let a = sign * core::f32::consts::TAU * ((k % n) as f32 / n as f32);
-    Complex32::new(a.cos(), a.sin())
+    Complex32::new(trig::cosf(a), trig::sinf(a))
 }
 
 /// `n = p · m`, `p` a power of two and `m` the odd part, if `m` is one the plan serves.

@@ -443,7 +443,7 @@ pub(super) fn hann_q15(n: usize) -> Vec<i16> {
     (0..n)
         .map(|k| {
             let k = k.min(n - k);
-            let s = (core::f32::consts::PI * k as f32 / n as f32).sin();
+            let s = crate::engine::trig::sinf(core::f32::consts::PI * k as f32 / n as f32);
             (s * s * 32767.0 + 0.5) as i16
         })
         .collect()

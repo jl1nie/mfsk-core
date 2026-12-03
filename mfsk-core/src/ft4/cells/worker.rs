@@ -4,6 +4,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
+use crate::engine::trig;
 use num_complex::Complex;
 #[cfg(not(feature = "std"))]
 #[allow(unused_imports)]
@@ -171,7 +172,7 @@ impl DftScratch {
         let all = self.all_mut();
         for t in 0..4 {
             let w = tone_w(f, t, rate);
-            let step = Complex::new(w.cos(), w.sin());
+            let step = Complex::new(trig::cosf(w), trig::sinf(w));
             let mut ph = Complex::new(1.0f32, 0.0);
             for i in 0..n {
                 all[t * n + i] = ph.re;
@@ -260,11 +261,11 @@ fn refine_with<A: Ft4Audio + ?Sized>(
     // `|sum_k v_k exp(-j (w k - beta t_k))|^2`, separated: for a `w`, the four tones' sums `a_t = sum_{k: t_k = t} v_k exp(-j w k)`
     // (five sin / cos: the four blocks' first symbols and one step), then for a `beta` `|sum_t a_t exp(j beta t)|^2`
     let per_tone = |w: f32| -> [Complex<f32>; 4] {
-        let step = Complex::new((-w).cos(), (-w).sin());
+        let step = Complex::new(trig::cosf(-w), trig::sinf(-w));
         let mut a = [Complex::new(0.0f32, 0.0); 4];
         for (blk, (start, pat)) in COSTAS.iter().enumerate() {
             let ang = -w * *start as f32;
-            let mut ph = Complex::new(ang.cos(), ang.sin());
+            let mut ph = Complex::new(trig::cosf(ang), trig::sinf(ang));
             for (i, &tone) in pat.iter().enumerate() {
                 a[tone] += v[blk][i] * ph;
                 ph *= step;
@@ -281,7 +282,7 @@ fn refine_with<A: Ft4Audio + ?Sized>(
         }
         sum.norm_sqr()
     };
-    let phasor = |b: f32| Complex::new(b.cos(), b.sin());
+    let phasor = |b: f32| Complex::new(trig::cosf(b), trig::sinf(b));
     let coarse: [(f32, Complex<f32>); (2 * COARSE_BETA + 1) as usize] = core::array::from_fn(|j| {
         let beta = W_MAX * (j as i32 - COARSE_BETA) as f32 / COARSE_BETA as f32;
         (beta, phasor(beta))
@@ -323,7 +324,7 @@ fn refine_with<A: Ft4Audio + ?Sized>(
 fn carrier_phase(f: f32, start: i64, rate: Ft4Rate) -> Complex<f32> {
     let turns = (f64::from(f) * start as f64 / f64::from(rate.hz())).fract();
     let a = -core::f32::consts::TAU * turns as f32;
-    Complex::new(a.cos(), a.sin())
+    Complex::new(trig::cosf(a), trig::sinf(a))
 }
 
 /// The symbol spectra of the frame at start `s0` and carrier `f`, `/1000`-scaled as `symbol_spectra`'s: for each of the 103

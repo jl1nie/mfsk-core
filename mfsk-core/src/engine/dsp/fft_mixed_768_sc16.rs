@@ -17,6 +17,7 @@ use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
 
+use crate::engine::trig;
 use num_complex::{Complex, Complex32};
 #[cfg(not(feature = "std"))]
 #[allow(unused_imports)]
@@ -45,7 +46,7 @@ pub fn fft_6(x: &mut [Complex32; 6]) {
     for c in 0..3 {
         let phi = -core::f32::consts::TAU * c as f32 / 6.0;
         let u = inner[0][c];
-        let v = inner[1][c] * Complex32::new(phi.cos(), phi.sin());
+        let v = inner[1][c] * Complex32::new(trig::cosf(phi), trig::sinf(phi));
         x[c] = u + v;
         x[c + 3] = u - v;
     }
@@ -57,7 +58,7 @@ pub fn build_twiddles() -> Box<[Complex32; N]> {
     for n2 in 0..N2 {
         for k1 in 0..N1 {
             let phi = -core::f32::consts::TAU * (n2 as f32) * (k1 as f32) / (N as f32);
-            t[n2 * N1 + k1] = Complex32::new(phi.cos(), phi.sin());
+            t[n2 * N1 + k1] = Complex32::new(trig::cosf(phi), trig::sinf(phi));
         }
     }
     // Box<[T]> to Box<[T; N]>: same layout, the length is N

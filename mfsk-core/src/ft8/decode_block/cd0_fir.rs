@@ -29,6 +29,7 @@
 //! The filters' group delay is an integer number of input samples, so output `i` is centred exactly on
 //! input sample `60 i` (`40 i`).
 
+use crate::engine::trig;
 use alloc::vec::Vec;
 
 #[cfg(not(feature = "std"))]
@@ -97,7 +98,7 @@ impl Cd0Filters {
         for (k, row) in dft.iter_mut().enumerate() {
             for (n, v) in row.iter_mut().enumerate() {
                 let a = -core::f32::consts::TAU * ((k * n) % SYM) as f32 / SYM as f32;
-                *v = (a.cos(), a.sin());
+                *v = (trig::cosf(a), trig::sinf(a));
             }
         }
         Self {
