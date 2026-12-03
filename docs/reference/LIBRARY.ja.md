@@ -2926,8 +2926,9 @@ Rust ホスト消費者に関係する分だけをまとめる。`no_std` と固
 | `fft-rustfft` | on | ホストの FFT バックエンド |
 | `fft-extern` | off | 最終バイナリが `mfsk_core_make_default_fft_planner` を供給する。`engine::fft` 参照。FFT ライブラリが無ければ `engine::fft::BuiltinPlanner` / `BuiltinPlanner16`（pure Rust）を返せる。対応するのは cells flow の長さだけで、忠実パイプライン（FT8 のダウンサンプル、WSPR、MSK144、JT9）の長さは扱わない |
 | `dotprod-extern` | off | 同様に `mfsk_core_dotprod_f32` |
-| `fixed-point` | off | **cells flow** (= `cells-flow`、2026-12-01 以降): FT8 / FT4 を 8 kHz で、半 dB のセルからデコードする。それが読む整数フロントエンドを含む。**加法的**: `full,fixed-point` は `full` のすべての関数と結果を保つ。以前は組込の数値パス(`u16` のスペクトログラム)だった。それは今は `old-s3-flow` |
-| `cells-flow` | off | `fixed-point` の実体(アプリケーションが指定する名前)。加法的 |
+| `fixed-point` | off | **cells flow** (= `cells-flow` + `cells-ap`、2026-12-01 以降。`cells-ap` は 2026-12-03 に分離): FT8 / FT4 を 8 kHz で、半 dB のセルからデコードする。それが読む整数フロントエンドを含む。**加法的**: `full,fixed-point` は `full` のすべての関数と結果を保つ。以前は組込の数値パス(`u16` のスペクトログラム)だった。それは今は `old-s3-flow` |
+| `cells-flow` | off | QSO 文脈の AP の段を除いた cells flow(AP を使わないイメージが指定する名前。例: ICAP のアプリ)。加法的 |
+| `cells-ap` | off | FT8 cells flow の QSO 文脈の AP の段(`ApContext`、`CellsWorker::with_ap_context` / `set_ap_context` / `decode_partner`。2026-12-03 以降)。`cells-flow` を含意し、`fixed-point` がこれを含意する。これがないとそれらの項目は存在しない(黙って何もしないのではなくコンパイルエラー)。文脈を設定しない worker のデコードはどちらでも同じ |
 | `old-s3-flow` | off | **非推奨**(旧 S3 フローとともに削除、`docs/notes/PROFILES.md` section 9): 旧 S3 フローの `u16` スペクトログラム、`i16` DFT、スライディング和。8 kHz では `coarse_sync_gated` / `decode_block_low_mem` / Goertzel の窓と探索も別になる。**加法的ではない**。`nstep-half` と `cells-flow` を含意する。ボードは `fixed-point` と並べて指定する |
 | `serde` | off | 公開結果型への `Serialize`/`Deserialize` |
 | `instrument` | off | `wspr::instrument` と `fec::conv::fano::instrument` のプロセスグローバルな 22 個のカウンタ。組込の WSPR ベンチマークと 2 つのテストが読む。`full` には含まれない |

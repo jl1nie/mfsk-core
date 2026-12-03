@@ -58,7 +58,7 @@
 // the tree is stage-shaped (spectrogram → coarse_sync →
 // fill_symbol_spectra → per-candidate processing). The parent file
 // owns only module declarations + re-exports + tests.
-#[cfg(feature = "cells-flow")]
+#[cfg(feature = "cells-ap")]
 mod ap_context;
 pub(crate) mod band_bb;
 mod cd0_fir;
@@ -74,7 +74,7 @@ mod coarse_lib;
 mod ft8dec_sic;
 #[cfg(feature = "cells-flow")]
 mod pre_bp_gate;
-#[cfg(feature = "cells-flow")]
+#[cfg(feature = "cells-ap")]
 pub use ap_context::{ApContext, ApLock, ApStage};
 #[cfg(feature = "cells-flow")]
 pub use cells_flow::{

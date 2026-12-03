@@ -207,7 +207,7 @@ Feature リファレンス:
 | `alloc` | `extern crate alloc` + Vec / Box。 | 全 decode パス。 |
 | `fft-extern` | `mfsk_core_make_default_fft_planner` extern fn (i16 用 `_planner_16` も) 経由の FFT バックエンド。FFT ライブラリを持たないターゲットは、mfsk-core 自身の `engine::fft::BuiltinPlanner` / `BuiltinPlanner16`（pure Rust。cells flow の長さだけ。忠実パイプラインの FT8 ダウンサンプル、WSPR、MSK144、JT9 の長さでは panic する）を返せる。動かすフローが 1 つなら、その `Plan768Sc16` / `Plan2560Sc16` だけを返してもよい。 | 任意の組込ターゲット。 |
 | `fft-rustfft` | rustfft を FFT バックエンドに。 | Host 専用。 |
-| `fixed-point` | cells flow(= `cells-flow`): FT8 は 8 kHz、FT4 は 12 kHz か 8 kHz (`Ft4Rate`) で、半 dB のセルから。**加法的**(2026-12-01)。以前は組込の整数パイプラインで、それは今は `old-s3-flow`。Q11i16 の LLR/BP ホットループは含意**しない**(`fixed-point-llr`、#349 以降オプトイン)。 | 任意の組込ターゲット。faithful と並べて cells flow を使いたいアプリケーション。 |
+| `fixed-point` | cells flow(= `cells-flow` + `cells-ap`。後者は FT8 の QSO 文脈の AP の段。AP を使わないイメージは `cells-flow` だけを指定し、armv7a で 2.5 KB 小さい): FT8 は 8 kHz、FT4 は 12 kHz か 8 kHz (`Ft4Rate`) で、半 dB のセルから。**加法的**(2026-12-01)。以前は組込の整数パイプラインで、それは今は `old-s3-flow`。Q11i16 の LLR/BP ホットループは含意**しない**(`fixed-point-llr`、#349 以降オプトイン)。 | 任意の組込ターゲット。faithful と並べて cells flow を使いたいアプリケーション。 |
 | `old-s3-flow` | **非推奨。** 旧 S3 フロー: u16 spectrogram + i16 内部 DFT、スライディング和。8 kHz では、公開の 8 kHz エントリーの窓と探索も別になる。`nstep-half` と `cells-flow` を含意。**加法的ではない**。 | ボード(StickS3、Core2、CoreS3)。`fixed-point` と並べて指定。 |
 | `nstep-half` | spectrogram カラムレートを NSTEP = NSPS/2 (WSJT-X 忠実な NSPS/4 でなく)。 | `old-s3-flow` で自動有効。host ビルドで組込パスを明示的に simulate する場合以外は、単独で有効にしない。 |
 | `parallel` | Rayon 並列 candidate 処理。 | Host 専用。組込では常に off (`std::thread` 無し)。 |

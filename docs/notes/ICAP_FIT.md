@@ -97,6 +97,7 @@ to see inside `probe`. Each change below leaves the results bit for bit, with th
 | `engine::trig`: under no_std, `sinf` / `cosf` are libm 0.2.16's without `rem_pio2_large` (std builds keep `f32::sin` / `cos`) | **75 888** | 65 328 | `port_is_libm_bit_for_bit` (every 7th f32 below 2^28·π/2, both signs, the branch edges) |
 | FT4's unpack check is `unpack77_ok`: `unpack77_fields(.., no table).is_some()` without building a `String` (`unpack28`, the grids and the free text read through byte buffers both use) | 75 952 | **55 236** | `lite_is_unpack77_fields` (2 million random payloads, every 28-bit boundary in every call slot, type 4's CQ spellings; 11 mutants caught), `unpack77_text_digest_is_the_recorded_one` |
 | FT8's verdicts (the accept, the ladder's AP validator, the cells AP rung) read `unpack77_lite` (`Fields77Lite`: the calls, the pieces and `is_plausible` in fixed 11-byte words on the stack) when the policy cannot reject (`MessagePolicy::CAN_REJECT` false: `DefaultPolicy`, the cells flows'); FT4 keeps `unpack77_ok` | 70 876 | 55 236 | `lite_is_unpack77_fields` (the lite form's calls, pieces and verdict are `unpack77_fields`' on the same payloads), the tier A+B suite |
+| the QSO-context AP rung under its own feature `cells-ap` (`fixed-point` implies it); the probe builds `cells-flow` alone, as ICAP does (no `ApContext`, no `ap_rung_cells`, no AP sum-product BP) | 68 368 | 55 236 | `cells_ap` (with `cells-ap`), the whole suite with `full,cells-ap` |
 
 The edge accessors cost FT4 238 bytes: the two BP algorithms (FT8's AP rung runs the sum-product, the cells flows NMS) give different
 results, so only their tables could be shared, and FT4 does not link the sum-product's. `engine::trig`'s two functions are never
@@ -104,7 +105,7 @@ inlined: inlined into `ft4::cells::decode_slot_at` (through the Nuttall window) 
 inlined whole into its only caller, large reduction included. `ft8win` is 70 680 after both.
 
 FT4 does not take `unpack77_lite`: through it FT4's image was 4.6 KB larger than through `unpack77_ok` (the lite form keeps the
-words the verdict reads, FT4's check needs only whether the bits unpack). After the FT8 row, `ft8win` is 65 712; FT8 with no text at
+words the verdict reads, FT4's check needs only whether the bits unpack). After the FT8 row, `ft8win` is 65 712, and **63 252** without the AP rung (`cells-ap`, the next row); FT8 with no text at
 all (no verdict) would be 56 004, so what is left of the text is the verdict itself (`is_plausible_call` 1.5 KB, `call28_word` 1.2 KB).
 
 Turning inlining or unrolling off for the whole image does not help (2026-12-03, `EXTRA_RUSTFLAGS` of `run.sh`, before the FT8 row):

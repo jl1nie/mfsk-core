@@ -2819,7 +2819,7 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
 
     // The cells flow's AP rung: the operator's QSO (`PassCtx::ap_ctx`, set by the application) locks the bits of the message the partner is expected to send, on the candidates near the
     // partner's frequency. Not on the OSD-only re-run of a queued attempt (the first attempt has run it), not unless a context was set: the cells flow without one decodes exactly as before.
-    #[cfg(feature = "cells-flow")]
+    #[cfg(feature = "cells-ap")]
     if accepted.is_none()
         && pass.ap
         && pass.osd_mode != super::types::OsdMode::Only
@@ -2893,7 +2893,7 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
 /// (it lost 8 % of the true decodes at -22 dB for no measured gain): what keeps the false accepts down is the window the rung may run in ([`ApContext::is_near`]). The AP decodes
 /// that the rung's candidate already queued for the deferred OSD are dequeued by the caller. Memory: the locked LLRs on the stack (`#[inline(never)]`, so that the AP-less frame
 /// of the candidate path does not carry them), the scratch and the OSD's work are the candidate's own (`BpScratch::osd_work`): nothing is allocated per call but a decode's `Vec`s.
-#[cfg(feature = "cells-flow")]
+#[cfg(feature = "cells-ap")]
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 fn ap_rung_cells<Pol: MessagePolicy>(

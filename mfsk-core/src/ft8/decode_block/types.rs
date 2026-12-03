@@ -412,7 +412,7 @@ pub(in crate::ft8) struct PassCtx {
     #[cfg(feature = "cells-flow")]
     pub gate: Option<GateCtx>,
     /// The operator's QSO ([`ApContext`](super::ap_context::ApContext)): the cells flow's AP rung runs its passes on the candidates near the partner's frequency. `None` everywhere else.
-    #[cfg(feature = "cells-flow")]
+    #[cfg(feature = "cells-ap")]
     pub ap_ctx: Option<super::ap_context::ApContext>,
 }
 
@@ -475,7 +475,7 @@ impl PassCtx {
         ladder_ap: true,
         #[cfg(feature = "cells-flow")]
         gate: None,
-        #[cfg(feature = "cells-flow")]
+        #[cfg(feature = "cells-ap")]
         ap_ctx: None,
     };
 
@@ -497,7 +497,7 @@ impl PassCtx {
     }
 
     /// This context with the QSO's AP rung (the cells flow).
-    #[cfg(feature = "cells-flow")]
+    #[cfg(feature = "cells-ap")]
     pub(in crate::ft8) const fn with_ap_context(
         self,
         ap_ctx: Option<super::ap_context::ApContext>,
