@@ -103,7 +103,7 @@ to see inside `probe`. Each change below leaves the results bit for bit, with th
 | the two short stable sorts (the search's hard-sync order, the OSD attempts' rank) by `engine::small_sort::insertion_sort_by`, not `core`'s driftsort | `ft8win` 60 360 | 54 572 | `insertion_sort_is_stable_sort` |
 | `Word::as_str` without UTF-8 validation (`Word::push` stores ASCII only) | `ft8win` 59 656 | **53 812** | `lite_is_unpack77_fields` |
 | the search's best positions drained from the heap by `pop`, not `into_sorted_vec` (its `ptr::swap` of the 6-byte `Pos` linked `memmove`) | `ft8win` 59 104 | | the tier A+B suite (the FT8 cells goldens, `ft8_cells_bounded_selection*`) |
-| `bp_step_select` `#[inline(always)]`: inlined where the cells worker asks for min-sum, the sum-product arm folds away (`platanh`, `tanh_approx`, `ensure_tanhtoc`) | `ft8win` **57 644** | | the tier A+B suite |
+| `bp_step_select` `#[inline(always)]`: inlined where the cells worker asks for min-sum, the sum-product arm folds away (`bp_step_select`, 2 888 bytes, leaves the image; `platanh`, `tanh_approx`, `ensure_tanhtoc` stay: the OSD fallback calls them) | `ft8win` **57 644** | | the tier A+B suite |
 
 The edge accessors cost FT4 238 bytes: the two BP algorithms (FT8's AP rung runs the sum-product, the cells flows NMS) give different
 results, so only their tables could be shared, and FT4 does not link the sum-product's. `engine::trig`'s two functions are never

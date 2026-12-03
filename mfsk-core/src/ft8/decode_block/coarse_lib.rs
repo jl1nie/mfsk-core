@@ -539,7 +539,7 @@ fn band_best(
             }
         }
     }
-    // `into_sorted_vec`, without its in-place `ptr::swap` (on the 6-byte `Pos`, `memmove`: 0.9 KB in an armv7a image,
+    // `into_sorted_vec`, without its in-place `ptr::swap` (on the 6-byte `Pos` it links `memmove`: 552 bytes of the armv7a image,
     // `docs/notes/ICAP_FIT.md`): the heap's pops come out worst first, written from the back. `ByBetter` is a strict total
     // order, so the list is the same.
     let blank = Pos {

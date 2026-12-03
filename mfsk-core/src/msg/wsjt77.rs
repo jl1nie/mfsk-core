@@ -291,7 +291,7 @@ impl Word {
         self.push(&bytes[a..z]);
     }
 
-    /// The text. No UTF-8 validation (0.5 KB in an armv7a image, `docs/notes/ICAP_FIT.md`): [`push`](Self::push) stores
+    /// The text. No UTF-8 validation (704 bytes of the armv7a FT8 image, `docs/notes/ICAP_FIT.md`): [`push`](Self::push) stores
     /// ASCII bytes only, and `b` starts zeroed.
     pub(crate) fn as_str(&self) -> &str {
         let b = &self.b[..self.n as usize];
@@ -1157,7 +1157,7 @@ pub fn unpack77_fields(msg: &[u8], ht: &CallsignHashTable) -> Option<Wsjt77Field
 }
 
 /// `(n / 38, n % 38)` by long division in 16-bit steps on `u32`: on a 32-bit target `n / 38` on a `u64` links
-/// `__aeabi_uldivmod` and its 64-bit division (0.8 KB in an armv7a image, `docs/notes/ICAP_FIT.md`), for this loop alone.
+/// `__aeabi_uldivmod` and its 64-bit division (620 bytes of the armv7a FT8 image, 664 of FT4's, `docs/notes/ICAP_FIT.md`), for this loop alone.
 /// Each step divides `r * 2^16 + digit` with `r < 38`, which fits a `u32`. Held to `u64`'s `/` and `%` by
 /// `divmod38_is_u64_division`.
 fn divmod38(n: u64) -> (u64, u32) {
@@ -2957,11 +2957,6 @@ mod tests {
         );
     }
 
-    /// Fails if [`super::unpack77_lite`] and `unpack77_fields(.., no table)` disagree on one payload: one `None` and not the
-    /// other, or different calls, standard / RTTY pieces or `is_plausible` (and so [`super::unpack77_ok`], which is its
-    /// `is_some`). 2 million random payloads spread over every `i3` / `n3`; every boundary of the 28-bit field (`DE` / `QRZ` /
-    /// `CQ`, `CQ nnn`, `CQ XXXX`, the no-token gap, the hashes, the calls) in each call slot of each type, with random other
-    /// bits; standard messages from a CQ with each report code; type 4 with its 58-bit call spelling a CQ, flipped and not.
     #[test]
     fn divmod38_is_u64_division() {
         let mut x = 0x9e37_79b9_7f4a_7c15u64;
@@ -2987,6 +2982,11 @@ mod tests {
         }
     }
 
+    /// Fails if [`super::unpack77_lite`] and `unpack77_fields(.., no table)` disagree on one payload: one `None` and not the
+    /// other, or different calls, standard / RTTY pieces or `is_plausible` (and so [`super::unpack77_ok`], which is its
+    /// `is_some`). 2 million random payloads spread over every `i3` / `n3`; every boundary of the 28-bit field (`DE` / `QRZ` /
+    /// `CQ`, `CQ nnn`, `CQ XXXX`, the no-token gap, the hashes, the calls) in each call slot of each type, with random other
+    /// bits; standard messages from a CQ with each report code; type 4 with its 58-bit call spelling a CQ, flipped and not.
     #[test]
     fn lite_is_unpack77_fields() {
         let ht = CallsignHashTable::new();

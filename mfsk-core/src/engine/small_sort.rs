@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! A stable insertion sort for the short lists of the cells flows (a slot's candidates, its OSD attempts: tens, at most a few
-//! hundred). `core`'s `sort_by` links its driftsort and a merge-sort for each element type (0.4-0.5 KB each plus `memmove`
-//! in an armv7a image, `docs/notes/ICAP_FIT.md`); this is one small loop per type. Stable, like `sort_by`: for a comparator
+//! hundred). `core`'s `sort_by` links a merge-sort for each element type (the two of the armv7a FT8 image: 1 076 bytes in
+//! all, `docs/notes/ICAP_FIT.md`); this is one small loop per type. Stable, like `sort_by`: for a comparator
 //! that is a total preorder the result is the same slice. Held to `sort_by` by `insertion_sort_is_stable_sort`.
 
 use core::cmp::Ordering;
