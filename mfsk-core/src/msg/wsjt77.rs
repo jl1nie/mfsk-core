@@ -274,9 +274,12 @@ impl Word {
         Word { b: [0; 11], n: 0 }
     }
 
+    /// The only write into `b`: every byte is ASCII (the alphabets above are), and `& 0x7f` keeps it so whatever is
+    /// pushed, which is what lets [`as_str`](Self::as_str) skip UTF-8 validation.
     fn push(&mut self, bytes: &[u8]) {
         for &c in bytes {
-            self.b[self.n as usize] = c;
+            debug_assert!(c.is_ascii());
+            self.b[self.n as usize] = c & 0x7f;
             self.n += 1;
         }
     }
@@ -288,9 +291,12 @@ impl Word {
         self.push(&bytes[a..z]);
     }
 
+    /// The text. No UTF-8 validation (0.5 KB in an armv7a image, `docs/notes/ICAP_FIT.md`): [`push`](Self::push) stores
+    /// ASCII bytes only, and `b` starts zeroed.
     pub(crate) fn as_str(&self) -> &str {
-        // only ever filled from the ASCII alphabets above
-        core::str::from_utf8(&self.b[..self.n as usize]).unwrap_or("")
+        let b = &self.b[..self.n as usize];
+        // SAFETY: every byte of `b` is below 0x80 (`push` masks it, `new` zeroes it), so `b` is ASCII and valid UTF-8.
+        unsafe { core::str::from_utf8_unchecked(b) }
     }
 
     /// `CQ` or `CQ ...`: how `unpack77` and the standard type tell a CQ (`packjt77.f90:494,509,616`).
@@ -781,8 +787,9 @@ pub fn register_callsigns(msg: &[u8], ht: &mut CallsignHashTable) {
             let mut n = n58;
             let mut buf = [b' '; 11];
             for i in (0..11).rev() {
-                buf[i] = C38[(n % 38) as usize];
-                n /= 38;
+                let (q, r) = divmod38(n);
+                buf[i] = C38[r as usize];
+                n = q;
             }
             if let Ok(s) = core::str::from_utf8(&buf) {
                 let call = s.trim();
@@ -814,13 +821,19 @@ pub fn unpack77_with_hash(msg: &[u8], ht: &CallsignHashTable) -> Option<String> 
 /// - a hashed callsign, `<CALL>` or the unresolved `<...>`;
 /// - an actual callsign, which goes to [`is_plausible_callsign`].
 pub fn is_plausible_call(field: &str) -> bool {
-    if matches!(field, "CQ" | "DE" | "QRZ") || field.starts_with("CQ ") {
-        return true;
-    }
-    if field.starts_with('<') && field.ends_with('>') {
-        return true;
-    }
-    is_plausible_callsign(field)
+    is_special_call_field(field) || is_plausible_callsign(field)
+}
+
+/// [`is_plausible_call`] of a [`Word`] (no whitespace at either end): the same verdict without the `trim`.
+fn is_plausible_call_word(field: &str) -> bool {
+    is_special_call_field(field) || is_valid_callsign_word(field)
+}
+
+/// The fields [`is_plausible_call`] takes without a callsign grammar: `CQ`, `DE`, `QRZ`, a directed CQ, a hash `<...>`.
+fn is_special_call_field(field: &str) -> bool {
+    matches!(field, "CQ" | "DE" | "QRZ")
+        || field.starts_with("CQ ")
+        || (field.starts_with('<') && field.ends_with('>'))
 }
 
 /// A decoded 77-bit message, **as fields** rather than as the string
@@ -1143,13 +1156,29 @@ pub fn unpack77_fields(msg: &[u8], ht: &CallsignHashTable) -> Option<Wsjt77Field
     Some(decoded)
 }
 
+/// `(n / 38, n % 38)` by long division in 16-bit steps on `u32`: on a 32-bit target `n / 38` on a `u64` links
+/// `__aeabi_uldivmod` and its 64-bit division (0.8 KB in an armv7a image, `docs/notes/ICAP_FIT.md`), for this loop alone.
+/// Each step divides `r * 2^16 + digit` with `r < 38`, which fits a `u32`. Held to `u64`'s `/` and `%` by
+/// `divmod38_is_u64_division`.
+fn divmod38(n: u64) -> (u64, u32) {
+    let mut q = 0u64;
+    let mut r = 0u32;
+    for s in [48u32, 32, 16, 0] {
+        let cur = (r << 16) | ((n >> s) as u32 & 0xffff);
+        q |= u64::from(cur / 38) << s;
+        r = cur % 38;
+    }
+    (q, r)
+}
+
 /// The 11 characters of type 4's 58-bit call (`packjt77.f90:568-571`), untrimmed.
 fn nonstd_bytes(n58: u64) -> [u8; 11] {
     let mut n = n58;
     let mut buf = [b' '; 11];
     for i in (0..11).rev() {
-        buf[i] = C38[(n % 38) as usize];
-        n /= 38;
+        let (q, r) = divmod38(n);
+        buf[i] = C38[r as usize];
+        n = q;
     }
     buf
 }
@@ -1364,8 +1393,8 @@ impl Fields77Lite {
             }
             LiteKind::Nonstandard => self
                 .callsigns()
-                .all(|c| is_plausible_call(c) || is_c58_special_call(c)),
-            _ => self.callsigns().all(is_plausible_call),
+                .all(|c| is_plausible_call_word(c) || is_c58_special_call(c)),
+            _ => self.callsigns().all(is_plausible_call_word),
         }
     }
 }
@@ -1950,7 +1979,11 @@ fn unpack77_dispatch(msg: &[u8], ht: &CallsignHashTable, i3: u32, n3: u32) -> Op
 ///
 /// Examples: JA1ABC, 3Y0Z, W1AW, VK2RG/P
 pub fn is_standard_callsign(call: &str) -> bool {
-    let call = call.trim();
+    is_standard_callsign_trimmed(call.trim())
+}
+
+/// [`is_standard_callsign`] of a call with no whitespace at either end.
+fn is_standard_callsign_trimmed(call: &str) -> bool {
     // Strip /R or /P suffix
     let base = if call.ends_with("/R") || call.ends_with("/P") {
         &call[..call.len() - 2]
@@ -2120,29 +2153,34 @@ const C58_MAX_PREFIX: usize = 3;
 ///    - At least one side must be a valid base callsign; the other must be
 ///      a short modifier (1-3 alphanumeric chars).
 pub fn is_valid_callsign(call: &str) -> bool {
-    if is_standard_callsign(call) {
-        return true;
-    }
+    is_standard_callsign(call) || is_slashed_callsign(call)
+}
 
-    let parts: Vec<&str> = call.split('/').collect();
-    match parts.len() {
-        1 => is_base_callsign(parts[0]),
-        2 => {
-            let (a, b) = (parts[0], parts[1]);
-            let a_base = is_base_callsign(a);
-            let b_base = is_base_callsign(b);
-            // Short modifier: 1-3 alphanumeric chars (P, M, MM, AM, QRP, 1, etc.)
-            let a_mod = !a.is_empty()
-                && a.len() <= 3
-                && a.as_bytes().iter().all(|c| c.is_ascii_alphanumeric());
-            let b_mod = !b.is_empty()
-                && b.len() <= 3
-                && b.as_bytes().iter().all(|c| c.is_ascii_alphanumeric());
+/// [`is_valid_callsign`] of a word with no whitespace at either end (a [`Word`] of [`unpack77_lite`]): the same verdict
+/// without [`is_standard_callsign`]'s `trim` (Unicode whitespace tables in a no_std image, `docs/notes/ICAP_FIT.md`).
+fn is_valid_callsign_word(call: &str) -> bool {
+    is_standard_callsign_trimmed(call) || is_slashed_callsign(call)
+}
 
-            (a_base && b_mod) || (a_mod && b_base) || (a_base && b_base)
-        }
-        _ => false,
+/// [`is_valid_callsign`]'s rule for a call that is not standard: one base callsign, or two parts split by one `/` (a base and
+/// a short modifier, either way round, or two bases). Reads the bytes: no `split`, no `Vec`.
+fn is_slashed_callsign(call: &str) -> bool {
+    let Some(i) = call.bytes().position(|c| c == b'/') else {
+        return is_base_callsign(call);
+    };
+    let (a, b) = (&call[..i], &call[i + 1..]);
+    if b.bytes().any(|c| c == b'/') {
+        return false;
     }
+    let a_base = is_base_callsign(a);
+    let b_base = is_base_callsign(b);
+    // Short modifier: 1-3 alphanumeric chars (P, M, MM, AM, QRP, 1, etc.)
+    let a_mod =
+        !a.is_empty() && a.len() <= 3 && a.as_bytes().iter().all(|c| c.is_ascii_alphanumeric());
+    let b_mod =
+        !b.is_empty() && b.len() <= 3 && b.as_bytes().iter().all(|c| c.is_ascii_alphanumeric());
+
+    (a_base && b_mod) || (a_mod && b_base) || (a_base && b_base)
 }
 
 /// Whether a callsign is grammatical enough to be one: [`is_valid_callsign`],
@@ -2924,6 +2962,31 @@ mod tests {
     /// `is_some`). 2 million random payloads spread over every `i3` / `n3`; every boundary of the 28-bit field (`DE` / `QRZ` /
     /// `CQ`, `CQ nnn`, `CQ XXXX`, the no-token gap, the hashes, the calls) in each call slot of each type, with random other
     /// bits; standard messages from a CQ with each report code; type 4 with its 58-bit call spelling a CQ, flipped and not.
+    #[test]
+    fn divmod38_is_u64_division() {
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        let edges = [
+            0,
+            1,
+            37,
+            38,
+            39,
+            u64::from(u32::MAX),
+            1 << 58,
+            (1 << 58) - 1,
+            u64::MAX,
+            u64::MAX - 37,
+        ];
+        for n in edges.into_iter().chain((0..1_000_000).map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x >> (x % 64)
+        })) {
+            assert_eq!(divmod38(n), (n / 38, (n % 38) as u32), "{n}");
+        }
+    }
+
     #[test]
     fn lite_is_unpack77_fields() {
         let ht = CallsignHashTable::new();

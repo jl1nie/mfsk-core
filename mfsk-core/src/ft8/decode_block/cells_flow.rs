@@ -495,7 +495,8 @@ impl OsdAttempt {
 /// The best `k` of `attempts` by score, best first (the rest dropped): what [`CellsWorker::osd_pass`] runs. A firmware with two cores gathers the attempts of both
 /// workers, ranks them here and deals the first `k` out between the workers.
 pub fn rank_osd_attempts(attempts: &mut Vec<OsdAttempt>, k: usize) {
-    attempts.sort_by(OsdAttempt::order);
+    // stable, as `sort_by` (`engine::small_sort`)
+    crate::engine::small_sort::insertion_sort_by(attempts, OsdAttempt::order);
     attempts.truncate(k);
 }
 

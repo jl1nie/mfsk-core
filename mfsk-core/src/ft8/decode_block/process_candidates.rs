@@ -1259,7 +1259,7 @@ where
 ///
 /// Over `LlrT` rather than generic: the sum-product arm needs `f32`, and exists only where `LlrT` is `f32` (not
 /// `fixed-point-llr`). That lets it use the `bp_scratch` it is handed instead of allocating its own per call (#417).
-#[inline]
+#[inline(always)]
 fn bp_step_select(
     bp_scratch: &mut crate::fec::ldpc::bp::BpScratch<crate::fec::ldpc::Ldpc174_91Params, LlrT>,
     llr: &[LlrT; LDPC_N],
