@@ -647,6 +647,8 @@ jobs:
 
       - name: Install Rust (pinned, rust-toolchain.toml)
         uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          targets: armv7a-none-eabihf
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
@@ -658,6 +660,15 @@ jobs:
           else
             cargo build -p mfsk-core --no-default-features --features "${{ matrix.features }}" --release
           fi
+
+      # The `alloc` rows are the no_std ones. On the host a dependency that links `std` (0.10.1's `q65`
+      # enabled `fft-rustfft`, so rustfft) still builds, because the host sysroot has `std`; a bare-metal
+      # target has none, so it fails there. armv7a-none-eabihf: Cortex-A, the target of the Q65 app in
+      # icap-sdk, which carried a patch against 0.10.1 for this (docs/reference/EMBEDDED.md, "A loadable
+      # app"). All 19 rows built on 2026-12-03.
+      - name: Build no_std rows for a bare-metal target (armv7a-none-eabihf)
+        if: startsWith(matrix.features, 'alloc')
+        run: cargo build -p mfsk-core --no-default-features --features "${{ matrix.features }}" --release --target armv7a-none-eabihf
 
   # ───────────────────────────────────────────────────────────────
   # mfsk-ffi: cdylib build + Rust-level ABI tests + the C++ driver

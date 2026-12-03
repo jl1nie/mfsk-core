@@ -45,6 +45,7 @@ expect on the targets we exercise.
 - [Performance benchmark](#performance-benchmark)
 - [Streaming RX pipeline architecture](#streaming-rx-pipeline-architecture)
 - [Binary footprint](#binary-footprint-core2-reference-xtensa-esp32-elf-size--a)
+- [A loadable app: one relocatable image in a small window](#a-loadable-app-one-relocatable-image-in-a-small-window)
 - [Per-protocol embedded status](#per-protocol-embedded-status)
 - [WSPR on embedded](#wspr-on-embedded)
 
@@ -860,6 +861,39 @@ is required for the embedded path on production-grade WAV inputs.
 The **120 KB of internal DRAM freed by the BASIS drop** is exactly
 what M5StickS3 Qso-mode bidirectional I2S DMA needs to allocate;
 that allocation now succeeds on the first try.
+
+## A loadable app: one relocatable image in a small window
+
+Some hosts load an app at run time into a fixed-size window and relocate it. icap-sdk's loader
+(`tools/app.ld`, `tools/mkapp.py` there) takes an image linked at 0 and rewrites its `R_ARM_ABS32` words;
+it refuses absolute MOVW/MOVT relocations. Whether a build qualifies is decided by the final link and its
+flags, not by the library source. Measured on icap-sdk's Q65.APP (mfsk-core 0.10.1 + its patch, Q65-60D
+decoder, armv7a-none-eabihf, gcc 13.2, 2026-12-02), against a 76 KiB window (IC-9700) and 80 KiB (IC-705):
+
+| step (in the order measured) | text + rodata + data + bss |
+|---|---|
+| everything in one image, as built for the split image | 99 360 B |
+| `wsjt77::unpack77` called directly (no callsign hash table), so `unpack77_with_hash` is not linked | 95 472 B |
+| the four large app buffers (13 312 B) taken from the host's heap at start | 82 240 B |
+| the BP permutation table (4 032 B) built on the heap on first use | 78 704 B |
+| only the four Lorentzian rows the 60D sweep reaches (on 0.10.1 through the patch's `lorentz_taps_with`; the same on this version is `FadingRow::with_taps`) | 75 136 B |
+
+What it takes:
+
+- **Rust: `-Ctarget-feature=+no-movt`**, the counterpart of gcc's `-mword-relocations`. Without it LLVM
+  built 22 MOVW/MOVT absolute relocations (all in one BP kernel) and the packer refused the image; with it
+  every address is a literal word (`R_ARM_ABS32`, 755 of them) and code was 24 bytes smaller. Decode speed
+  with the flag was not measured.
+- **Large buffers from the host's heap, not `.bss`**: `.bss` sits in the window.
+- **Tables that can be computed** (a permutation of GF(64), 4 KB) built once on the heap.
+- **`FadingRow::with_taps` with the rows the spread sweep reaches** instead of `FadingRow::new`, which
+  links all 64 rows of the model (`.rodata` 4 144 -> 752 bytes for Q65-60D's four rows).
+- **`wsjt77::unpack77` directly** when no callsign hash table is used: a `MessageCodec::unpack` call keeps
+  the hash-table path linked.
+
+Decodes were unchanged: the decoder before and after printed the same result for mfsk-core's 60D EME
+golden recording and 32 synthesized Q65-60D frames (-18 to -28 dB AWGN), on the host. The image was
+packed, not run on a radio.
 
 ## Per-protocol embedded status
 

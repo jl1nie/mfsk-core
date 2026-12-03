@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Q65: `FadingRow::with_taps`, `fading_table_index` and the fading-table rows as public statics** (additive): a decoder whose spread sweep reaches only a few rows names just those, and the model's other rows stay out of its image (Q65-60D's four Lorentzian rows: `.rodata` 4 144 -> 752 bytes on armv7a-none-eabihf). `with_taps` with row `fading_table_index(b90_ts)` is `new` bit for bit (test `with_taps_is_new_for_every_row`, every row, model and sub-mode). Asked for by icap-sdk's Q65.APP, which fits a 76 KiB app window as one relocatable image with it: `docs/reference/EMBEDDED.md` "A loadable app" (sizes, `+no-movt`).
+- **CI builds the 19 no_std feature rows for armv7a-none-eabihf too**: on the host a dependency that links `std` still builds (0.10.1's `q65,alloc` built on the host and fails on armv7a: `can't find crate for std`, through `num-traits`).
+
 - **Packaging**: the crates.io package carries `CHANGELOG.md` (0.17.0's did not: `cargo package` takes only files inside `mfsk-core/`, and the changelog was at the repository root). `mfsk-core/CHANGELOG.md` is a copy of the root file, kept equal by `scripts/sync-changelog.sh`; pre-commit, CI's `publish-dry-run` (which also lists the package) and `release.yml` check it. `docs/notes/RELEASE_PROCEDURE.md`.
 
 ## 0.17.0 — the cells flow (FT8 and FT4) as a decoder in the library and on the CoreS3; WSJT-X v3.3.0-beta11's results-changing ports (#767); `fixed-point` is the cells flows (breaking for a build that used it alone); one removal from the WSPR API (breaking)
