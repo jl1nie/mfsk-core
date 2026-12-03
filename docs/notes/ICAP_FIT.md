@@ -108,6 +108,18 @@ FT4 does not take `unpack77_lite`: through it FT4's image was 4.6 KB larger than
 words the verdict reads, FT4's check needs only whether the bits unpack). After the FT8 row, `ft8win` is 65 712, and **63 252** without the AP rung (`cells-ap`, the next row); FT8 with no text at
 all (no verdict) would be 56 004, so what is left of the text is the verdict itself (`is_plausible_call` 1.5 KB, `call28_word` 1.2 KB).
 
+**FT8 without the OSD** (2026-12-03, probe `ft8n`: `OsdOptions::Off`, no `mfsk-core/osd`, no AP): **52 064** (`.text` 44 376,
+`.rodata` 7 688), 11.2 KB less than `ft8win` (63 252). With the 19.3 KB C shell assumed above, 71.4 KB: inside both windows. What it
+costs, on the 22 recordings of `ft8_lib_jt9_beta6.tsv` (402 jt9 decodes; `pi3_sweep cells:o:c30,k<K>,p<P>`, host):
+
+| window path | hits of jt9's 402 | not in jt9 |
+|---|---|---|
+| `p0_window` (OSD capped at 6) | 270 | 2 |
+| no OSD | 260 (-10, -3.7 %) | 1 |
+| with one subtraction pass, OSD 6 / none | 316 / 297 (-19, -6.0 %) | 7 / 3 |
+
+Not measured: the AWGN threshold without the OSD (tier C; the corpus is generated, not in this checkout).
+
 Turning inlining or unrolling off for the whole image does not help (2026-12-03, `EXTRA_RUSTFLAGS` of `run.sh`, before the FT8 row):
 `-Cllvm-args=-unroll-threshold=0` and `-Zinline-mir=no` change nothing (`opt-level = "z"` already keeps both down), and
 `-Cllvm-args=-inline-threshold=0` makes `ft8win` 70 744 -> 71 716 and `ft4c8` 55 236 -> 56 180 (calls kept, constants no longer
