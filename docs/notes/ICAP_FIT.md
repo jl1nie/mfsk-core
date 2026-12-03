@@ -60,6 +60,16 @@ The 8 kHz preset is `p0` with `nsync > 11`. The one plain phantom at `> 10` (see
 store cut to its band, give less; that has not been measured on a target. The subtraction (`subtract_fixed_blocks`) is 12 kHz only,
 and P0 runs none.
 
+## For comparison: icap-sdk's own FT8.APP (2026-12-03)
+
+`apps/ft8` (`ft8dec.c` around ft8_lib, MIT; built with `sh build.sh compile`, arm-none-eabi-gcc 12) is one image of 61 196 bytes on the
+IC-705 (`.text` 56 484 + `.rodata` 4 540; `.bss` 12 724) and 56 104 on the IC-9700. Its decoder is `ft8dec.o` 19 812 bytes plus the
+ft8_lib objects it links (`message` 7 065, `constants` 2 235, `text` 1 722, `port` 736, `crc` 272): about 32 KB, with the message
+unpacking. The app shell (`digiapp.c`) is 19 342. What the decoder does, from `ft8dec.c`'s header and `ft8_tune`: 300 candidates,
+BP then OSD (order 1 and pairs among the 60 least reliable bits), a retry with interpolated tone powers, three passes with
+subtraction streamed from the SD capture, SNR. No a-priori decoding. So a decoder with subtraction and OSD fits in about 32 KB of
+Thumb-2/ARM C; `ft8w` is 86 KB for the window path without subtraction.
+
 ## What is not done
 
 - Neither image is under 54 KB. The decoders call `unpack77` inside (the plausibility checks), so leaving the text to the caller saves
