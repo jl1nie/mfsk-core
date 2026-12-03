@@ -94,12 +94,18 @@ to see inside `probe`. Each change below leaves the results bit for bit, with th
 | FT8's `ft8b.f90` `/R` / `TU; ` drop reads `Wsjt77Fields::standard_pieces`, not a `String` | 82 406 | | `quirky_from_pieces_is_quirky_from_text` (300 000 payloads) |
 | the unpack side builds its strings without `format!`; `Wsjt77Fields::render` (what `unpack77` returns) without `core::fmt` | 79 694 | 67 706 | `unpack77_text_digest_is_the_recorded_one` (640 000 payloads) |
 | one set of LDPC edge accessors (`mn` / `nm` / `nrw`) over the NMS edge tables BP already links, each table field its own allocation | 78 592 | 67 944 | `accessor_tests::accessors_read_the_raw_tables` |
-| `engine::trig`: under no_std, `sinf` / `cosf` are libm 0.2.16's without `rem_pio2_large` (std builds keep `f32::sin` / `cos`) | **75 888** | **65 328** | `port_is_libm_bit_for_bit` (every 7th f32 below 2^28·π/2, both signs, the branch edges) |
+| `engine::trig`: under no_std, `sinf` / `cosf` are libm 0.2.16's without `rem_pio2_large` (std builds keep `f32::sin` / `cos`) | **75 888** | 65 328 | `port_is_libm_bit_for_bit` (every 7th f32 below 2^28·π/2, both signs, the branch edges) |
+| FT4's unpack check is `unpack77_ok`: `unpack77_fields(.., no table).is_some()` without building a `String` (`unpack28`, the grids and the free text read through byte buffers both use) | 75 952 | **55 236** | `unpack77_ok_is_unpack77_fields_is_some` (2 million random payloads, every 28-bit boundary in every call slot, type 4's CQ spellings; 11 mutants caught), `unpack77_text_digest_is_the_recorded_one` |
 
 The edge accessors cost FT4 238 bytes: the two BP algorithms (FT8's AP rung runs the sum-product, the cells flows NMS) give different
 results, so only their tables could be shared, and FT4 does not link the sum-product's. `engine::trig`'s two functions are never
 inlined: inlined into `ft4::cells::decode_slot_at` (through the Nuttall window) they cost 2.5 KB there, and one `cos` left on libm is
 inlined whole into its only caller, large reduction included. `ft8win` is 70 680 after both.
+
+The last row is FT4's largest: with no text built, the image drops `unpack28_h` and the rest of the rendering, `String` and its
+UTF-8 checks and `trim` (`.text` 58 880 -> 51 660), and 2.9 KB of `.rodata` (6 448 -> 3 576): 10.1 KB in all. With the
+text rendered in the image (`text`, a caller that shows it) FT4 is 69 264. FT8 cannot take the same cut: its plausibility checks
+read the calls' text (`standard_pieces`).
 
 No `core::fmt` is left in either image. With the text rendered in the image (`text`): `ft8w` 80 766, `ft4c8` 69 342.
 
@@ -127,7 +133,7 @@ Thumb-2/ARM C; `ft8w` is 86 KB for the window path without subtraction.
 - 54 KB is not ICAP's limit; it is the app window (IC-9700 76 KiB, IC-705 80 KiB) less about 22 KB for the app's C, measured on
   Q65.APP (FT8.APP's shell, `digiapp.c`, is 19 342 bytes). The real test is the decoder plus its own shell against the window, and
   that shell is not written.
-- Neither image is under 54 KB. The decoders call `unpack77` inside (the plausibility checks), so leaving the text to the caller saves
+- FT4 at 8 kHz is 55.2 KB with no text in the image; FT8 is not under 54 KB. The decoders call `unpack77` inside (the plausibility checks), so leaving the text to the caller saves
   nothing: `ft8w` and `ft8w,text` differ by 268 bytes. The next cut has to come out of the decoder itself (the plausibility checks
   without strings, the ladder's rungs a target does not use), measured one change at a time with `armv7a-size`.
 - Nothing here has run on an ICAP radio or on an armv7a target. The heap numbers are a Cortex-M33 under QEMU (FT8) and the host (FT4).

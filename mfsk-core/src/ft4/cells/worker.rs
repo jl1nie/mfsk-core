@@ -463,13 +463,10 @@ impl Ft4CellsWorker {
         let r = decode_cs_ladder::<Ft4, AcceptAll, _>(&cs, &ctx, |_, _| snr_db)?;
         // a decode whose 77 bits do not unpack is dropped, as `ft4_decode.f90:447-448` does (`if(.not.unpk77_success) exit`): with
         // the blind CQ hypothesis, 1 000 noise-only slots gave one such, CRC good, 24 hard errors (`tests/ft4_cells.rs`)
-        // `unpack77` is `unpack77_fields` rendered (`to_string`, which cannot fail): the fields say the same, without the text
-        // (`core::fmt` and the `Display` impl stay out of an image that renders nothing: `docs/notes/ICAP_FIT.md`)
-        if self.opts.unpack_check {
-            crate::msg::wsjt77::unpack77_fields(
-                r.message77(),
-                &crate::msg::CallsignHashTable::new(),
-            )?;
+        // `unpack77_ok` is `unpack77_fields(.., no table).is_some()`, which is `unpack77`'s success, rendering nothing (no text
+        // in an image that renders none: `docs/notes/ICAP_FIT.md`)
+        if self.opts.unpack_check && !crate::msg::wsjt77::unpack77_ok(r.message77()) {
+            return None;
         }
         Some(r)
     }
