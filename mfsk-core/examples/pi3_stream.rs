@@ -24,6 +24,10 @@
 //!   the slot. The partner's own regular decode is *not* withheld: `added` counts what the pass added beyond the decodes already in hand at that moment.
 //! - `Q`: every such station of the slot as a partner on the **complete store with nothing known**: the pass's cost, and whether it recovers the station's message by itself.
 //!
+//! **`sic=T`** (first argument): no emit; at `T` seconds into the slot the late path's flow (`CellsOptions::p0_late`: 30 candidates, SIC 2 passes, the OSD capped at 6 a round) runs once on a **copy** of the
+//! store as it is then and the audio so far (zero beyond), as the board's late path is handed a copy of the cells and the audio; the tail after the slot's end completes it. `E <slot> <start_ms> <cost_ms> <decodes>`
+//! is added per slot; the AP measurements (`P`, `Q`) are off in this mode.
+//!
 //! The stage is `Rogers` (passes 9, 10, 11, 8) for a message ending `RRR`, `RR73` or `73`, otherwise `Replying` (passes 8, 5).
 //!
 //! **Not modelled**: the board's `Finalize` (the SNR baseline, the QSO hand-off, the UI), the late path (`sic_passes_osd`, a second core on the board), the resampler (the 8 kHz audio is
@@ -38,11 +42,12 @@ use std::time::Instant;
 
 use mfsk_core::engine::dsp::resample::resample_to_8k;
 use mfsk_core::engine::scalar::Cmplx;
+use mfsk_core::engine::source::SliceSource;
 use mfsk_core::ft8::decode::DecodeDepth;
 use mfsk_core::ft8::decode_block::{
     ApContext, ApStage, CellTables, CellsOptions, CellsProducer, CellsWorker, Found, Ft8BpScratch,
-    Ft8Rate, GatedSearch, HalfDbCells, OsdOptions, candidate_ready, gain_shift_for_peak,
-    merge_cells_parts, search_cells,
+    Ft8Rate, GatedSearch, HalfDbCells, OsdOptions, SicStorage, candidate_ready,
+    gain_shift_for_peak, merge_cells_parts, search_cells, sic_passes_with, sic_signal_capacity,
 };
 use mfsk_core::msg::wsjt77::unpack77;
 
@@ -162,6 +167,10 @@ struct Run {
     backlog_max: f64,
     chunk_max: f64,
     tail_cost: f64,
+    /// the early SIC (`sic=T`): when it started on the model's clock, what it cost, what it decoded
+    sic_start: f64,
+    sic_cost: f64,
+    sic_found: usize,
     /// the model's clock when the window path (and the partner pass, if any) is done
     end: f64,
     partner: Option<PartnerRun>,
@@ -174,8 +183,10 @@ fn run_slot(
     emit_rows: usize,
     options: &CellsOptions,
     search: &GatedSearch,
+    tables: &CellTables,
     worker: &mut CellsWorker<'_>,
     partner: Option<&Partner>,
+    early_sic: Option<f64>,
 ) -> Run {
     let rate = Ft8Rate::Hz8000;
     let depth = options.depth();
@@ -191,6 +202,9 @@ fn run_slot(
     let (mut core_free, mut backlog_max, mut chunk_max) = (0.0f64, 0.0f64, 0.0f64);
     let (mut emit_start, mut emit_cost, mut emit_found) = (f64::NAN, 0.0f64, 0usize);
     let mut emitted = false;
+    let (mut sic_start, mut sic_cost, mut sic_found) = (f64::NAN, 0.0f64, 0usize);
+    let mut sic_done = false;
+    let passes = options.sic.map_or(1, |s| s.passes);
     let mut win: Vec<i16> = Vec::with_capacity(3_200 + 2_560 + CHUNK);
     let (mut first, mut arrived) = (0usize, 0usize);
     // the rows the partner pass reads: the candidates within the context's DT window, each a decode's span
@@ -216,7 +230,7 @@ fn run_slot(
         chunk_max = chunk_max.max(cost);
         core_free = start + cost;
 
-        if !emitted && producer.store().filled_rows() >= emit_rows {
+        if early_sic.is_none() && !emitted && producer.store().filled_rows() >= emit_rows {
             emitted = true;
             emit_start = core_free;
             let t1 = Instant::now();
@@ -241,6 +255,58 @@ fn run_slot(
             emit_cost = t1.elapsed().as_secs_f64();
             emit_found = found.len();
             core_free = emit_start + emit_cost;
+        }
+
+        // The early SIC (`sic=T`): the late path's flow (`CellsOptions::p0_late`) on a **copy** of the store as it is at T and the audio so far (zero beyond),
+        // as the board's late path gets a copy of the cells and the audio; everything it costs is on this core.
+        if let Some(t_sic) = early_sic
+            && !sic_done
+            && t_arr + 1e-9 >= t_sic
+        {
+            sic_done = true;
+            sic_start = core_free;
+            let mut storage = SicStorage::new(rate, sic_signal_capacity(options.max_cand, passes));
+            let t1 = Instant::now();
+            let now = producer.store();
+            let part = search_cells(now, search, now.carrier_bins());
+            let list = merge_cells_parts(&[part], search, rate);
+            early_cands = list
+                .iter()
+                .take(options.max_cand)
+                .map(|(c, _)| c.clone())
+                .collect();
+            let mut copy = HalfDbCells::new(rate, now.first_bin(), now.n_freq(), now.n_time());
+            copy.copy_from(now);
+            let mut audio = a[..arrived].to_vec();
+            audio.resize(a.len(), 0);
+            let results = sic_passes_with(
+                &mut SliceSource(&audio),
+                rate,
+                search,
+                options.max_cand,
+                passes,
+                &list,
+                &mut copy,
+                tables,
+                &mut storage.scratch(),
+                |cells, cands, max_cand, known| {
+                    worker.decode_round_osd(cells, cands, max_cand, depth, 0.25, known, osd_k);
+                },
+            );
+            sic_cost = t1.elapsed().as_secs_f64();
+            core_free = sic_start + sic_cost;
+            for r in &results {
+                stamped.push(Stamped {
+                    msg: unpack77(r.message77())
+                        .map(|m| m.split_whitespace().collect::<Vec<_>>().join(" "))
+                        .unwrap_or_default(),
+                    dt: r.dt_sec,
+                    freq: r.freq_hz,
+                    done_s: core_free,
+                    place: "sic",
+                });
+            }
+            sic_found = results.len();
         }
 
         if let (Some(p), Some(rows)) = (partner, partner_rows)
@@ -322,6 +388,9 @@ fn run_slot(
         backlog_max,
         chunk_max,
         tail_cost,
+        sic_start,
+        sic_cost,
+        sic_found,
         end,
         partner: partner_run,
         store,
@@ -340,6 +409,18 @@ fn stations(run: &Run) -> Vec<Partner> {
 
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // `sic=T`: no emit; the late path's flow runs once at T seconds into the slot, on the store and the audio so far
+    let early_sic: Option<f64> = match args
+        .first()
+        .and_then(|a| a.strip_prefix("sic="))
+        .and_then(|t| t.parse().ok())
+    {
+        Some(t) => {
+            args.remove(0);
+            Some(t)
+        }
+        None => None,
+    };
     let emit_rows: usize = match args.first().and_then(|a| a.parse().ok()) {
         Some(n) => {
             args.remove(0);
@@ -347,9 +428,18 @@ fn main() {
         }
         None => 174,
     };
-    let options = CellsOptions::p0_window();
+    let options = if early_sic.is_some() {
+        CellsOptions::p0_late()
+    } else {
+        CellsOptions::p0_window()
+    };
     let depth = options.depth();
-    let search = GatedSearch::new(200.0, 3000.0, 1.3, 30usize.max(options.max_cand));
+    let pool = if early_sic.is_some() {
+        100
+    } else {
+        30usize.max(options.max_cand)
+    };
+    let search = GatedSearch::new(200.0, 3000.0, 1.3, pool);
     let tables = CellTables::new();
     let mut cs: Box<[[Cmplx<f32>; 8]; 79]> = vec![[Cmplx::<f32>::default(); 8]; 79]
         .try_into()
@@ -366,7 +456,16 @@ fn main() {
             .to_string_lossy()
             .to_string();
         let a = resample_to_8k(&load(path), 12_000);
-        let run = run_slot(&a, emit_rows, &options, &search, &mut worker, None);
+        let run = run_slot(
+            &a,
+            emit_rows,
+            &options,
+            &search,
+            &tables,
+            &mut worker,
+            None,
+            early_sic,
+        );
         let uniq: HashSet<&String> = run.stamped.iter().map(|s| &s.msg).collect();
         let post = (run.end - SLOT_S) * 1e3;
         println!(
@@ -380,6 +479,14 @@ fn main() {
             run.tail_cost * 1e3,
             post
         );
+        if early_sic.is_some() {
+            println!(
+                "E {slot} {:.0} {:.1} {}",
+                run.sic_start * 1e3,
+                run.sic_cost * 1e3,
+                run.sic_found
+            );
+        }
         let mut seen = HashSet::new();
         for s in &run.stamped {
             if seen.insert(&s.msg) {
@@ -398,7 +505,11 @@ fn main() {
         posts.push(post);
 
         // Q: every station as a partner, on the complete store, nothing known
-        let all = stations(&run);
+        let all = if early_sic.is_some() {
+            Vec::new()
+        } else {
+            stations(&run)
+        };
         for p in &all {
             worker.set_ap_context(Some(p.ctx));
             let mut known: Vec<Found> = Vec::new();
@@ -421,7 +532,16 @@ fn main() {
             .iter()
             .max_by(|x, y| x.dt.partial_cmp(&y.dt).unwrap_or(std::cmp::Ordering::Equal))
         {
-            let with = run_slot(&a, emit_rows, &options, &search, &mut worker, Some(p));
+            let with = run_slot(
+                &a,
+                emit_rows,
+                &options,
+                &search,
+                &tables,
+                &mut worker,
+                Some(p),
+                None,
+            );
             if let Some(r) = &with.partner {
                 let last = LAST_SYMBOL_S + p.dt as f64;
                 println!(

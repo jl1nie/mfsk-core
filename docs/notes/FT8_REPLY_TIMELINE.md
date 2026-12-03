@@ -89,8 +89,8 @@ The same, against the budget (D = the maximum above, the worst case; E and L sti
 | `sic3osd` | 1.11 s | 0.11 s |
 
 Faithful `Decoder<Ft8>` on `qso3_busy`, one core: Normal 9.55 s, Deep 14.7 s. Against 2.36 s it is not a reply decoder (it is a logger's); four threads
-give 1.17x / 1.13x (`PI3_JT9_GAP.md` section 13 had already corrected the 60-80 % the earlier notes assumed). The cells flow's recall on the 60 slots is
-in `PI3_JT9_GAP.md` section 1 (87.4 % / 88.2 % / 88.9 % for these three; it plateaus at 89.8 %); the window path's preset (`p0_window`, 30 candidates, no SIC) is lower: 73.2 % (`PI3_JT9_GAP.md` section 15, a batch run).
+give 1.17x / 1.13x (`PI3_JT9_GAP.md` section 13 had already corrected the 60-80 % the earlier notes assumed). What the cells flow recovers, against the
+faithful pipeline and with or without the SIC, is measured in section 7 on today's build (the 60-slot percentages of `PI3_JT9_GAP.md` section 1 are older: section 7 says why).
 
 ### The window path in time (`pi3_stream`, 2026-12-04, the same board and corpus, one core)
 
@@ -143,7 +143,92 @@ How to repeat it:
   with a 44-byte header (audio unchanged) in a copy, or the first 79 samples are header bytes.
 - One configuration, one run (the decodes are bit-defined: a second run only repeats the time).
 
-## 7. Not measured
+## 7. What the cells flow recovers, against the faithful pipeline, and the SIC (measured 2026-12-04)
+
+The 22 recordings of ft8_lib with `jt9` v3.3.0-beta6's output as the reference (`mfsk-core/tests/fixtures/ft8_lib_jt9_beta6.tsv`: 402 decodes). x86 host, one thread, today's
+build (`full,cells-ap,internal-testing`; the cells flow's message sets equal the Pi's, section 6). A reference is **hit** when the same message (whitespace normalised) is decoded in
+its slot; **extras** are decodes outside `jt9`'s list (not shown to be false: the reference is one decoder's list).
+
+| configuration (`pi3_sweep`) | hits of 402 | extras | host ms a slot | on the Pi (one core) |
+|---|---|---|---|---|
+| cells, 1 pass + OSD, **no SIC** (`cells:sic1osd`) | 278 (69.2 %) | 3 | 23 | |
+| cells, **SIC 2 passes** + OSD (`cells:sic2osd`) | 325 (80.8 %) | 8 | 39 | 0.71 s median (60 slots) |
+| cells, SIC 3 passes + OSD (`cells:sic3osd`) | 327 (81.3 %) | 8 | 50 | 1.07 s median |
+| cells `p0_late` (30 candidates, SIC 2 passes) | 316 (78.6 %) | 7 | 26 | 0.49 s median |
+| cells `p0_window`, **the window path** (1 pass, no SIC) | 270 (67.2 %) | 2 | 15 | 0.24 s (`qso3_busy`, batch) |
+| faithful Normal, AP off | 377 (93.8 %) | 2 | 142 | 9.55 s (`qso3_busy`) |
+| faithful Deep, AP off | 389 (96.8 %) | 4 | 272 | 14.7 s (`qso3_busy`) |
+
+- **The SIC is the lever**: 1 to 2 passes is **+11.6 points** (278 to 325); the third pass adds 0.5. The cells flow is at its plateau at two passes (`PI3_JT9_GAP.md` section 1: 60, 100
+  or 300 candidates and 3 or 4 passes give the same decodes).
+- **The SIC subtracts decoded signals from the audio and searches the residual.** On the board it is the **late path**, started after the slot's end on a second core. **The window
+  path is one pass, no SIC** (67 %). Section 8 measures what the SIC costs on the Pi (0.31 s after the end, **not** the 0.5-0.7 s of the batch figures in the table above, which also
+  build the cells) and shows that **it can start before the slot's end, for about one point of recall**.
+- **Against the faithful pipeline**: the cells flow with the SIC is **13 points under Normal and 16 under Deep**; the window path is 27 under Normal. The faithful pipeline gives the
+  same hits on the Pi as on the host; it does not fit the reply budget (section 4).
+- **Why the 60-slot figures of `PI3_JT9_GAP.md` section 1 (88-90 % for the SIC) are higher than these**: they used a cells flow that ran the blind-CQ AP rung the board does not have
+  (section 21 of that note: this build lacks it), and the 38 busy slots of those 60 have no complete reference list (`BAND_BB_P1_PATH.md`: an extra there may be a missing reference).
+  The 22 recordings are the cleanest reference there is; the busy 38 give no recall figure here.
+- **Not shown**: precision beyond the extras count (the 22 recordings' extras are 2 to 8 a configuration; a phantom guard is `tests/`'s job, `CLAUDE.md` section 4), the 38 busy slots' recall.
+- The lever left to the SIC (the cells subtractor against the faithful one, +1 to 4 points at most): `PI3_JT9_GAP.md` sections 10 and 17.
+
+How to repeat it: `pi3_sweep <config> <the 22 wavs>` for each configuration above (the files named in the fixture's first column, in `embedded-poc/assets/`; nine of them have a 202-byte
+header, which `pi3_sweep` does not skip: rewrite to 44 bytes in a copy, section 6), then for each slot intersect the `D` lines' messages with the fixture's fifth column.
+
+## 8. The SIC: where its time goes, and starting it before the slot's end (measured 2026-12-04)
+
+**Correction of an earlier reading** (made and corrected on 2026-12-04): the "on the Pi" column of section 7 for the SIC rows is a *batch* time: the cells of the slot, the first search and
+the SIC, with the OSD at once for `sic2osd`. In the stream the cells are built during reception, so what is left after the slot's end is the SIC alone, 0.31 s; reading 0.71 s as "the late
+path after the end" overstated it more than two-fold.
+
+### 8.1 Where the SIC's time goes (`pi3_sic_split`, Pi, one core, 60 slots, `p0_late`: SIC 2 passes, the OSD capped at 6 a round)
+
+| | median | p90 | max |
+|---|---|---|---|
+| build: the slot's cells and the first search (in the stream: during reception) | 85.5 ms | 85.8 ms | 86.0 ms |
+| **the SIC**, whole call of `sic_passes_with` | **310 ms** | 341 ms | 346 ms |
+| of it, the rounds (the candidates' BP and the capped OSD: independent per candidate) | 94 ms (31 %) | 108 ms | 133 ms |
+| of it, the rest (subtraction, the residual's search, the store rewritten: **serial**) | 216 ms (69 %) | 240 ms | 256 ms |
+
+- A second core that shares the rounds (the library's own design: `sic_passes_with`'s closure, the rest "stays on the calling core") gains **at most 1.18 x** (median; 1.30 x with
+  four cores). Three passes: the SIC is 569 ms (rounds 121 ms, rest 446 ms): each later pass adds about 230 ms of serial work.
+- The rounds' share was predicted at 40-60 % and is 31 %; what inside the serial part is the largest (the subtraction, the residual's search or the store's rewrite) was not split further.
+
+### 8.2 Recall against the time the SIC starts (the 22 recordings, host; the audio zeroed after T, `pi3_sweep cells:p0_late`)
+
+| start T | hits of 402 | refs with DT <= 0.5 s (228) | extras |
+|---|---|---|---|
+| 13.5 s | 308 (76.6 %) | 169 | 6 |
+| 14.0 s | 309 (76.9 %) | 170 | 6 |
+| 14.5 s | 314 (78.1 %) | 171 | 7 |
+| 15.0 s | 316 (78.6 %) | 172 | 7 |
+
+Signals that have not ended at T still decode (at 13.5 s, 154 of the 194 refs whose last symbol comes later were hit): the code recovers a few missing last symbols. `cells:sic2osd` shows the
+same (79.1 % at 13.5 s, 80.8 % at 15.0 s).
+
+### 8.3 In the stream (`pi3_stream sic=T`, Pi, one core; recall on the 22 recordings, timing over the 60 slots)
+
+At T the late path's flow (`CellsOptions::p0_late`) runs once on a **copy** of the store as it is then and the audio so far (zero beyond), as the board's late path is handed a copy; the tail
+after the slot's end completes it. The message sets equal the x86 host's on all slots.
+
+| start T | hits of 402 | refs DT <= 0.5 (228) | extras | the SIC's cost (median / max) | the SIC's decodes done, against the slot's end (median / max) | all work done after the end (median / max) |
+|---|---|---|---|---|---|---|
+| the window path only (emit 14.1 s + tail, section 6) | 270 (67.2 %) | 144 | 2 | | | 58 / 85 ms |
+| 13.5 s | 310 (77.1 %) | 169 | 6 | 320 / 360 ms | -1 175 / -1 139 ms | 42 / 57 ms |
+| 14.0 s | 312 (77.6 %) | 170 | 6 | 326 / 365 ms | -669 / -635 ms | 37 / 52 ms |
+| **14.5 s** | **314 (78.1 %)** | 170 | 7 | 329 / 365 ms | **-166 / -135 ms** | **30 / 49 ms** |
+| 15.0 s (the board's late path: at the slot's end) | 316 (78.6 %) | 172 | 7 | 328 / 365 ms | +337 / +365 ms | 352 / 389 ms |
+
+- **Started at 14.5 s the SIC's decodes are out 0.17 s before the slot's end** (14.83 s) and all the work is done 30 ms (median; 49 ms at most) after it: **15.05 s, which leaves 0.45 s of the 15.5 s
+  audio start for E and L**, with **78.1 % instead of the window path's 67.2 %** (for DT <= 0.5 s: 170 against 144 of 228). Started at the slot's end it is done 15.35 s (median; 15.39 s at most).
+- The cost of starting early is 2 hits (14.5 s) to 6 (13.5 s) of 402; on the 60 slots the SIC finds 1 192 / 1 186 / 1 164 decodes at 14.5 / 14.0 / 13.5 s against 1 198 at 15.0 s.
+- **Not in this run**: the QSO-context AP pass (section 6: 0.7 ms median, 80 ms at most, on the same core), E and L, a second core, the 38 busy slots' recall (no complete reference), and the
+  window path's own emit (this mode replaces it: the SIC at T is the only decode before the tail). A slot's late-DT signals are decoded from an incomplete audio (about 79 % of them, section 8.2).
+
+How to repeat it: `pi3_sic_split [passes] <wavs>` for 8.1; for 8.2 the wavs with the samples after T zeroed, `pi3_sweep cells:p0_late`; for 8.3 `pi3_stream sic=T <wavs>` (`cells-ap` build, as section 6),
+scored against `ft8_lib_jt9_beta6.tsv` as in section 7.
+
+## 9. Not measured
 
 - **E**, the encode time on the Pi. **L**, the output chain: the Pi's USB audio to the IC-705 and its VOX turnaround (no IC-705 was on the Pi).
 - On the Pi: `Finalize`'s equivalent (the SNR baseline and the hand-off), the late path on a second core, and the resampler; section 6's streaming run models none of them.
