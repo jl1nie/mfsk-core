@@ -10,7 +10,8 @@
 //! `exp(-j 2 pi n2 k1 / 768)`, a 6-point DFT over `n2` gives `k2`; the output is `X[k1 + 128 k2]`.
 //!
 //! The host port; no board planner has it (the CoreS3 runs FT4 at 12 kHz). A target that runs FT4 at 8 kHz with `fft-extern`
-//! gives a 768-point transform of the same contract (the DFT x 1/128 to a few LSB).
+//! gives a 768-point sc16 transform of the same contract (the DFT x 1/128 to a few LSB) **and a 1 536-point f32 one** (the SNR
+//! periodogram, `Ft4SavgBuilder::with_nsps(384, ..)`). Neither is a power of two: `embedded-shared`'s ESP planners refuse both.
 
 use alloc::boxed::Box;
 use alloc::vec;

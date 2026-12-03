@@ -43,6 +43,18 @@ pub trait Ft4Audio {
     }
     /// Copy the samples `start .. start + out.len()` (all inside `0 .. len()`) into `out`.
     fn read(&mut self, start: usize, out: &mut [i16]);
+    /// The samples `start .. start + out.len()` as f32 (what the DFT reads). The default reads them through [`read`](Self::read) 64
+    /// at a time on the stack; a slot in memory converts in place (`&[i16]`'s: no copy, the cost the worker had before this trait).
+    fn read_f32(&mut self, start: usize, out: &mut [f32]) {
+        let mut chunk = [0i16; 64];
+        for (i, o) in out.chunks_mut(64).enumerate() {
+            let c = &mut chunk[..o.len()];
+            self.read(start + 64 * i, c);
+            for (d, &v) in o.iter_mut().zip(c.iter()) {
+                *d = f32::from(v);
+            }
+        }
+    }
 }
 
 impl Ft4Audio for &[i16] {
@@ -52,15 +64,12 @@ impl Ft4Audio for &[i16] {
     fn read(&mut self, start: usize, out: &mut [i16]) {
         out.copy_from_slice(&self[start..start + out.len()]);
     }
-}
-
-/// Read the symbol at `start` (`nsps` samples) into `sym`; `false` if any of its samples is outside the slot.
-fn symbol<A: Ft4Audio + ?Sized>(audio: &mut A, start: i64, sym: &mut [i16]) -> bool {
-    if start < 0 || start as usize + sym.len() > audio.len() {
-        return false;
+    fn read_f32(&mut self, start: usize, out: &mut [f32]) {
+        let n = out.len();
+        for (d, &v) in out.iter_mut().zip(&self[start..start + n]) {
+            *d = f32::from(v);
+        }
     }
-    audio.read(start as usize, sym);
-    true
 }
 
 /// Four f32 at a 16-byte boundary: esp-dsp's PIE dot product (`dot_f32` with `dotprod-extern`) takes its vector path only for
@@ -87,8 +96,6 @@ pub struct DftScratch {
     carrier: f32,
     /// The rate the tables are for: their length (`nsps`) and their phase steps.
     rate: Ft4Rate,
-    /// One symbol as read ([`Ft4Audio::read`]), before it is loaded as f32.
-    sym: Vec<i16>,
 }
 
 impl Default for DftScratch {
@@ -103,7 +110,6 @@ impl DftScratch {
             mem: Storage::Owned(vec![Quad::default(); DFT_SCRATCH_F32 / 4]),
             carrier: f32::NAN,
             rate: Ft4Rate::Hz12000,
-            sym: vec![0; NSPS],
         }
     }
 
@@ -127,7 +133,6 @@ impl DftScratch {
             mem: Storage::Borrowed(buf),
             carrier: f32::NAN,
             rate: Ft4Rate::Hz12000,
-            sym: vec![0; NSPS],
         }
     }
 
@@ -181,15 +186,11 @@ impl DftScratch {
     /// The symbol at `start` read from `audio` and loaded as f32; `false` (nothing loaded) if it is off the slot.
     fn load_from<A: Ft4Audio + ?Sized>(&mut self, audio: &mut A, start: i64) -> bool {
         let n = self.rate.nsps();
-        let mut sym = core::mem::take(&mut self.sym);
-        let ok = symbol(audio, start, &mut sym[..n]);
-        if ok {
-            for (d, &v) in self.all_mut()[8 * n..9 * n].iter_mut().zip(&sym[..n]) {
-                *d = f32::from(v);
-            }
+        if start < 0 || start as usize + n > audio.len() {
+            return false;
         }
-        self.sym = sym;
-        ok
+        audio.read_f32(start as usize, &mut self.all_mut()[8 * n..9 * n]);
+        true
     }
 
     /// The loaded symbol's DFT at tone `t` of the tables' carrier: `sum x[n] exp(j w_t n)`.

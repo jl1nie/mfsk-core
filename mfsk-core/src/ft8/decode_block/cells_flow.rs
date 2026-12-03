@@ -886,8 +886,10 @@ impl<'a> CellsWorker<'a> {
 /// `snr_db` is [`SnrBaseline`]'s (against `jt9`'s: mean 0, SD 2.1 dB **in-sample**, OSD off, `tests/cells_flow_accuracy.rs`).
 ///
 /// **A deliberate divergence from WSJT-X** (see this module). Peak memory: the cells (172 KB at 200-3000 Hz, made as bytes by the demux: no
-/// `u16` band in between) plus the scores of the band (n_carriers x 60 bytes) and the spectra of one candidate; 258 KB on the host heap meter
-/// at 200-3000 Hz, against 422 KB for the `fine_sync_at` flow. Candidates are taken in the search's hard-sync order (no block-0 re-rank).
+/// `u16` band in between) plus the search's selection (at most 3 600 positions of 6 bytes since 2026-12; before, the scores of the band, n_carriers
+/// x 60 bytes, and every position above a cut) and the spectra of one candidate; 258 KB on the host heap meter at 200-3000 Hz before the bounded
+/// selection (not measured since on the host; the Cortex-M33's window path: 279 -> 223 KB, `docs/notes/ICAP_FIT.md`), against 422 KB for the
+/// `fine_sync_at` flow. Candidates are taken in the search's hard-sync order (no block-0 re-rank).
 pub fn decode_block_cells<S: AudioSample>(
     audio: &[S],
     rate: Ft8Rate,

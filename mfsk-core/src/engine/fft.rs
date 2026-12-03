@@ -491,8 +491,8 @@ mod rustfft_backend_i16 {
         fn plan_inverse(&mut self, len: usize) -> Box<dyn Fft16> {
             assert!(
                 len != 3840 && len != 2560 && len != 1152 && len != 768,
-                "inverse 3840- and 2560-pt sc16 FFTs not implemented \
-                 (FT8 spectrogram path is forward only)"
+                "inverse 3840-, 2560-, 1152- and 768-pt sc16 FFTs not implemented \
+                 (the FT8 spectrogram and FT4 cells paths are forward only)"
             );
             Box::new(RustFft16Adapter {
                 inner: self.inner.plan_fft_inverse(len),

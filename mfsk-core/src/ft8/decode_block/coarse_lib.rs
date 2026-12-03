@@ -508,8 +508,13 @@ fn band_best(
     let n_car = k_last - k_first + 1;
     // scores above 127 are clamped to 127 (a tie of very strong signals is broken by carrier and row, not by the peak: none is that
     // strong in the corpora, where the contrasts against the adjacent symbols keep a clean signal near 30-60)
+    // a carrier is a `u16` in `Pos`: a store reaching past bin 65 535 (none the search's bands make: 1 920 at 12 kHz) is refused, not truncated
+    assert!(
+        k_last <= u16::MAX as usize,
+        "band_best: carrier bin {k_last} past u16"
+    );
     let mut heap: BinaryHeap<ByBetter> = BinaryHeap::new();
-    heap.reserve_exact(keep_raw + 1);
+    heap.reserve_exact((keep_raw + 1).min(n_car * NJ + 1));
     // the per-row terms of one carrier (`carrier_scores`), made once per call and rewritten for each carrier
     let mut w = alloc::vec![0i32; cells.n_time * SYM_STRIDE];
     let mut carrier = [0i32; NJ];
@@ -763,7 +768,7 @@ pub fn coarse_sync_gated_cells<A: PcmSource>(
 pub struct CellsPart(Vec<Pos>);
 
 /// Score the carriers `carriers` (absolute bins of 3.125 Hz, clipped to [`HalfDbCells::carrier_bins`]) of `store` **over the rows filled so far**: a row not yet written is
-/// not read (the search of a store that is still being made, at the board's early emit). The scores need `(carriers.len()) x 60` bytes while this runs (56 KB for the whole range).
+/// not read (the search of a store that is still being made, at the board's early emit). The selection holds at most `12 x max(300, search.keep)` positions of 6 bytes while this runs (21.6 KB at the default keep).
 pub fn search_cells(
     store: &HalfDbCells,
     search: &super::coarse_sync::GatedSearch,
@@ -1482,7 +1487,7 @@ mod tests {
     }
 
     /// The bounded selection and the merge without a copy give **the positions and the candidates the sort-everything selection gave**,
-    /// on 26 vendored recordings (`qso1-3`, the 10 `191111_*` and the 13 `websdr_test*`, at 8 kHz), for `keep_raw` 3 600 (the search's),
+    /// on 26 vendored recordings (`qso1-3`, the 9 `191111_*`, `130418_1742` and the 13 `websdr_test*`, at 8 kHz), for `keep_raw` 3 600 (the search's),
     /// 360 and 36, and through `search_cells` + `merge_cells_parts` in 1, 2 and 3 parts against the reference's list. Fails if the heap
     /// keeps a different set or order than sorting every position (a non-strict order, an off-by-one at the cut, the clamp at 127
     /// dropped), if the hard-sync count is read at the wrong carrier, or if the k-way merge is not the sorted union.
@@ -1568,7 +1573,7 @@ mod tests {
     /// positions, in the same order, whether the carriers are scored in 1, 2, 4 or 7 bands, for `keep_raw` of 3, 6, 24 and 96
     /// (far fewer than the positions above `MIN_SCORE` of the slot). The list `search` returns only sees the cut when it starves
     /// (the best positions of a signal are scattered over several neighbourhoods: at `RAW_FACTOR` 12 it never does on a real slot),
-    /// so the property is tested here on the stage below it. Fails if the histogram cut drops the ties at the threshold, a band
+    /// so the property is tested here on the stage below it. Fails if the bounded selection drops a position at the cut, a band
     /// or the merge does not truncate to the best `keep_raw` by the total order, or the order depends on the arrival of the positions.
     #[test]
     fn the_merged_bands_are_the_best_positions_of_the_whole_range() {
@@ -1619,8 +1624,8 @@ mod tests {
         }
     }
 
-    /// The histogram cut, the per-band selection and the merge give the list a plain sort of every position and the suppression
-    /// give (`Order::Score`). Fails if the cut keeps too few positions to fill the list after the suppression, or the
+    /// The per-band bounded selection and the merge give the list a plain sort of every position and the suppression
+    /// give (`Order::Score`). Fails if the selection keeps too few positions to fill the list after the suppression, or the
     /// total order is not applied.
     #[test]
     fn the_selection_is_the_plain_sort_and_suppression() {

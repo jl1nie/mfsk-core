@@ -186,9 +186,12 @@ impl Ft4SavgBuilder {
     /// A divergence: WSJT-X reads 12 kHz audio only; at 8 kHz the periodogram is the same estimator on the band below 4 kHz.
     ///
     /// # Panics
-    /// If `nsps` is 0.
+    /// If `nsps` is not 576 or 384 (the two rates [`Ft4SnrProfile`] takes).
     pub fn with_nsps(nsps: usize, total_samples: usize) -> Self {
-        assert!(nsps > 0, "Ft4SavgBuilder: nsps 0");
+        assert!(
+            nsps == NSPS || nsps == NSPS * 2 / 3,
+            "Ft4SavgBuilder::with_nsps: {nsps} (576 at 12 kHz, 384 at 8 kHz)"
+        );
         let (nfft1, nstep) = (4 * nsps, nsps);
         let nh1 = nfft1 / 2;
         let nhsym = if total_samples > nfft1 {
@@ -535,7 +538,8 @@ impl Ft4SnrProfile {
 /// (`docs/historical/FT4_BENCHMARK_LOG.md` §32).
 ///
 /// `savg` must be `NH1` long — the periodogram over the whole slot,
-/// already averaged.
+/// already averaged — or, from 8 kHz audio ([`Ft4SavgBuilder::with_nsps`]
+/// 384), `NH1 x 2 / 3` (the same bins below 4 kHz).
 pub fn ft4_coarse_sync_from_savg(
     savg: &[f32],
     freq_min: f32,

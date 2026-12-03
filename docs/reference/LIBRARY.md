@@ -3054,11 +3054,11 @@ faithful one (`getcandidates4.f90`'s score at the decoded carrier). For a board 
 * **8 kHz** (a further divergence: WSJT-X reads 12 kHz): `Ft4Rate::{Hz12000, Hz8000}`; `decode_slot_at(audio, rate, &opts)`,
   `Ft4CellsProducer::new_at(rate, ..)`, `Ft4Cells::new_at`, `snr_profile_at` (and `Ft4SavgBuilder::with_nsps(rate.nsps(), ..)` during
   capture), `Ft4CellsOptions::p0_for(rate)` (at 8 kHz `nsync > 11`). The store's grid is the same at both rates (rows of 24 ms, bins
-  of 10.42 Hz); the row transform is 768 points at 8 kHz (`engine::dsp::fft_mixed_768_sc16`, gain 1/128 as the 1152 one; a board with
-  `fft-extern` gives one). A candidate knows its store's rate (`Ft4CellsCand::rate`). `Ft4CellsWorker::decode_candidate_from(&mut A,
+  of 10.42 Hz); the row transform is 768 points at 8 kHz (`engine::dsp::fft_mixed_768_sc16`, gain 1/128 as the 1152 one), and the SNR
+  periodogram a 1 536-point f32 FFT: a board with `fft-extern` gives both (neither is a power of two; the ESP planners have neither). A candidate knows its store's rate (`Ft4CellsCand::rate`). `Ft4CellsWorker::decode_candidate_from(&mut A,
   ..)` reads the slot through `Ft4Audio` a symbol at a time (119 reads a candidate), so a receiver can keep the slot outside the
   decoder's memory (SD, SDRAM). Host: the WSJT-X sample resampled to 8 kHz 10 of `jt9`'s 14 with no phantom; no decode in 1 000
-  noise-only slots; heap peak 161 kB streamed (`docs/notes/ICAP_FIT.md`). The subtraction is 12 kHz only.
+  noise-only slots, and in 10 000 none plain and 2 with the own-call AP (12 kHz: 1); heap peak 161 kB streamed (`docs/notes/ICAP_FIT.md`). The subtraction is 12 kHz only.
 * AP: `Ft4CellsWorker::set_ap(Option<&ApHint>)` (`clear_ap` for none, the default): upstream's receiver hypotheses on the ladder's
   last rung, the blind `CQ ??? ???` and with the hint's call `MyCall ??? ???`; a decode that does not unpack is dropped
   (`ft4_decode.f90:447-448`). Host: one station's threshold 0.25-0.43 dB lower, no extra on others' QSOs or on noise.

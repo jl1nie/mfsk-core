@@ -94,7 +94,7 @@ fn ft4_cells_8k_streamed_store_is_the_whole_slots() {
     }
 }
 
-/// A slot kept outside the decoder: every read counted and checked to be inside the slot.
+/// A slot kept outside the decoder: the samples read counted, every read checked to be inside the slot.
 struct Counted<'a> {
     audio: &'a [i16],
     reads: usize,
@@ -109,14 +109,15 @@ impl Ft4Audio for Counted<'_> {
             start + out.len() <= self.audio.len(),
             "a read past the slot"
         );
-        self.reads += 1;
+        self.reads += out.len();
         out.copy_from_slice(&self.audio[start..start + out.len()]);
     }
 }
 
-/// Decoding through `Ft4Audio` a symbol at a time gives what the slice gives, bit for bit, at 8 and 12 kHz, and reads at most 119
-/// symbols a candidate (16 for the refinement, 103 for the spectra), each of the rate's `nsps`. Fails if the worker reads the audio
-/// any other way than through the trait, reads a symbol twice, or the 12 kHz path changed with the trait.
+/// Decoding through an `Ft4Audio` that keeps the slot to itself (only `read`, the trait's default `read_f32` in 64-sample pieces) gives
+/// what the slice gives, bit for bit, at 8 and 12 kHz, and reads at most 119 symbols a candidate (16 for the refinement, 103 for the
+/// spectra). Fails if the two disagree (a piece misplaced in the default `read_f32`, a symbol read at another start), or a candidate reads
+/// more than 119 symbols. That the 12 kHz results did not change is `ft4_cells::ft4_cells_decode_as_recorded`'s.
 #[test]
 fn ft4_cells_read_a_symbol_at_a_time_is_the_slice() {
     let (a12, a8) = golden();
@@ -135,7 +136,11 @@ fn ft4_cells_read_a_symbol_at_a_time_is_the_slice() {
             let a = ws.decode_candidate(audio, c, snr.as_ref());
             let mut src = Counted { audio, reads: 0 };
             let b = wt.decode_candidate_from(&mut src, c, snr.as_ref());
-            assert!(src.reads <= 119, "{rate:?}: {} reads", src.reads);
+            assert!(
+                src.reads <= 119 * rate.nsps(),
+                "{rate:?}: {} samples read",
+                src.reads
+            );
             let key = |r: &Option<DecodeResult>| {
                 r.as_ref().map(|r| {
                     (
@@ -271,4 +276,72 @@ fn ft4_cells_8k_noise_only_precision_guard() {
         weak_phantoms > 0,
         "the guard cannot fail: gate 8 without the unpack check decodes nothing on these slots either"
     );
+}
+
+/// Measurement (not a gate): what chose the 8 kHz preset's `nsync > 11` (`docs/notes/ICAP_FIT.md`). 10 000 noise-only 8 kHz slots,
+/// each candidate decoded at gate 9 plainly and with the own-call AP; a phantom's highest passing gate is found by decoding it again
+/// at 10..=14. Prints the phantoms per gate and the golden's decodes per gate.
+#[test]
+#[ignore = "measurement: run with --ignored --nocapture"]
+fn ft4_cells_8k_measure_gates() {
+    use rayon::prelude::*;
+    let (_, a8) = golden();
+    for gate in [9u32, 10, 11, 12] {
+        let mut o = Ft4CellsOptions::p0();
+        o.nsync_gate = gate;
+        eprintln!(
+            "gate > {gate}: the WSJT-X sample at 8 kHz {} decodes",
+            decode_slot_at(&a8, R8, &o).len()
+        );
+    }
+    let worker = |gate: u32, ap: bool| {
+        let mut o = Ft4CellsOptions::p0();
+        o.nsync_gate = gate;
+        let mut w = Ft4CellsWorker::new(&o);
+        if ap {
+            w.set_ap(Some(&mfsk_core::msg::ApHint::new().with_call1("JL1NIE")));
+        }
+        w
+    };
+    // (seed, the highest gate it passes, AP)
+    let found: Vec<(u64, u32, bool)> = (0..10_000u64)
+        .into_par_iter()
+        .flat_map_iter(|seed| {
+            let mut f = vec![0.0f32; SLOT_8K];
+            AwgnChannel::new(1000.0, seed).apply(&mut f);
+            let audio = to_i16(&f);
+            let shift =
+                ft4_gain_shift_for_peak(audio.iter().map(|&v| (v as i32).abs()).max().unwrap());
+            let mut prod = Ft4CellsProducer::new_at(R8, audio.len(), shift);
+            prod.finish(&audio);
+            let snr = snr_profile_at(&audio, R8);
+            let cands = search(prod.store(), 30);
+            let mut out = Vec::new();
+            for ap in [false, true] {
+                let mut w9 = worker(9, ap);
+                for c in &cands {
+                    if w9.decode_candidate(&audio, c, snr.as_ref()).is_some() {
+                        let g = (10..=14u32)
+                            .filter(|&g| {
+                                worker(g, ap)
+                                    .decode_candidate(&audio, c, snr.as_ref())
+                                    .is_some()
+                            })
+                            .max()
+                            .unwrap_or(9);
+                        out.push((seed, g, ap));
+                    }
+                }
+            }
+            out
+        })
+        .collect();
+    for gate in [9u32, 10, 11, 12] {
+        let n = |ap: bool| found.iter().filter(|r| r.1 >= gate && r.2 == ap).count();
+        eprintln!(
+            "gate > {gate}: 10 000 noise-only slots at 8 kHz, plain {} / own-call AP {}",
+            n(false),
+            n(true)
+        );
+    }
 }
