@@ -92,6 +92,27 @@ Faithful `Decoder<Ft8>` on `qso3_busy`, one core: Normal 9.55 s, Deep 14.7 s. Ag
 give 1.17x / 1.13x (`PI3_JT9_GAP.md` section 13 had already corrected the 60-80 % the earlier notes assumed). The cells flow's recall on the 60 slots is
 in `PI3_JT9_GAP.md` section 1 (87.4 % / 88.2 % / 88.9 % for these three; it plateaus at 89.8 %); the window path's preset (`p0_window`, 30 candidates, no SIC) is lower: 73.2 % (`PI3_JT9_GAP.md` section 15, a batch run).
 
+### The window path in time (`pi3_stream`, 2026-12-04, the same board and corpus, one core)
+
+The table above is the batch worst case. `mfsk-core/examples/pi3_stream.rs` runs the cells flow's **window path as it streams**: the audio arrives in 100 ms chunks, the
+producer builds the store, the search starts at the emit (row 174, 14.101 s, about 0.9 s before the end), only the tail is left after the end. It is a virtual-time,
+one-core model driven by measured costs (a piece of work starts when its input has arrived and the core is free; nothing sleeps), so a slot takes its compute time.
+
+| piece of work (60 slots) | median | p90 | max |
+|---|---|---|---|
+| producer, the slowest 100 ms chunk of a slot | 0.6 ms | 0.7 ms | 1.0 ms (no backlog: 0 ms in every slot) |
+| the emit (search + ready candidates), starts at 14.101 s | 38 ms | 52 ms | 65 ms |
+| **the tail, after the slot's end = the window path's `post_slotend`** | **58 ms** | 71 ms | **85 ms** |
+
+- The window path's result is complete **15.06 s into the period (median), 15.09 s at worst**: 0.41 s before the 15.5 s audio start is left for E and L (section 4).
+  Against a *boundary* deadline (15.0 s, section 5) the tail's decodes miss it by 58 to 85 ms.
+- Where the 986 decodes of the 60 slots come from: the emit 380 (39 %, done about 0.86 s before the end), the tail 572 (58 %), the OSD pass 34 (3 %).
+- Pi and x86 give the **same message set on every slot**; the streaming flow and the batch `cells:p0_window` differ by **one decode** (986 against 985).
+- For the same `qso3_busy` the Pi costs 11 x (emit), 16 x (tail) the x86 host's: about 13 x in all. The batch `p0_window` (0.24 s) is the production (about 0.1 s over
+  the 150 chunks, spread over the reception) plus these two; reading it as the time after the end overstates it four- to five-fold.
+- **Not modelled**: the board's `Finalize` (SNR baseline, QSO hand-off, UI: 100-130 ms on the CoreS3), the late path, the QSO-context AP pass, the resampler (the 8 kHz audio is
+  made before the clock), a second core; the gain shift is the slot's own peak. The AP pass and `Finalize` add to the tail: measure them before quoting the margin.
+
 How to repeat it:
 
 - Cross-build in a container with `gcc-aarch64-linux-gnu`, glibc target (not musl: the malloc differs). The host's `~/.cargo/config.toml` may force
@@ -104,7 +125,7 @@ How to repeat it:
 ## 7. Not measured
 
 - **E**, the encode time on the Pi. **L**, the output chain: the Pi's USB audio to the IC-705 and its VOX turnaround (no IC-705 was on the Pi).
-- A streaming run: the audio fed at its own pace and the time from the partner's last symbol to the published result (the figure that replaces the
-  batch worst case of section 6). `CellsProducer::advance_window` is the entry the board uses.
+- On the Pi: `Finalize`'s equivalent (the SNR baseline and the hand-off), the **QSO-context AP pass** (`decode_partner`: 245-248 ms on the CoreS3, not measured on
+  the Pi), the late path on a second core, and the resampler; section 6's streaming run models none of them.
 - The partner DT distribution on a real band.
 - Memory: resident set 5.4 MB for the three configurations (`/usr/bin/time -v`, `qso3_busy`, 2026-12-04); not measured over the 60 slots.
