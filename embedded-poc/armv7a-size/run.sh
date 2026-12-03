@@ -13,7 +13,7 @@ probes=("$@")
 [ ${#probes[@]} -eq 0 ] && probes=(ft8w ft8w,text ft4c ft4c,text ft4c8 ft4c8,text ft8w,fft ft4c8,fft)
 for f in "${probes[@]}"; do
   t="$OUT/${f//,/-}"
-  CARGO_TARGET_DIR="$t" RUSTFLAGS="-Zunstable-options -Cpanic=immediate-abort -Ctarget-cpu=cortex-a9 -Ctarget-feature=+no-movt" \
+  CARGO_TARGET_DIR="$t" RUSTFLAGS="-Zunstable-options -Cpanic=immediate-abort -Ctarget-cpu=cortex-a9 -Ctarget-feature=+no-movt ${EXTRA_RUSTFLAGS:-}" \
     cargo "+$NIGHTLY" build -q --release --target armv7a-none-eabihf --features "$f" \
     -Z build-std=core,alloc,compiler_builtins -Z build-std-features=optimize_for_size
   arm-none-eabi-ld --gc-sections --emit-relocs -e probe -u probe "$OUT/host.o" \
