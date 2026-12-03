@@ -70,7 +70,7 @@ pub mod sync;
 pub mod sync2d;
 pub mod tx;
 // `sin` / `cos` without libm's large-argument reduction under no_std (`trig.rs`'s doc)
-#[cfg(feature = "cells-flow")]
+#[cfg(all(feature = "cells-flow", feature = "ft8"))]
 pub(crate) mod small_sort;
 pub(crate) mod trig;
 
