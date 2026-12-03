@@ -141,22 +141,26 @@ fn best_positions(cells: &Ft4Cells, keep: usize) -> Vec<Ft4CellsCand> {
         }
     }
     let rows = (R0_MAX - R0_MIN + 1) as u32;
-    let mut v: Vec<Ft4CellsCand> = heap
-        .into_iter()
-        .map(|(Reverse(score), o)| Ft4CellsCand {
-            carrier_bin: CARRIER_BIN_MIN + (o / rows) as usize,
-            row0: R0_MIN + (o % rows) as i64,
-            score,
-            rate: cells.rate(),
-        })
-        .collect();
-    // score descending, then scan order (carrier, then row): what the full sort's stability gave
-    v.sort_by(|a, b| {
-        b.score
-            .cmp(&a.score)
-            .then(a.carrier_bin.cmp(&b.carrier_bin))
-            .then(a.row0.cmp(&b.row0))
-    });
+    // score descending, then scan order (carrier, then row): what the full sort's stability gave. The heap's key is that order
+    // reversed and total (`order` is distinct per position), so its pops, worst first, written from the back are the sorted
+    // list: no `sort_by` (its merge-sort, 436 bytes of the armv7a FT4 image, `docs/notes/ICAP_FIT.md`).
+    let blank = Ft4CellsCand {
+        carrier_bin: 0,
+        row0: 0,
+        score: 0,
+        rate: cells.rate(),
+    };
+    let mut v: Vec<Ft4CellsCand> = alloc::vec![blank; heap.len()];
+    for slot in v.iter_mut().rev() {
+        if let Some((Reverse(score), o)) = heap.pop() {
+            *slot = Ft4CellsCand {
+                carrier_bin: CARRIER_BIN_MIN + (o / rows) as usize,
+                row0: R0_MIN + (o % rows) as i64,
+                score,
+                rate: cells.rate(),
+            };
+        }
+    }
     v
 }
 

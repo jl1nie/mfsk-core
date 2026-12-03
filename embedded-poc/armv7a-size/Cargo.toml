@@ -20,6 +20,8 @@ num-complex = { version = "0.4", default-features = false }
 ft8w = ["mfsk-core/ft8", "mfsk-core/osd"]
 # The FT8 window path alone (no subtraction), driven as rp2350-qemu drives it.
 ft8win = ["ft8w"]
+# The FT8 window path without the OSD (`OsdOptions::Off`, no `mfsk-core/osd`): the BP staircase only, as ft8_lib decodes.
+ft8n = ["mfsk-core/ft8"]
 ft4c = ["mfsk-core/ft4", "mfsk-core/ft8"]
 # The FT4 cells flow at 8 kHz (`Ft4Rate::Hz8000`, the preset `p0_for`).
 ft4c8 = ["ft4c"]

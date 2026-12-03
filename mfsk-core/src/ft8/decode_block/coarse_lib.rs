@@ -539,7 +539,21 @@ fn band_best(
             }
         }
     }
-    let mut out: Vec<Pos> = heap.into_sorted_vec().into_iter().map(|b| b.0).collect();
+    // `into_sorted_vec`, without its in-place `ptr::swap` (on the 6-byte `Pos` it links `memmove`: 552 bytes of the armv7a image,
+    // `docs/notes/ICAP_FIT.md`): the heap's pops come out worst first, written from the back. `ByBetter` is a strict total
+    // order, so the list is the same.
+    let blank = Pos {
+        k: 0,
+        score: 0,
+        j: 0,
+        hs: 0,
+    };
+    let mut out: Vec<Pos> = alloc::vec![blank; heap.len()];
+    for slot in out.iter_mut().rev() {
+        if let Some(b) = heap.pop() {
+            *slot = b.0;
+        }
+    }
     for p in &mut out {
         p.hs = hard_sync(cells, p.k() - lo, p.j());
     }
@@ -620,8 +634,8 @@ fn finish(
     let tstep = rate.cells_nstep() as f32 / rate.hz() as f32;
     let mut kept = suppress(merge(lists, keep_raw), pool);
     if order == Order::PoolThenHardSync {
-        // stable: equal counts stay in score order
-        kept.sort_by_key(|p| core::cmp::Reverse(p.hs));
+        // stable: equal counts stay in score order (`engine::small_sort`, as `sort_by_key`)
+        crate::engine::small_sort::insertion_sort_by(&mut kept, |a, b| b.hs.cmp(&a.hs));
     }
     kept.truncate(keep);
     kept.into_iter()
