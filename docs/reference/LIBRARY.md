@@ -3007,7 +3007,7 @@ and differ only in which inner steps they enable:
   about 135 taps at 48 kHz, evaluated once per output); the 12 kHz functions are unchanged to the sample. Measured: the 22 recordings through 12 -> 48 -> 8 kHz decode 225 / 285 of `jt9`'s 402 at
   15 / 30 candidates (the 12 -> 8 kHz model that preceded it: 226 / 286). These pieces run on the CoreS3 (`embedded-poc/m5stack-cores3-app`) and, as a measurement, on an RP2350 (a Cortex-M33 under QEMU,
   `embedded-poc/rp2350-qemu`).
-* **The presets and the rest of the flow** (`fixed-point` = `cells-flow`, `Hz8000`): `CellsOptions::{p0_window(), p0_late()}` (+ `with_max_cand`, `OsdOptions`, `SicOptions`) are the two P0 presets, the **window path**
+* **The presets and the rest of the flow** (`fixed-point` = `cells-flow` + `cells-ap`, `Hz8000`): `CellsOptions::{p0_window(), p0_late()}` (+ `with_max_cand`, `OsdOptions`, `SicOptions`) are the two P0 presets, the **window path**
   (30 candidates, the BP staircase, an OSD deferred and capped at 6) and the **late path** (the same with two subtraction passes), and `decode_block_cells_with(audio, Ft8Rate, &GatedSearch, &options)` runs one over a slot's
   audio in one call (host convenience: it builds the whole band's store, which is not a microcontroller's memory profile). A firmware drives the pieces instead: `CellsProducer::{new, advance, finish, restart, store}`
   makes the rows as the audio arrives, and **`advance_window(&window, first)` / `finish_window` / `first_needed()` take only a sliding window of the slot** (a pair of rows reads 3 200 samples at 8 kHz, and the pairs come in
@@ -3015,7 +3015,7 @@ and differ only in which inner steps they enable:
   bit for bit the whole-slot cells at any block size, `tests/cells_producer.rs`). `SnrBaseline::new(cells, tables)` is the slot's noise floor for the decodes' SNR, and **`SnrBaselineAccum::{new, add_rows, finish, reset}`** sums it as the
   rows are written, bit for bit the same (27 ms of the CoreS3's time after the slot's end moved into the reception). The late path over the caller's memory is `sic_passes_osd` (the incremental subtraction of
   `ft8dec`, `ft8dec_sic`) with a `SicStorage` the firmware keeps (its audio source must hold the whole slot: the late path of an RP2350 without PSRAM does not fit 520 KB, 624 KB measured), and `ApContext` is the QSO
-  context of the AP rung. Numbers and the board runs: `docs/notes/PROFILES.md` section 0, `embedded-poc/rp2350-qemu/README.md`, `docs/notes/FT8_WINDOW_AND_COARSE_DESIGN.md` section 36h.
+  context of the AP rung (`cells-ap`). Numbers and the board runs: `docs/notes/PROFILES.md` section 0, `embedded-poc/rp2350-qemu/README.md`, `docs/notes/FT8_WINDOW_AND_COARSE_DESIGN.md` section 36h.
 * `osd_available()` — whether this build has FT8's OSD fallback. `DecodeDepth::osd` and `Tuning::osd` do something
   only if so (`fft-rustfft`, or the `osd` feature without it); otherwise they are ignored without an error, and an
   application that must have OSD asserts it at compile time.

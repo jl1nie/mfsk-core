@@ -528,7 +528,7 @@ impl<'a> CellsWorker<'a> {
     /// runs: until S4 of `docs/notes/FIXED_POINT_DECOUPLING_PLAN.md` the host build ran it whatever the options, at 2-3x the time and
     /// no decode that shows (`PI3_JT9_GAP.md` section 21), so the cells flow decoded differently on a Linux host (611 rows on the
     /// board build, 635 with `fft-rustfft`: `tests/cells_backend_parity.rs`). Not the QSO-context rung
-    /// ([`with_ap_context`](Self::with_ap_context)).
+    /// (`with_ap_context`, feature `cells-ap`).
     pub fn with_ladder_ap(mut self, ladder_ap: bool) -> Self {
         self.ladder_ap = ladder_ap;
         self
