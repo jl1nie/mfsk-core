@@ -167,9 +167,28 @@ its slot; **extras** are decodes outside `jt9`'s list (not shown to be false: th
 - **Against the faithful pipeline**: the cells flow with the SIC is **13 points under Normal and 16 under Deep**; the window path is 27 under Normal. The faithful pipeline gives the
   same hits on the Pi as on the host; it does not fit the reply budget (section 4).
 - **Why the 60-slot figures of `PI3_JT9_GAP.md` section 1 (88-90 % for the SIC) are higher than these**: they used a cells flow that ran the blind-CQ AP rung the board does not have
-  (section 21 of that note: this build lacks it), and the 38 busy slots of those 60 have no complete reference list (`BAND_BB_P1_PATH.md`: an extra there may be a missing reference).
-  The 22 recordings are the cleanest reference there is; the busy 38 give no recall figure here.
-- **Not shown**: precision beyond the extras count (the 22 recordings' extras are 2 to 8 a configuration; a phantom guard is `tests/`'s job, `CLAUDE.md` section 4), the 38 busy slots' recall.
+  (section 21 of that note: this build lacks it), and the reference of the 38 busy slots was ft8_lib's own list, which is incomplete (936 entries against the 1 056 `jt9` finds: section 7.1).
+- **Not shown**: precision beyond the extras count (the 22 recordings' extras are 2 to 8 a configuration; a phantom guard is `tests/`'s job, `CLAUDE.md` section 4); the busy 38's recall is in section 7.1.
+### 7.1 All 60 slots, with `jt9`'s references for the busy 38 too (2026-12-04)
+
+`scripts/jt9_reference_tsv.py` makes a reference file from `jt9` (the beta6 binary of `scripts/build_jt9_upstream.sh`, `-8 -d 3 -L 200 -H 3000`, the command of the 22 recordings' fixture); it reproduces
+`ft8_lib_jt9_beta6.tsv` row for row (402 of 402). New fixtures: `mfsk-core/tests/fixtures/ft8_lib_busy_jt9_beta6.tsv` (the 38 `20m_busy` recordings of ft8_lib `9fec6ca3`: **1 056 decodes**, 18-34 a recording; the wavs
+are not vendored) and `qso3_busy_jt9_beta6.tsv` (21 decodes: the faithful pipeline's 21 exactly). The 60 slots have **1 458 references** (402 + 1 056). Hits against them (the stream rows: Pi, one core; the batch rows and
+the faithful ones: x86 host, the same message sets):
+
+| configuration | 22 recordings (402) | busy 38 (1 056) | **all 60 (1 458)** | extras (22 / 38) |
+|---|---|---|---|---|
+| window path (emit 14.1 s + tail), stream | 270 (67.2 %) | 709 (67.1 %) | **979 (67.1 %)** | 2 / 5 |
+| early SIC at 14.5 s, OSD capped (the board's), stream | 314 (78.1 %) | 865 (81.9 %) | 1 179 (80.9 %) | 7 / 8 |
+| **early SIC at 14.0 s, OSD at once, stream** | 323 (80.3 %) | 876 (83.0 %) | **1 199 (82.2 %)** | 7 / 13 |
+| SIC at 15.0 s, OSD at once, stream | 325 (80.8 %) | 878 (83.1 %) | 1 203 (82.5 %) | 8 / 13 |
+| batch `p0_late` / `sic2osd` / `sic3osd` | 316 / 325 / 327 | 866 / 878 / 890 | 1 182 (81.1 %) / 1 203 (82.5 %) / 1 217 (83.5 %) | 7-8 / 9-14 |
+| faithful Normal, AP off | 377 (93.8 %) | 999 (94.6 %) | **1 376 (94.4 %)** | 2 / 14 |
+| faithful Deep, AP off | 389 (96.8 %) | 1 032 (97.7 %) | **1 421 (97.5 %)** | 4 / 16 |
+
+The busy slots are not harder for the cells flow than the 22 recordings (83.0 % against 80.3 % at 14.0 s); the window path is 67 % in both. The recommended configuration (the SIC at 14.0 s, the OSD at once) finds
+**82.2 % of `jt9`'s 1 458, against the faithful Normal's 94.4 %**. The extras of the busy slots (13 for the stream row, 14-16 for the faithful ones) are decodes `jt9` does not list.
+
 - The lever left to the SIC (the cells subtractor against the faithful one, +1 to 4 points at most): `PI3_JT9_GAP.md` sections 10 and 17.
 
 How to repeat it: `pi3_sweep <config> <the 22 wavs>` for each configuration above (the files named in the fixture's first column, in `embedded-poc/assets/`; nine of them have a 202-byte
@@ -222,7 +241,7 @@ after the slot's end completes it. The message sets equal the x86 host's on all 
 - **Started at 14.5 s the SIC's decodes are out 0.17 s before the slot's end** (14.83 s) and all the work is done 30 ms (median; 49 ms at most) after it: **15.05 s, which leaves 0.45 s of the 15.5 s
   audio start for E and L**, with **78.1 % instead of the window path's 67.2 %** (for DT <= 0.5 s: 170 against 144 of 228). Started at the slot's end it is done 15.35 s (median; 15.39 s at most).
 - The cost of starting early is 2 hits (14.5 s) to 6 (13.5 s) of 402; on the 60 slots the SIC finds 1 192 / 1 186 / 1 164 decodes at 14.5 / 14.0 / 13.5 s against 1 198 at 15.0 s.
-- **Not in this run** (the AP pass is in section 8.4): E and L, a second core, the 38 busy slots' recall (no complete reference), and the window path's own emit (this mode replaces it:
+- **Not in this run** (the AP pass is in section 8.4): E and L, a second core, and the window path's own emit (this mode replaces it:
   the SIC at T is the only decode before the tail). A slot's late-DT signals are decoded from an incomplete audio (about 79 % of them, section 8.2).
 
 ### 8.4 With the AP pass in the stream (`pi3_stream sic=14.5` and the window path, Pi, one core, 60 slots)
@@ -316,6 +335,18 @@ faithful `Decoder<Ft8>` at `Depth::Deep` without / with the AP (the ceiling).
 DT far from its last one; the phantoms near a strong signal. The window variants run on the whole slot (an upper bound for the window path at its emit).
 
 How to repeat it: `ap_busy_cells [near] [faithful] <the 60 wavs of section 7's corpus>` (`cells-ap` build; about 2 minutes for the sweep, 3 more with `faithful`), `ap_busy_cells phantoms <wavs>` for the false accepts.
+
+### 8.7 The QSO context set for the SIC's rounds costs nothing (`pi3_stream sic=14.0 osd=inline ctx`, Pi, one core, 60 slots; measured 2026-12-04)
+
+Section 8.6 needs the context on the worker for the rounds, not only for a separate `decode_partner` pass. Two runs, one partner a run (the latest-DT station, an ordinary one):
+
+| (Pi, `sic=14.0 osd=inline`) | the SIC's cost (median / max) | all work after the end, latest-DT partner (median / max) | all work, ordinary partner (median / max) |
+|---|---|---|---|
+| context for the separate pass only | 528-531 / 644-650 ms | 68 / 134 ms | 52 / 112 ms |
+| **context for the rounds too** | 528-529 / 645-663 ms | 66 / **150 ms** | 52 / 112 ms |
+
+The context costs **nothing at the median** and at most +16 ms at the maximum (predicted +20-100 ms: the rung runs only on the candidates within 50 Hz and 0.4 s of the partner). With it everything, the SIC and the
+AP pass included, is done **15.15 s into the period at the latest**: 0.35 s of the 15.5 s audio start is left for E and L.
 
 How to repeat it: `pi3_sic_split [passes] <wavs>` for 8.1; for 8.2 the wavs with the samples after T zeroed, `pi3_sweep cells:p0_late`; for 8.3 `pi3_stream sic=T <wavs>` (`cells-ap` build, as section 6),
 scored against `ft8_lib_jt9_beta6.tsv` as in section 7.

@@ -27,6 +27,9 @@
 //! **`osd=inline`** / **`osd=inline-ad`** (right after `sic=T`): the OSD at once for every attempt the BP staircase fails (`ft8b.f90`'s ten runs, or the four of seeds `a` and `d`), the OSD cap of the board's
 //! `p0_late` off: what a Pi has the time for.
 //!
+//! **`ctx`** (after `sic=T` / `osd=`): in the `P` runs the QSO context is set on the worker for the whole slot (the SIC's rounds and the tail run the AP rung on the candidates near the partner), not only for the
+//! separate `decode_partner` pass; the `P` line's last column is the early SIC's cost in that run.
+//!
 //! **`sic=T`** (first argument): no emit; at `T` seconds into the slot the late path's flow (`CellsOptions::p0_late`: 30 candidates, SIC 2 passes, the OSD capped at 6 a round) runs once on a **copy** of the
 //! store as it is then and the audio so far (zero beyond), as the board's late path is handed a copy of the cells and the audio; the tail after the slot's end completes it. `E <slot> <start_ms> <cost_ms> <decodes>`
 //! is added per slot; `P` (the AP pass in the stream, for two partners) runs in this mode too, with the SIC at `T` in the stream; `Q` is the window path's mode only.
@@ -137,13 +140,14 @@ fn run_partner(
     p: &Partner,
     ready_s: f64,
     start_s: f64,
+    keep_ctx: bool,
 ) -> PartnerRun {
     worker.set_ap_context(Some(p.ctx));
     let before = found.len();
     let t = Instant::now();
     let added = worker.decode_partner(store, depth, 0.25, found);
     let cost = t.elapsed().as_secs_f64();
-    worker.set_ap_context(None);
+    worker.set_ap_context(keep_ctx.then_some(p.ctx));
     let done_s = start_s + cost;
     for f in &found[before..] {
         stamped.push(Stamped {
@@ -190,8 +194,11 @@ fn run_slot(
     worker: &mut CellsWorker<'_>,
     partner: Option<&Partner>,
     early_sic: Option<f64>,
+    ctx_rounds: bool,
 ) -> Run {
     let rate = Ft8Rate::Hz8000;
+    // `ctx` (the QSO context set on the worker for the whole slot, so the SIC's rounds and the tail run the AP rung on the candidates near the partner)
+    worker.set_ap_context(partner.filter(|_| ctx_rounds).map(|p| p.ctx));
     let depth = options.depth();
     let osd_k = match options.osd {
         OsdOptions::Capped { k, .. } => k,
@@ -330,6 +337,7 @@ fn run_slot(
                 p,
                 t_arr,
                 core_free,
+                ctx_rounds,
             );
             core_free = r.done_s;
             partner_run = Some(r);
@@ -384,10 +392,12 @@ fn run_slot(
             p,
             SLOT_S,
             end_window,
+            ctx_rounds,
         );
         end = r.done_s;
         partner_run = Some(r);
     }
+    worker.set_ap_context(None);
     Run {
         stamped,
         emit_start,
@@ -438,6 +448,12 @@ fn main() {
     if osd_inline.is_some() {
         args.remove(0);
     }
+    // `ctx`: the QSO context is set on the worker for the whole slot in the `P` runs, so the SIC's rounds run the AP rung on the candidates near the partner (what `ap_busy_cells` shows is needed for a reply
+    // that a strong neighbour overlaps), not only the separate `decode_partner` pass
+    let ctx_rounds = args.first().is_some_and(|a| a == "ctx");
+    if ctx_rounds {
+        args.remove(0);
+    }
     let emit_rows: usize = match args.first().and_then(|a| a.parse().ok()) {
         Some(n) => {
             args.remove(0);
@@ -485,6 +501,7 @@ fn main() {
             &mut worker,
             None,
             early_sic,
+            false,
         );
         let uniq: HashSet<&String> = run.stamped.iter().map(|s| &s.msg).collect();
         let post = (run.end - SLOT_S) * 1e3;
@@ -575,11 +592,12 @@ fn main() {
                 &mut worker,
                 Some(p),
                 early_sic,
+                ctx_rounds,
             );
             if let Some(r) = &with.partner {
                 let last = LAST_SYMBOL_S + p.dt as f64;
                 println!(
-                    "P {slot} {kind} {} {} {:.2} {:.1} {:.0} {:.0} {:.0} {:.1} {} {:.1}",
+                    "P {slot} {kind} {} {} {:.2} {:.1} {:.0} {:.0} {:.0} {:.1} {} {:.1} {:.1}",
                     p.msg.replace(' ', "_"),
                     p.stage,
                     p.dt,
@@ -589,7 +607,8 @@ fn main() {
                     (r.done_s - SLOT_S) * 1e3,
                     r.cost_s * 1e3,
                     r.added,
-                    (with.end - SLOT_S) * 1e3
+                    (with.end - SLOT_S) * 1e3,
+                    with.sic_cost * 1e3
                 );
             }
         }
