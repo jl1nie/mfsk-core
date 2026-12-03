@@ -1,0 +1,37 @@
+[package]
+name = "armv7a-size"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+description = "What the FT8 / FT4 cells flows cost in code as one relocatable image on a bare-metal Cortex-A9 (ICAP's app window). Outside the workspace (embedded-poc). run.sh builds and measures."
+
+[workspace]
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+mfsk-core = { path = "../../mfsk-core", default-features = false, features = ["alloc", "fft-extern", "cells-flow"] }
+num-complex = { version = "0.4", default-features = false }
+
+[features]
+# One entry each: the FT8 cells flow's window path at 8 kHz (with the OSD), the FT4 cells flow at 12 kHz.
+ft8w = ["mfsk-core/ft8", "mfsk-core/osd"]
+# The FT8 window path alone (no subtraction), driven as rp2350-qemu drives it.
+ft8win = ["ft8w"]
+ft4c = ["mfsk-core/ft4", "mfsk-core/ft8"]
+# The FT4 cells flow at 8 kHz (`Ft4Rate::Hz8000`, the preset `p0_for`).
+ft4c8 = ["ft4c"]
+# The decodes turned into text in the image (`unpack77`); without it the caller gets the 77 bits.
+text = []
+# mfsk-core's own FFT (`engine::fft::BuiltinPlanner` / `BuiltinPlanner16`) in the image instead of the stub.
+fft = []
+# With `fft`: `BuiltinPlanner16` itself (all four mixed sc16 plans, chosen at run time) instead of the flow's one plan.
+fft-all = ["fft"]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"

@@ -23,6 +23,7 @@
 // The deprecated Goertzel family is still what the old S3 flow and the low-memory decode call: allowed here, deprecated for everyone outside.
 #![allow(deprecated)]
 
+use crate::engine::trig;
 use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -361,7 +362,7 @@ pub fn fill_symbol_spectra_generic<Sc: crate::engine::scalar::SpecScalar, S: Aud
     for tone in 0..NTONES {
         let tone_freq = freq_hz + tone as f32 * TONE_SPACING_HZ;
         let dphi = -two_pi_over_fs * tone_freq;
-        rotators[tone] = Complex::new(dphi.cos(), dphi.sin());
+        rotators[tone] = Complex::new(trig::cosf(dphi), trig::sinf(dphi));
     }
 
     let mut sym_buf = [0.0f32; NSPS];
@@ -565,8 +566,8 @@ pub fn fill_symbol_spectra_goertzel_at<S: AudioSample>(
     for tone in 0..NTONES {
         let tone_freq = freq_hz + (tone as f32) * TONE_SPACING_HZ;
         let omega = two_pi_over_fs * tone_freq;
-        cos_w[tone] = omega.cos();
-        sin_w[tone] = omega.sin();
+        cos_w[tone] = trig::cosf(omega);
+        sin_w[tone] = trig::sinf(omega);
         coeff[tone] = 2.0 * cos_w[tone];
     }
 
@@ -659,8 +660,8 @@ struct HannRecurrence {
 impl HannRecurrence {
     fn new(theta: f32) -> Self {
         Self {
-            cos_t: theta.cos(),
-            sin_t: theta.sin(),
+            cos_t: trig::cosf(theta),
+            sin_t: trig::sinf(theta),
             c: 1.0,
             s: 0.0,
         }
@@ -717,8 +718,8 @@ fn fill_hann_2t<S: AudioSample>(
         let cycles = omega * (nsps / 2) as f32 / core::f32::consts::TAU;
         let frac = cycles - cycles.floor();
         let theta = core::f32::consts::TAU * frac;
-        rot_c[tone] = theta.cos();
-        rot_s[tone] = theta.sin();
+        rot_c[tone] = trig::cosf(theta);
+        rot_s[tone] = trig::sinf(theta);
     }
     // the window once per call, its first half (`w[k] == w[len - k]`, `nsps + 1` floats: 5 KB at 8 kHz), made by `HannRecurrence`
     let mut weight = HannRecurrence::new(core::f32::consts::TAU / len as f32);

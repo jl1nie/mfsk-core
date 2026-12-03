@@ -66,6 +66,15 @@ fn the_streamed_cells_are_the_whole_slots_cells() {
         }
         assert_eq!(p.finish(&a), p.rows());
         same_rows(p.store(), &whole, whole.n_time(), name);
+        // the store given up by the producer (`into_store`, the producer's buffers freed) is the same store, filled as far
+        let rows = p.store().filled_rows();
+        let given = p.into_store();
+        assert_eq!(
+            given.filled_rows(),
+            rows,
+            "{name}: into_store keeps the filled rows"
+        );
+        same_rows(&given, &whole, whole.n_time(), "into_store");
         // a slot whose audio stops short (a dropped block at the end): the last pair waits for `finish`, which reads zeros there, as the whole-slot flow does
         let short = &a[..a.len() - 1_000];
         let (_, whole) =

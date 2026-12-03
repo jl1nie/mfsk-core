@@ -106,7 +106,11 @@ fn bins_per_tone(submode: u8) -> usize {
 
 /// Map `B90·Ts` to the fading-table index, mirroring
 /// `q65_intrinsics_fastfading`'s `hidx` calculation including the
-/// `[0, 63]` clamp.
+/// `[0, 63]` clamp: row `i` is `fading_tables::{GAUSS,LORENTZ}_TAPS_{i+1}` (see [`FadingRow::with_taps`]).
+pub fn fading_table_index(b90_ts: f32) -> usize {
+    table_index(b90_ts)
+}
+
 fn table_index(b90_ts: f32) -> usize {
     let b90 = b90_ts / TS_QRA64;
     // The C source uses `(int)(... - 0.499)` which truncates toward
@@ -306,14 +310,31 @@ impl FadingRow {
         model: FadingModel,
         decoder_es_no_metric: f32,
     ) -> Self {
-        let big_m = code.M;
-        let bpt = bins_per_tone(submode);
         let hidx = table_index(b90_ts);
         let (hlen, taps) = match model {
             FadingModel::Gaussian => (GAUSS_LEN[hidx], GAUSS_TAPS[hidx]),
             FadingModel::Lorentzian => (LORENTZ_LEN[hidx], LORENTZ_TAPS[hidx]),
         };
         debug_assert_eq!(taps.len(), hlen, "fading table length mismatch");
+        Self::with_taps(code, submode, b90_ts, taps, decoder_es_no_metric)
+    }
+
+    /// [`new`](Self::new) with the table row given by the caller: `taps` must be row
+    /// [`fading_table_index`]`(b90_ts)` of the model, `fading_tables::GAUSS_TAPS_{i+1}` or
+    /// `fading_tables::LORENTZ_TAPS_{i+1}` (then the result is `new`'s, bit for bit). `new` indexes the
+    /// model's table of rows, so all 64 rows are linked (both models' when the model is not a constant); a
+    /// decoder that names only the rows its spread sweep reaches keeps the others out of its image. Measured
+    /// (armv7a-none-eabihf, `opt-level = "z"`, LTO, the four Lorentzian rows Q65-60D's sweep reaches):
+    /// `.rodata` 4 144 -> 752 bytes. A wrong row is not detected: the metric is then that of another spread.
+    pub fn with_taps(
+        code: &QraCode,
+        submode: u8,
+        b90_ts: f32,
+        taps: &[f32],
+        decoder_es_no_metric: f32,
+    ) -> Self {
+        let big_m = code.M;
+        let bpt = bins_per_tone(submode);
         let b90 = b90_ts / TS_QRA64;
         let degrade_db = 8.0 * b90.ln() / MAX_SPREAD_HZ.ln();
         let es_no_metric = decoder_es_no_metric * 10_f32.powf(degrade_db / 10.0);
@@ -629,6 +650,42 @@ pub fn esnodb_fast_fading(
 mod tests {
     use super::*;
     use crate::fec::qra15_65_64::QRA15_65_64_IRR_E23;
+
+    /// `with_taps` with row `fading_table_index(b90_ts)` is `new`, bit for bit, for every row of both
+    /// models and every sub-mode; the public `*_TAPS_{i+1}` statics are row `i` of the tables `new` reads.
+    #[test]
+    fn with_taps_is_new_for_every_row() {
+        use super::super::fading_tables as ft;
+        let code = &QRA15_65_64_IRR_E23;
+        let b90_for = |i: usize| TS_QRA64 * (((i as f32) + 0.5 + 0.499) * 1.09_f32.ln()).exp();
+        for i in 0..64 {
+            let b90_ts = b90_for(i);
+            assert_eq!(fading_table_index(b90_ts), i, "row {i}");
+            for (model, taps) in [
+                (FadingModel::Gaussian, GAUSS_TAPS[i]),
+                (FadingModel::Lorentzian, LORENTZ_TAPS[i]),
+            ] {
+                for sub in 0..5 {
+                    let a = FadingRow::new(code, sub, b90_ts, model, 1.5);
+                    let b = FadingRow::with_taps(code, sub, b90_ts, taps, 1.5);
+                    assert_eq!(a.es_no_metric().to_bits(), b.es_no_metric().to_bits());
+                    assert_eq!(a.weights().len(), b.weights().len());
+                    assert!(
+                        a.weights()
+                            .iter()
+                            .zip(b.weights())
+                            .all(|(x, y)| x.to_bits() == y.to_bits())
+                    );
+                }
+            }
+        }
+        // the names: `_{i+1}` is row `i`
+        assert!(core::ptr::eq(LORENTZ_TAPS[0], &ft::LORENTZ_TAPS_1[..]));
+        assert!(core::ptr::eq(LORENTZ_TAPS[50], &ft::LORENTZ_TAPS_51[..]));
+        assert!(core::ptr::eq(LORENTZ_TAPS[63], &ft::LORENTZ_TAPS_64[..]));
+        assert!(core::ptr::eq(GAUSS_TAPS[0], &ft::GAUSS_TAPS_1[..]));
+        assert!(core::ptr::eq(GAUSS_TAPS[63], &ft::GAUSS_TAPS_64[..]));
+    }
 
     #[test]
     fn table_index_clamps_to_range() {

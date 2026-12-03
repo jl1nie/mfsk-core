@@ -19,6 +19,7 @@ use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
 
+use crate::engine::trig;
 use num_complex::{Complex, Complex32};
 #[cfg(not(feature = "std"))]
 #[allow(unused_imports)]
@@ -44,7 +45,7 @@ pub fn fft_10(x: &mut [Complex32; 10]) {
     fft_5(&mut o);
     for k in 0..10 {
         let phi = -core::f32::consts::TAU * k as f32 / 10.0;
-        let w = Complex32::new(phi.cos(), phi.sin());
+        let w = Complex32::new(trig::cosf(phi), trig::sinf(phi));
         x[k] = e[k % 5] + w * o[k % 5];
     }
 }
@@ -55,7 +56,7 @@ pub fn build_twiddles() -> Box<[Complex32; N]> {
     for n2 in 0..N2 {
         for k1 in 0..N1 {
             let phi = -core::f32::consts::TAU * (n2 as f32) * (k1 as f32) / (N as f32);
-            t[n2 * N1 + k1] = Complex32::new(phi.cos(), phi.sin());
+            t[n2 * N1 + k1] = Complex32::new(trig::cosf(phi), trig::sinf(phi));
         }
     }
     // Box<[T]> to Box<[T; N]>: same layout, the length is N
@@ -126,6 +127,16 @@ impl Plan2560Sc16 {
                 buf[N1 * k2 + k1] = Complex::new(re, im);
             }
         }
+    }
+}
+
+/// The plan as an [`Fft16`](crate::engine::fft::Fft16), forward only: a `fft-extern` planner can hand it out as it is.
+impl crate::engine::fft::Fft16 for Plan2560Sc16 {
+    fn process(&self, buf: &mut [Complex<i16>]) {
+        Plan2560Sc16::process(self, buf);
+    }
+    fn len(&self) -> usize {
+        2560
     }
 }
 

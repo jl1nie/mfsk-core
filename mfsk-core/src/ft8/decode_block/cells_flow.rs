@@ -26,8 +26,11 @@ use num_traits::Float;
 
 use super::super::decode::{DecodeDepth, DecodeResult};
 use super::super::params::{COSTAS, DEFAULT_BP_MAX_ITER};
+#[cfg(feature = "cells-ap")]
 use super::ap_context::ApContext;
-use super::coarse_lib::{HalfDbCells, coarse_sync_gated_cells, merge_cells_parts, search_cells};
+use super::coarse_lib::{HalfDbCells, coarse_sync_gated_cells};
+#[cfg(feature = "cells-ap")]
+use super::coarse_lib::{merge_cells_parts, search_cells};
 use super::coarse_sync::GatedSearch;
 use super::fill_symbol_spectra::{SymMask, sym_in_mask};
 use super::pre_bp_gate::BpGate;
@@ -434,15 +437,19 @@ pub struct CellsWorker<'a> {
     osd_queued: u64,
     osd_ran: u64,
     /// The operator's QSO: the AP rung runs on the candidates near the partner ([`with_ap_context`](CellsWorker::with_ap_context)).
+    #[cfg(feature = "cells-ap")]
     ap_ctx: Option<ApContext>,
     /// The faithful ladder's AP step ([`with_ladder_ap`](CellsWorker::with_ladder_ap)); off, as on the board.
     ladder_ap: bool,
 }
 
 /// The half width of the band [`CellsWorker::decode_partner`] searches round the partner's frequency, Hz (8 bins of 3.125 Hz), and how many candidates it keeps.
+#[cfg(feature = "cells-ap")]
 const PARTNER_HALF_BAND_HZ: f32 = 25.0;
+#[cfg(feature = "cells-ap")]
 const PARTNER_CANDIDATES: usize = 4;
 /// The search keeps this many before the DT window is applied (the window drops the ones that sit far from where the partner was).
+#[cfg(feature = "cells-ap")]
 const PARTNER_POOL: usize = 12;
 
 /// An attempt queued for the OSD fallback ([`CellsWorker::take_osd_attempts`]): the candidate, the place of the attempt and its `OsdRank` score. Opaque; it can be moved to
@@ -510,6 +517,7 @@ impl<'a> CellsWorker<'a> {
             pending: Vec::new(),
             osd_queued: 0,
             osd_ran: 0,
+            #[cfg(feature = "cells-ap")]
             ap_ctx: None,
             ladder_ap: false,
         }
@@ -520,7 +528,7 @@ impl<'a> CellsWorker<'a> {
     /// runs: until S4 of `docs/notes/FIXED_POINT_DECOUPLING_PLAN.md` the host build ran it whatever the options, at 2-3x the time and
     /// no decode that shows (`PI3_JT9_GAP.md` section 21), so the cells flow decoded differently on a Linux host (611 rows on the
     /// board build, 635 with `fft-rustfft`: `tests/cells_backend_parity.rs`). Not the QSO-context rung
-    /// ([`with_ap_context`](Self::with_ap_context)).
+    /// (`with_ap_context`, feature `cells-ap`).
     pub fn with_ladder_ap(mut self, ladder_ap: bool) -> Self {
         self.ladder_ap = ladder_ap;
         self
@@ -543,12 +551,14 @@ impl<'a> CellsWorker<'a> {
     /// This worker with the operator's QSO ([`ApContext`]) set, or cleared with `None` (the default: no AP, every decode as before). With one, a candidate within
     /// [`ApContext::WINDOW_HZ`] of the partner that the BP staircase and the OSD did not decode gets the context's AP passes (`ft8b.f90` `ipass` 5..11: the bits of the
     /// message the partner is expected to send locked, then the masked BP and OSD). **A divergence from WSJT-X**, off unless set.
+    #[cfg(feature = "cells-ap")]
     pub fn with_ap_context(mut self, ap_ctx: Option<ApContext>) -> Self {
         self.ap_ctx = ap_ctx;
         self
     }
 
     /// [`with_ap_context`](Self::with_ap_context) on a worker that is kept (the application refreshes the context between slots).
+    #[cfg(feature = "cells-ap")]
     pub fn set_ap_context(&mut self, ap_ctx: Option<ApContext>) {
         self.ap_ctx = ap_ctx;
     }
@@ -557,6 +567,7 @@ impl<'a> CellsWorker<'a> {
     /// minimum**: the partner may be below what the slot's search keeps, section 23 of `docs/notes/PI3_JT9_GAP.md`: in a busy band knowing where it is is worth about 1 dB and the AP
     /// another 1.5-2), each decoded with the AP rung and **without the pre-BP gate** (fitted without AP). A decode already in `known` is not added again. Returns how many
     /// were added; 0 without a context or in a stage with no pass ([`ApStage::Calling`](super::ApStage::Calling)).
+    #[cfg(feature = "cells-ap")]
     pub fn decode_partner(
         &mut self,
         cells: &HalfDbCells,
@@ -664,6 +675,15 @@ impl<'a> CellsWorker<'a> {
             cells,
             t: self.tables,
         };
+        let pass = PassCtx::FIRST
+            .with_bp(StaircaseBp::MinSum)
+            .with_ladder_ap(self.ladder_ap)
+            .skip_d(cand.score < self.d_min_score)
+            .with_osd_seeds(self.osd_seeds)
+            .with_osd_mode(mode, hs.unwrap_or(0))
+            .with_gate(gate);
+        #[cfg(feature = "cells-ap")]
+        let pass = pass.with_ap_context(self.ap_ctx);
         process_candidate_with_scratch_ctx(
             self.cs,
             self.bp,
@@ -678,14 +698,7 @@ impl<'a> CellsWorker<'a> {
                 DEFAULT_BP_MAX_ITER
             },
             &[],
-            PassCtx::FIRST
-                .with_bp(StaircaseBp::MinSum)
-                .with_ladder_ap(self.ladder_ap)
-                .skip_d(cand.score < self.d_min_score)
-                .with_osd_seeds(self.osd_seeds)
-                .with_osd_mode(mode, hs.unwrap_or(0))
-                .with_gate(gate)
-                .with_ap_context(self.ap_ctx),
+            pass,
         )
     }
 
@@ -886,8 +899,10 @@ impl<'a> CellsWorker<'a> {
 /// `snr_db` is [`SnrBaseline`]'s (against `jt9`'s: mean 0, SD 2.1 dB **in-sample**, OSD off, `tests/cells_flow_accuracy.rs`).
 ///
 /// **A deliberate divergence from WSJT-X** (see this module). Peak memory: the cells (172 KB at 200-3000 Hz, made as bytes by the demux: no
-/// `u16` band in between) plus the scores of the band (n_carriers x 60 bytes) and the spectra of one candidate; 258 KB on the host heap meter
-/// at 200-3000 Hz, against 422 KB for the `fine_sync_at` flow. Candidates are taken in the search's hard-sync order (no block-0 re-rank).
+/// `u16` band in between) plus the search's selection (at most 3 600 positions of 6 bytes since 2026-12; before, the scores of the band, n_carriers
+/// x 60 bytes, and every position above a cut) and the spectra of one candidate; 258 KB on the host heap meter at 200-3000 Hz before the bounded
+/// selection (not measured since on the host; the Cortex-M33's window path: 279 -> 223 KB, `docs/notes/ICAP_FIT.md`), against 422 KB for the
+/// `fine_sync_at` flow. Candidates are taken in the search's hard-sync order (no block-0 re-rank).
 pub fn decode_block_cells<S: AudioSample>(
     audio: &[S],
     rate: Ft8Rate,

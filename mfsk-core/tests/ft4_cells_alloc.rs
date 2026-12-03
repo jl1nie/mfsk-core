@@ -10,10 +10,13 @@ struct Counting;
 static LIVE: AtomicIsize = AtomicIsize::new(0);
 static BLOCKS: AtomicIsize = AtomicIsize::new(0);
 static SMALL: AtomicUsize = AtomicUsize::new(0);
+/// The high-water mark of `LIVE` (reset by a test that reads it).
+static PEAK: AtomicIsize = AtomicIsize::new(0);
 
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        LIVE.fetch_add(l.size() as isize, Ordering::Relaxed);
+        let now = LIVE.fetch_add(l.size() as isize, Ordering::Relaxed) + l.size() as isize;
+        PEAK.fetch_max(now, Ordering::Relaxed);
         BLOCKS.fetch_add(1, Ordering::Relaxed);
         if l.size() <= 256 {
             SMALL.fetch_add(1, Ordering::Relaxed);
@@ -325,4 +328,69 @@ fn ft4_cells_board_arrangement_keeps_nothing() {
         last.0 <= first.0 && last.1 <= first.1,
         "held grows from {first:?} after slot 5 to {last:?} after slot 60"
     );
+}
+
+/// The FT4 cells flow at 8 kHz as a receiver with the slot outside its memory runs it (ICAP's radios, `docs/notes/ICAP_FIT.md`): the
+/// audio arrives in blocks of 100 ms and goes to the producer and the SNR periodogram as it comes, the search runs on the store, and
+/// each candidate reads its symbols through `Ft4Audio` from the slot the host keeps. The decoder's heap peak over the slot, the host's
+/// copy of the audio not counted, must stay under [`PEAK_8K`]. Fails if the decoder starts holding the slot (97 kB at 8 kHz) or a
+/// second store, or a buffer sized for the slot appears.
+#[test]
+fn ft4_cells_8k_streamed_heap_peak() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    use mfsk_core::engine::dsp::resample::resample_to_8k;
+    use mfsk_core::engine::ft4_coarse::{Ft4SavgBuilder, Ft4SnrProfile};
+    use mfsk_core::ft4::cells::{
+        Ft4CellsOptions, Ft4CellsProducer, Ft4CellsWorker, Ft4Rate, ft4_gain_shift_for_peak, search,
+    };
+    /// Measured 2026-12-03 on the host: 165 098 B (161 kB; 153 kB at the end of the capture: the store of 86 kB for a 7.5 s slot, the
+    /// producer's and the periodogram's transforms with rustfft's plans, which a board's planner makes smaller), with 10 % over it.
+    const PEAK_8K: isize = 181_600;
+    let path = common::corpus::golden_path_or_upstream(
+        "ft4/000000_000002.wav",
+        Some("FT4/000000_000002.wav"),
+    )
+    .unwrap();
+    let raw = common::load_wav_i16_opt(&path).unwrap();
+    let mut a12 = vec![0i16; 90_000];
+    let n = raw.len().min(a12.len());
+    a12[..n].copy_from_slice(&raw[..n]);
+    // the host's slot: 7.5 s at 8 kHz, made before the count starts
+    let slot = resample_to_8k(&a12, 12_000);
+    drop(a12);
+    let rate = Ft4Rate::Hz8000;
+    let opts = Ft4CellsOptions::p0_for(rate);
+    let shift = ft4_gain_shift_for_peak(slot.iter().map(|&v| (v as i32).abs()).max().unwrap());
+    let base = LIVE.load(Ordering::Relaxed);
+    PEAK.store(base, Ordering::Relaxed);
+    let mut producer = Ft4CellsProducer::new_at(rate, slot.len(), shift);
+    let mut savg = Ft4SavgBuilder::with_nsps(rate.nsps(), slot.len());
+    let mut have = 0;
+    while have < slot.len() {
+        let next = (have + 800).min(slot.len());
+        savg.push(&slot[have..next]);
+        producer.advance(&slot, next);
+        have = next;
+    }
+    producer.finish(&slot);
+    let after_capture = PEAK.load(Ordering::Relaxed) - base;
+    let snr = Ft4SnrProfile::new(&savg.finish(), 100.0, 3000.0);
+    let cands = search(producer.store(), opts.max_cand);
+    let mut worker = Ft4CellsWorker::new(&opts);
+    let mut decodes = 0;
+    let mut src: &[i16] = &slot;
+    for c in &cands {
+        decodes += worker
+            .decode_candidate_from(&mut src, c, snr.as_ref())
+            .is_some() as usize;
+    }
+    let peak = PEAK.load(Ordering::Relaxed) - base;
+    eprintln!(
+        "FT4 cells at 8 kHz, streamed: {decodes} decodes, heap peak {peak} B ({} kB; after the capture {} kB), store {} kB",
+        peak / 1024,
+        after_capture / 1024,
+        producer.store().n_time() * producer.store().row_len() / 1024
+    );
+    assert!(decodes >= 10, "{decodes} decodes");
+    assert!(peak <= PEAK_8K, "heap peak {peak} B, ceiling {PEAK_8K}");
 }

@@ -47,7 +47,7 @@ use crate::fec::ldpc::osd_npre::{NDEEP2_174_91, osd174_91};
 use crate::msg::decode_request::{DefaultPolicy, MessagePolicy};
 use crate::msg::hash_table::CallsignHashTable;
 use crate::msg::wsjt77::Wsjt77Fields;
-use crate::msg::wsjt77::unpack77_fields;
+use crate::msg::wsjt77::{Fields77Lite, unpack77_fields, unpack77_lite};
 use num_complex::Complex;
 
 /// Display floor for FT8's `xsnr2` SNR, and the threshold of the
@@ -2087,6 +2087,31 @@ fn policy_accepts<Pol: MessagePolicy>(policy: &Pol, message: &Wsjt77Fields, pass
         && policy.accepts(codec_is_plausible(message), FT8_FILTERS, message)
 }
 
+/// The message of `msg77` if [`policy_accepts`] takes it, for a policy that cannot reject ([`MessagePolicy::CAN_REJECT`]
+/// `false`: [`DefaultPolicy`], the codec's verdict as `FT8_FILTERS` says, the cells flows'): the same verdict read from the
+/// stack-only [`Fields77Lite`], so nothing renders text (`docs/notes/ICAP_FIT.md`). `None` where [`unpack77_fields`] is
+/// `None` or the verdict refuses. The lite form's calls, pieces and verdict are the fields' (`msg::wsjt77`'s
+/// `lite_is_unpack77_fields`), and the codec's verdict is `Wsjt77Fields::is_plausible` (`Wsjt77Message`'s
+/// `MessageCodec::is_plausible`).
+fn lite_accepted(msg77: &[u8], pass: PassCtx) -> Option<Fields77Lite> {
+    let m = unpack77_lite(msg77)?;
+    ((pass.contest || !quirky_pieces(m.standard_pieces())) && (!FT8_FILTERS || m.is_plausible()))
+        .then_some(m)
+}
+
+/// Whether the hypothesis' locked callsigns come back out of the callsign fields (the AP validator).
+#[cfg(feature = "fft-rustfft")]
+fn holds_calls<'a, I: Iterator<Item = &'a str>>(
+    calls: impl Fn() -> I,
+    ap_cfg: &crate::msg::ap::ApHint,
+) -> bool {
+    let holds = |want: &Option<alloc::string::String>| match want {
+        None => true,
+        Some(w) => calls().any(|c| c.eq_ignore_ascii_case(w)),
+    };
+    holds(&ap_cfg.call1) && holds(&ap_cfg.call2)
+}
+
 /// `ft8b.f90` v3.0.0, right after `unpack77`:
 ///
 /// ```fortran
@@ -2101,17 +2126,28 @@ fn policy_accepts<Pol: MessagePolicy>(policy: &Pol, message: &Wsjt77Fields, pass
 /// pass moves on. The two range checks that precede it upstream
 /// (`i3 > 5`, `i3=0 & n3 > 6`, `i3=0 & n3=2`) are already what
 /// [`unpack77_fields`] refuses; an unpack failure is refused there too.
-/// Judged on the rendered text, as upstream does, because `/R` can sit on
-/// either callsign.
-fn wsjtx_quirky(message: &Wsjt77Fields) -> bool {
-    use alloc::string::ToString;
-    matches!(
-        message,
-        Wsjt77Fields::Standard { .. } | Wsjt77Fields::RttyRoundup { .. }
-    ) && {
-        let text = message.to_string();
-        text.contains("/R") || text.starts_with("TU; ")
+/// Judged on the text, as upstream does, because `/R` can sit on either
+/// callsign: read from the pieces `Display` writes
+/// ([`Wsjt77Fields::standard_pieces`]), byte by byte, without rendering it.
+pub(crate) fn wsjtx_quirky(message: &Wsjt77Fields) -> bool {
+    quirky_pieces(message.standard_pieces())
+}
+
+/// [`wsjtx_quirky`] on the pieces, whoever made them.
+fn quirky_pieces(pieces: Option<[&str; 9]>) -> bool {
+    let Some(pieces) = pieces else {
+        return false;
+    };
+    let (mut prev, mut head, mut n, mut slash_r) = (0u8, [0u8; 4], 0usize, false);
+    for b in pieces.iter().flat_map(|p| p.bytes()) {
+        if n < 4 {
+            head[n] = b;
+        }
+        n += 1;
+        slash_r |= prev == b'/' && b == b'R';
+        prev = b;
     }
+    slash_r || (n >= 4 && head == *b"TU; ")
 }
 
 /// The f32 LLRs the OSD fallback reads (`try_fallback`): Step 1's own arrays, borrowed, or a set made for it. The made set is boxed and made in a function of its own
@@ -2706,6 +2742,10 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
                     if hard_errors >= max_errors {
                         return false;
                     }
+                    if !Pol::CAN_REJECT {
+                        return lite_accepted(&msg77, pass)
+                            .is_some_and(|m| holds_calls(|| m.callsigns(), ap_cfg));
+                    }
                     let Some(message) = unpack77_fields(&msg77, &CallsignHashTable::new()) else {
                         return false;
                     };
@@ -2717,11 +2757,7 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
                     // *callsign fields*. This used to be a substring
                     // test over the whole rendered message, which a
                     // grid or an exchange could satisfy by accident.
-                    let holds = |want: &Option<alloc::string::String>| match want {
-                        None => true,
-                        Some(w) => message.callsigns().any(|c| c.eq_ignore_ascii_case(w)),
-                    };
-                    holds(&ap_cfg.call1) && holds(&ap_cfg.call2)
+                    holds_calls(|| message.callsigns(), ap_cfg)
                 };
 
                 // AP + BP
@@ -2783,7 +2819,7 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
 
     // The cells flow's AP rung: the operator's QSO (`PassCtx::ap_ctx`, set by the application) locks the bits of the message the partner is expected to send, on the candidates near the
     // partner's frequency. Not on the OSD-only re-run of a queued attempt (the first attempt has run it), not unless a context was set: the cells flow without one decodes exactly as before.
-    #[cfg(feature = "cells-flow")]
+    #[cfg(feature = "cells-ap")]
     if accepted.is_none()
         && pass.ap
         && pass.osd_mode != super::types::OsdMode::Only
@@ -2814,9 +2850,13 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
     // accept, so a wrong one removes its waveform from the residual
     // and takes the real signal underneath with it — see
     // `FrameDecodable::MESSAGE_FILTER_DEFAULT`.
-    let message = unpack77_fields(&bp.message77, &CallsignHashTable::new())?;
-    if !policy_accepts(policy, &message, pass) {
-        return None;
+    if Pol::CAN_REJECT {
+        let message = unpack77_fields(&bp.message77, &CallsignHashTable::new())?;
+        if !policy_accepts(policy, &message, pass) {
+            return None;
+        }
+    } else {
+        lite_accepted(&bp.message77, pass)?;
     }
     if known.iter().any(|r| *r.message77() == bp.message77) {
         return None;
@@ -2853,7 +2893,7 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
 /// (it lost 8 % of the true decodes at -22 dB for no measured gain): what keeps the false accepts down is the window the rung may run in ([`ApContext::is_near`]). The AP decodes
 /// that the rung's candidate already queued for the deferred OSD are dequeued by the caller. Memory: the locked LLRs on the stack (`#[inline(never)]`, so that the AP-less frame
 /// of the candidate path does not carry them), the scratch and the OSD's work are the candidate's own (`BpScratch::osd_work`): nothing is allocated per call but a decode's `Vec`s.
-#[cfg(feature = "cells-flow")]
+#[cfg(feature = "cells-ap")]
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 fn ap_rung_cells<Pol: MessagePolicy>(
@@ -2887,6 +2927,9 @@ fn ap_rung_cells<Pol: MessagePolicy>(
                 .all(|((&m, &v), &b)| !m || (b == 1) == v)
             {
                 return false;
+            }
+            if !Pol::CAN_REJECT {
+                return lite_accepted(msg77, pass).is_some();
             }
             let Some(message) = unpack77_fields(msg77, &CallsignHashTable::new()) else {
                 return false;
@@ -2974,5 +3017,43 @@ fn method_of_pass(pass: u8) -> Option<DecodeMethod> {
         5..=12 => Some(DecodeMethod::ap_from_pass(pass)),
         14..=23 => Some(DecodeMethod::Osd),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod quirky_tests {
+    use super::*;
+    use alloc::string::ToString;
+
+    /// Fails if the pieces-based check disagrees with the rendered-text one (`ft8b.f90`: `index(msg37,'/R')`, `msg37(1:4).eq.'TU; '`)
+    /// on any of 300 000 random 77-bit payloads of `i3` 1, 2 and 3 that unpack, or if those payloads never exercise both drops (so
+    /// the comparison could not have failed).
+    #[test]
+    fn quirky_from_pieces_is_quirky_from_text() {
+        let (mut s, mut slash_r, mut tu, mut n) = (0x9e37_79b9u32, 0usize, 0usize, 0usize);
+        for i in 0..300_000u32 {
+            let mut msg = [0u8; 77];
+            for b in msg.iter_mut() {
+                s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                *b = (s >> 31) as u8;
+            }
+            let i3 = 1 + i % 3;
+            for k in 0..3 {
+                msg[74 + k] = ((i3 >> (2 - k)) & 1) as u8;
+            }
+            let Some(m) = unpack77_fields(&msg, &CallsignHashTable::new()) else {
+                continue;
+            };
+            n += 1;
+            let text = m.to_string();
+            let old = text.contains("/R") || text.starts_with("TU; ");
+            slash_r += text.contains("/R") as usize;
+            tu += text.starts_with("TU; ") as usize;
+            assert_eq!(wsjtx_quirky(&m), old, "{text}");
+        }
+        assert!(
+            n > 100_000 && slash_r > 100 && tu > 100,
+            "unpacked {n}, /R {slash_r}, TU; {tu}"
+        );
     }
 }

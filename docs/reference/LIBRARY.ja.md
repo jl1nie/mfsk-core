@@ -2838,12 +2838,12 @@ FT8 モジュールは共有パイプラインの上に並列のエントリ群�
   (スロット末尾より前の emit の、早い / 遅いの振り分け)。**リサンプル**: `resample_to_8k` と `LinearResamplerI16To8k` は `src_rate` を 8 kHz にする。Kaiser 低域通過 (通過 3,200 Hz、阻止 4,000 Hz、40 dB。
   48 kHz で約 135 タップ、出力ごとに 1 回評価)。12 kHz の関数はサンプル単位で変わらない。測定: 22 録音を 12 → 48 → 8 kHz に通すと、15 / 30 候補で `jt9` の 402 件中 225 / 285 を復号する
   (それ以前の 12 → 8 kHz モデルは 226 / 286)。CoreS3 (`embedded-poc/m5stack-cores3-app`) と、測定として RP2350 (QEMU 上の Cortex-M33、`embedded-poc/rp2350-qemu`) で動いている。
-* **プリセットと流れの残り** (`fixed-point` = `cells-flow`、`Hz8000`): `CellsOptions::{p0_window(), p0_late()}` (+ `with_max_cand`、`OsdOptions`、`SicOptions`) が 2 つの P0 プリセットで、**window path** (候補 30、BP の段階的な試行、後回しで上限 6 の OSD) と
+* **プリセットと流れの残り** (`fixed-point` = `cells-flow` + `cells-ap`、`Hz8000`): `CellsOptions::{p0_window(), p0_late()}` (+ `with_max_cand`、`OsdOptions`、`SicOptions`) が 2 つの P0 プリセットで、**window path** (候補 30、BP の段階的な試行、後回しで上限 6 の OSD) と
   **late path** (同じ流れに引き算 2 回) です。`decode_block_cells_with(audio, Ft8Rate, &GatedSearch, &options)` は、スロットの音声に対して 1 回の呼び出しでどちらかを走らせます (ホスト向けの便利関数: 帯域全体のストアを作るので、マイコンのメモリの形ではありません)。
   ファームは部品を直接呼びます: `CellsProducer::{new, advance, finish, restart, store}` が音声の到着に合わせて行を作り、**`advance_window(&window, first)` / `finish_window` / `first_needed()` はスロットのスライディングウィンドウだけを受け取ります** (行のペアは 8 kHz で 3 200 サンプルを読み、
   ペアは順に進むので、呼び出し側は `first_needed()` より前を捨てられます。window path のピーク・ヒープは、最大 4 800 サンプルのウィンドウで 295 KB、スロット全体の 240 KB をセルと並べて持つと 514 KB です。どのブロック幅でも、スロット全体の
   セルとビット一致 (`tests/cells_producer.rs`))。`SnrBaseline::new(cells, tables)` は復号の SNR のための、スロットの雑音の基準で、**`SnrBaselineAccum::{new, add_rows, finish, reset}`** は行が書かれるたびにそれを足していきます (結果はビット一致。CoreS3 の、スロット終了後の 27 ms が、受信中に移ります)。
-  呼び出し側のメモリの上での late path は、ファームが保持する `SicStorage` を使う `sic_passes_osd` (`ft8dec` の増分引き算、`ft8dec_sic`) です (音声の供給元はスロット全体を持つ必要があり、PSRAM のない RP2350 の late path は 520 KB に収まりません: 実測 624 KB)。`ApContext` は AP の段の QSO 文脈です。
+  呼び出し側のメモリの上での late path は、ファームが保持する `SicStorage` を使う `sic_passes_osd` (`ft8dec` の増分引き算、`ft8dec_sic`) です (音声の供給元はスロット全体を持つ必要があり、PSRAM のない RP2350 の late path は 520 KB に収まりません: 実測 624 KB)。`ApContext` は AP の段の QSO 文脈です(`cells-ap`)。
   数値とボードでの実行: `docs/notes/PROFILES.md` の section 0、`embedded-poc/rp2350-qemu/README.md`、`docs/notes/FT8_WINDOW_AND_COARSE_DESIGN.md` の section 36h。
 * `osd_available()` — このビルドに FT8 の OSD フォールバックがあるか。`DecodeDepth::osd` と `Tuning::osd` が
   効くのはある場合だけ (`fft-rustfft`、なければ `osd` feature)。ない場合はエラーなしで無視されるので、OSD が必須の
@@ -2879,6 +2879,14 @@ half-dB の行スペクトルの 2 次元探索 (4 つの Costas ブロック、
 * 測定 (ホスト): WSJT-X の FT4 サンプルで `jt9` の 14 件中 9 件、幻なし、SNR は `jt9` と 0.6 dB 以内 (減算なし。本家経路は 3 ラウンド
   の減算で 14)。合成した混雑スロット 10 個で 150 局中 144 局。ノイズのみ 1 000 スロットで復号なし。**既知の損失**: 20 dB 強い局から
   100-200 Hz 離れた弱い局 (設計ノート §7)。
+* **8 kHz** (もう一つの相違: WSJT-X は 12 kHz だけを読む): `Ft4Rate::{Hz12000, Hz8000}`。`decode_slot_at(audio, rate, &opts)`、
+  `Ft4CellsProducer::new_at(rate, ..)`、`Ft4Cells::new_at`、`snr_profile_at` (取り込み中は `Ft4SavgBuilder::with_nsps(rate.nsps(), ..)`)、
+  `Ft4CellsOptions::p0_for(rate)` (8 kHz では `nsync > 11`)。ストアの格子は両レートで同じ (24 ms ごとの行、10.42 Hz のビン)。8 kHz
+  の行変換は 768 点 (`engine::dsp::fft_mixed_768_sc16`、利得は 1152 点と同じ 1/128)、SNR のピリオドグラムは 1 536 点の f32 FFT。`fft-extern` のボードは両方を用意する (どちらも 2 の冪でなく、ESP のプランナーはどちらも持たない。`engine::fft::BuiltinPlanner` / `BuiltinPlanner16` は両方を持つ)。候補は
+  ストアのレートを持つ (`Ft4CellsCand::rate`)。`Ft4CellsWorker::decode_candidate_from(&mut A, ..)` はスロットを `Ft4Audio` 経由で
+  1 シンボルずつ読む (候補 1 つで 119 回) ので、受信機はスロットをデコーダのメモリの外 (SD、SDRAM) に置ける。ホスト: WSJT-X の
+  サンプルを 8 kHz に変換したもので `jt9` の 14 件中 10 件、幻なし。ノイズのみ 1 000 スロットで復号なし、10 000 スロットでは通常 0 件、自局の AP で 2 件 (12 kHz は 1 件)。ストリーミングでヒープの
+  ピーク 161 kB (`docs/notes/ICAP_FIT.md`)。減算は 12 kHz のみ。
 * AP: `Ft4CellsWorker::set_ap(Option<&ApHint>)` (`clear_ap` で無効、既定は無効): 本家の受信側の仮説をラダーの最後の段で試す。
   仮説はブラインドの `CQ ??? ???` と、ヒントのコールがあれば `MyCall ??? ???`。unpack できない復号は捨てる
   (`ft4_decode.f90:447-448`)。ホスト: 1 局の閾値が 0.25-0.43 dB 下がり、他局どうしの交信とノイズでは余計な復号なし。
@@ -2916,10 +2924,11 @@ Rust ホスト消費者に関係する分だけをまとめる。`no_std` と固
 | `full` | off | 全プロトコル + `uvpacket` + `packet-bytes` + `serde` + `parallel` + ホスト FFT |
 | `parallel` | on | パイプラインでの rayon `par_iter`（wasm では no-op） |
 | `fft-rustfft` | on | ホストの FFT バックエンド |
-| `fft-extern` | off | 最終バイナリが `mfsk_core_make_default_fft_planner` を供給する。`engine::fft` 参照 |
+| `fft-extern` | off | 最終バイナリが `mfsk_core_make_default_fft_planner` を供給する。`engine::fft` 参照。FFT ライブラリが無ければ `engine::fft::BuiltinPlanner` / `BuiltinPlanner16`（pure Rust）を返せる。対応するのは cells flow の長さだけで、忠実パイプライン（FT8 のダウンサンプル、WSPR、MSK144、JT9）の長さは扱わない |
 | `dotprod-extern` | off | 同様に `mfsk_core_dotprod_f32` |
-| `fixed-point` | off | **cells flow** (= `cells-flow`、2026-12-01 以降): FT8 / FT4 を 8 kHz で、半 dB のセルからデコードする。それが読む整数フロントエンドを含む。**加法的**: `full,fixed-point` は `full` のすべての関数と結果を保つ。以前は組込の数値パス(`u16` のスペクトログラム)だった。それは今は `old-s3-flow` |
-| `cells-flow` | off | `fixed-point` の実体(アプリケーションが指定する名前)。加法的 |
+| `fixed-point` | off | **cells flow** (= `cells-flow` + `cells-ap`、2026-12-01 以降。`cells-ap` は 2026-12-03 に分離): FT8 / FT4 を 8 kHz で、半 dB のセルからデコードする。それが読む整数フロントエンドを含む。**加法的**: `full,fixed-point` は `full` のすべての関数と結果を保つ。以前は組込の数値パス(`u16` のスペクトログラム)だった。それは今は `old-s3-flow` |
+| `cells-flow` | off | QSO 文脈の AP の段を除いた cells flow(AP を使わないイメージが指定する名前。例: ICAP のアプリ)。加法的 |
+| `cells-ap` | off | FT8 cells flow の QSO 文脈の AP の段(`ApContext`、`CellsWorker::with_ap_context` / `set_ap_context` / `decode_partner`。2026-12-03 以降)。`cells-flow` を含意し、`fixed-point` がこれを含意する。これがないとそれらの項目は存在しない(黙って何もしないのではなくコンパイルエラー)。文脈を設定しない worker のデコードはどちらでも同じ |
 | `old-s3-flow` | off | **非推奨**(旧 S3 フローとともに削除、`docs/notes/PROFILES.md` section 9): 旧 S3 フローの `u16` スペクトログラム、`i16` DFT、スライディング和。8 kHz では `coarse_sync_gated` / `decode_block_low_mem` / Goertzel の窓と探索も別になる。**加法的ではない**。`nstep-half` と `cells-flow` を含意する。ボードは `fixed-point` と並べて指定する |
 | `serde` | off | 公開結果型への `Serialize`/`Deserialize` |
 | `instrument` | off | `wspr::instrument` と `fec::conv::fano::instrument` のプロセスグローバルな 22 個のカウンタ。組込の WSPR ベンチマークと 2 つのテストが読む。`full` には含まれない |

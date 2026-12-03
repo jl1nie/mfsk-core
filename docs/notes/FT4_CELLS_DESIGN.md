@@ -495,3 +495,12 @@ cuts the loop, so a miss there is a candidate not tried, not a late reply.
 **Tests.** `ft4_cells_p0_preset` pins (30, 10); `BUSY_MISSED` is the three left. **The merge gate's feature set (`full,internal-testing`) does not include
 `fixed-point`, so the `ft4_cells*` tests ran zero tests there**; they were run with `full,internal-testing,fixed-point` (9 + 3 passed) and the whole crate with
 it (194 binaries, all ok). Tier C's `ft4` sweep (the faithful path) was not run; the corpus above was run through the cells flow in a probe that is not kept.
+
+## 22. The flow at 8 kHz (2026-12-03)
+
+`Ft4Rate::Hz8000`, for a receiver whose audio is 8 kHz (ICAP's radios). The measurements and the gate (`nsync > 11` at 8 kHz) are in
+`docs/notes/ICAP_FIT.md`. In short, the store's grid is the 12 kHz one (rows of 24 ms, bins of 10.42 Hz), so the store and the search
+are unchanged. The producer's transform is 768 points, the worker's DFT 384 samples a symbol, and the SNR periodogram 1 536 points of
+the same 5.208 Hz bins. The worker reads the slot through `Ft4Audio`, one symbol at a time. At 12 kHz every result is bit for bit as
+before (`ft4_cells_decode_as_recorded`, and `decode_slot_at(.., Hz12000)` against `decode_slot`). Tests: `tests/ft4_cells_8k.rs`,
+`ft4_cells_alloc.rs`'s `ft4_cells_8k_streamed_heap_peak`.

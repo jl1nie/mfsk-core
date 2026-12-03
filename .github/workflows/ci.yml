@@ -604,7 +604,12 @@ jobs:
               # `cells-flow` is additive: the WHOLE suite, not the tests that were re-gated for it. Every test that passes under `full` must pass beside
               # the cells flows, and the cells flows' own tests (and T1 whole: the faithful pipeline is the host's there) run on top. A reviewer found
               # (2026-12-01) that a selected list had let a public 8 kHz entry change under the feature.
-              cargo nextest run -p mfsk-core --features full,cells-flow,internal-testing --release --no-fail-fast
+              # With `cells-ap` (implies `cells-flow`; 2026-12-03): the AP rung's tests (`cells_ap`) are in it too.
+              cargo nextest run -p mfsk-core --features full,cells-ap,internal-testing --release --no-fail-fast
+              # The FT4 cells flow at 8 kHz on mfsk-core's own FFT (`engine::fft::BuiltinPlanner*`), as an app without an FFT library
+              # runs it: built only without `fft-rustfft`, so it is not in the suite above.
+              cargo test -p mfsk-core --release --no-default-features --features std,ft4,ft8,cells-flow,fft-extern,internal-testing \
+                --test ft4_cells_8k_builtin_fft
               ;;
             ignored-integration|catchall)
               test_args=""
@@ -647,6 +652,8 @@ jobs:
 
       - name: Install Rust (pinned, rust-toolchain.toml)
         uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          targets: armv7a-none-eabihf
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
@@ -658,6 +665,15 @@ jobs:
           else
             cargo build -p mfsk-core --no-default-features --features "${{ matrix.features }}" --release
           fi
+
+      # The `alloc` rows are the no_std ones. On the host a dependency that links `std` (0.10.1's `q65`
+      # enabled `fft-rustfft`, so rustfft) still builds, because the host sysroot has `std`; a bare-metal
+      # target has none, so it fails there. armv7a-none-eabihf: Cortex-A, the target of the Q65 app in
+      # icap-sdk, which carried a patch against 0.10.1 for this (docs/reference/EMBEDDED.md, "A loadable
+      # app"). All 19 rows built on 2026-12-03.
+      - name: Build no_std rows for a bare-metal target (armv7a-none-eabihf)
+        if: startsWith(matrix.features, 'alloc')
+        run: cargo build -p mfsk-core --no-default-features --features "${{ matrix.features }}" --release --target armv7a-none-eabihf
 
   # ───────────────────────────────────────────────────────────────
   # mfsk-ffi: cdylib build + Rust-level ABI tests + the C++ driver

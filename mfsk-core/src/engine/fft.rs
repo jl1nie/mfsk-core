@@ -21,6 +21,9 @@
 //!   this on ESP32-S3 to bridge to `esp-dsp` via `esp-idf-sys`, on
 //!   RP2350 to bridge to CMSIS-DSP, or for any custom backend (FPGA
 //!   accelerator, etc.). See [`default_planner`] for the contract.
+//!   A target with no FFT library can return [`BuiltinPlanner`] /
+//!   [`BuiltinPlanner16`] from those factories: pure Rust, `no_std`,
+//!   the lengths the decoders plan.
 //!
 //! ## Trait shape
 //!
@@ -34,6 +37,9 @@
 //!
 //! Backends are free to cache plans internally; callers should keep
 //! a single planner per decode session and reuse it across sizes.
+
+mod builtin;
+pub use builtin::{BuiltinPlanner, BuiltinPlanner16};
 
 use alloc::boxed::Box;
 
@@ -393,77 +399,24 @@ mod rustfft_backend_i16 {
         }
     }
 
-    /// Phase 1.7.7a host adapter for the 3840-pt FT8 spectrogram FFT.
-    /// Bit-exact match to embedded `MixedRadix3840Sc16Fft` (esp-dsp
-    /// 256-pt sc16 + f32 PFA), via the software port in
-    /// `engine::dsp::fft_mixed_3840_sc16::Plan3840Sc16`.
-    ///
-    /// Without this adapter `RustFft16Adapter` ran a single rustfft
-    /// 3840-pt + flat `1/N` scaling — mathematically the same DFT
-    /// but with completely different per-stage quantisation error
-    /// than embedded. The mismatch caused weak-signal recall to
-    /// diverge between host `compute_spectrogram` (fixed-point) and
-    /// the S3 wav_sim baseline (host 3 vs embedded 7 on qso3_busy).
-    struct MixedRadix3840Sc16Adapter {
-        plan: crate::engine::dsp::fft_mixed_3840_sc16::Plan3840Sc16,
-    }
-
-    impl Fft16 for MixedRadix3840Sc16Adapter {
-        fn process(&self, buf: &mut [Complex<i16>]) {
-            self.plan.process(buf);
-        }
-        fn len(&self) -> usize {
-            3840
-        }
-    }
-
-    /// The 2560-pt FFT of the FT8 spectrogram at 8 kHz (`Ft8Rate::Hz8000`): 256 x 10, the same 256-point sc16 kernel and
-    /// total gain `1/256` as the 3840 one. The generic fallback below would scale by `1/2560` and quantise every cell
-    /// to a tenth of what the 3840 path has.
-    struct MixedRadix2560Sc16Adapter {
-        plan: crate::engine::dsp::fft_mixed_2560_sc16::Plan2560Sc16,
-    }
-
-    impl Fft16 for MixedRadix2560Sc16Adapter {
-        fn process(&self, buf: &mut [Complex<i16>]) {
-            self.plan.process(buf);
-        }
-        fn len(&self) -> usize {
-            2560
-        }
-    }
-
-    /// The 1152-pt FFT of the FT4 cells' rows (`ft4::cells`): 128 x 9, the radix-2 sc16 kernel and a total gain of `1/128`.
-    /// The generic fallback below would scale by `1/1152`.
-    struct MixedRadix1152Sc16Adapter {
-        plan: crate::engine::dsp::fft_mixed_1152_sc16::Plan1152Sc16,
-    }
-
-    impl Fft16 for MixedRadix1152Sc16Adapter {
-        fn process(&self, buf: &mut [Complex<i16>]) {
-            self.plan.process(buf);
-        }
-        fn len(&self) -> usize {
-            1152
-        }
-    }
+    // The mixed-radix sc16 plans (3840 and 2560: FT8's spectrogram, 1152 and 768: FT4's cells rows) are `Fft16` themselves and
+    // are handed out as they are: bit-exact with the boards' (esp-dsp's 256-/128-point sc16 kernel and an f32 short DFT), where
+    // the generic fallback below would scale by `1/N` and quantise differently (Phase 1.7.7a: host 3 vs S3 7 decodes on qso3_busy
+    // until the 3840 one was the board's).
 
     impl FftPlanner16 for RustFftPlanner16 {
         fn plan_forward(&mut self, len: usize) -> Box<dyn Fft16> {
             if len == 3840 {
-                return Box::new(MixedRadix3840Sc16Adapter {
-                    plan: crate::engine::dsp::fft_mixed_3840_sc16::Plan3840Sc16::new(),
-                });
+                return Box::new(crate::engine::dsp::fft_mixed_3840_sc16::Plan3840Sc16::new());
             }
             if len == 2560 {
-                return Box::new(MixedRadix2560Sc16Adapter {
-                    plan: crate::engine::dsp::fft_mixed_2560_sc16::Plan2560Sc16::new(),
-                });
+                return Box::new(crate::engine::dsp::fft_mixed_2560_sc16::Plan2560Sc16::new());
             }
             if len == 1152 {
-                return Box::new(MixedRadix1152Sc16Adapter {
-                    plan: crate::engine::dsp::fft_mixed_1152_sc16::Plan1152Sc16::new(),
-                });
+                return Box::new(crate::engine::dsp::fft_mixed_1152_sc16::Plan1152Sc16::new());
+            }
+            if len == 768 {
+                return Box::new(crate::engine::dsp::fft_mixed_768_sc16::Plan768Sc16::new());
             }
             Box::new(RustFft16Adapter {
                 inner: self.inner.plan_fft_forward(len),
@@ -471,9 +424,9 @@ mod rustfft_backend_i16 {
         }
         fn plan_inverse(&mut self, len: usize) -> Box<dyn Fft16> {
             assert!(
-                len != 3840 && len != 2560 && len != 1152,
-                "inverse 3840- and 2560-pt sc16 FFTs not implemented \
-                 (FT8 spectrogram path is forward only)"
+                len != 3840 && len != 2560 && len != 1152 && len != 768,
+                "inverse 3840-, 2560-, 1152- and 768-pt sc16 FFTs not implemented \
+                 (the FT8 spectrogram and FT4 cells paths are forward only)"
             );
             Box::new(RustFft16Adapter {
                 inner: self.inner.plan_fft_inverse(len),

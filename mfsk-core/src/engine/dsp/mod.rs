@@ -24,6 +24,7 @@ pub mod fft_mixed_2560_sc16;
 pub mod fft_mixed_3840;
 pub mod fft_mixed_3840_sc16;
 pub mod fft_mixed_5120;
+pub mod fft_mixed_768_sc16;
 pub mod fft_sc16_r2;
 pub mod fir_decimate;
 pub mod gfsk;

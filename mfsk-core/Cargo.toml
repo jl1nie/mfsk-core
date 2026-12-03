@@ -104,8 +104,13 @@ dotprod-extern = []
 #     `CellScale`, and at 8 kHz the Hann windows and `ft8_lib`'s search in `coarse_sync_gated` / `decode_block_low_mem` / the Goertzel
 #     (a **different result** from the f32 build's for the same call, by design). Implies `nstep-half` and `cells-flow` (its 8 kHz gated
 #     search is the cells flows' `coarse_lib`). **Not additive.**
-fixed-point  = ["cells-flow"]
+#   - `cells-ap` (2026-12-03): the FT8 cells flow's QSO-context AP rung (`ApContext`, `CellsWorker::with_ap_context` / `set_ap_context` /
+#     `decode_partner`; `docs/notes/PI3_JT9_GAP.md` sections 22-24). Implies `cells-flow`; `fixed-point` implies it. A build of `cells-flow`
+#     alone has no AP rung (the cells flow without a context decodes exactly as with one unset): ICAP builds that, 2.5 KB less code
+#     (`docs/notes/ICAP_FIT.md`). Calling the AP API without it is a compile error, not a silent no-op.
+fixed-point  = ["cells-flow", "cells-ap"]
 cells-flow   = []
+cells-ap     = ["cells-flow"]
 old-s3-flow  = ["nstep-half", "cells-flow"]
 
 # The LLR/BP hot loop in `Q11i16` rather than `f32` — **opt-in, and
@@ -408,6 +413,8 @@ rustfft     = { version = "6", optional = true, features = ["wasm_simd"] }
 # rustfft lets that one test provide it without touching the main
 # `fft-rustfft` feature/dependency.
 rustfft = "6"
+# Only for `engine::trig`'s test: its no_std `sinf` / `cosf` are libm's less the large-argument path, held to libm bit for bit.
+libm = "=0.2.16"
 
 # There is deliberately no `[lints.rust] unexpected_cfgs` block with a
 # hand-written `check-cfg` list here. There was one, naming every

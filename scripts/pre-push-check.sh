@@ -132,9 +132,10 @@ RUSTFLAGS="-D warnings" MFSK_REQUIRE_CORPUS=1 cargo test -p mfsk-core --release 
   the_fixture_is_the_22_recordings
 # `cells-flow` is additive (S5; a reviewer found, 2026-12-01, that a selected list let a public 8 kHz entry change under the feature): the WHOLE suite with it added.
 # Every test that passes under `full` must pass beside the cells flows; T1 passes whole there (24 of 24: the faithful pipeline is the host's) and the cells
-# flows' tests run on top. CI runs the same (`cells-flow is additive — the whole suite`).
+# flows' tests run on top. CI runs the same (`cells-flow is additive — the whole suite`). With `cells-ap` (which implies `cells-flow`), so the AP rung's
+# tests (`cells_ap`) run too; `cells-flow` without it is the feature matrix's `alloc ft8 ft4 fft-extern cells-flow` row.
 RUSTFLAGS="-D warnings" MFSK_REQUIRE_CORPUS=1 cargo test -p mfsk-core --release --no-default-features \
-  --features full,cells-flow,internal-testing --no-fail-fast
+  --features full,cells-ap,internal-testing --no-fail-fast
 # The old S3 flow's *unit* tests (`--lib`: `coarse_lib`'s `carrier_scores_are_the_scores_at_every_position`, the cells flow's) exist only under `old-s3-flow`,
 # which no CI job runs with `--lib`; this is where they run (the cells flows' unit tests run in the whole-suite line above).
 RUSTFLAGS="-D warnings" MFSK_REQUIRE_CORPUS=1 cargo test -p mfsk-core --release --no-default-features \

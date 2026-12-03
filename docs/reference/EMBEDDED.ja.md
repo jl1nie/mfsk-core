@@ -44,6 +44,7 @@
 - [性能ベンチマーク](#性能ベンチマーク)
 - [Streaming RX pipeline アーキテクチャ](#streaming-rx-pipeline-アーキテクチャ)
 - [バイナリフットプリント](#バイナリフットプリント-core2-リファレンスxtensa-esp32-elf-size--a)
+- [後から読み込むアプリ: 小さな窓に入る 1 つのリロケータブルなイメージ](#後から読み込むアプリ-小さな窓に入る-1-つのリロケータブルなイメージ)
 - [プロトコル別の組込ステータス](#プロトコル別の組込ステータス)
 - [WSPR on embedded](#wspr-on-embedded)
 
@@ -204,9 +205,9 @@ Feature リファレンス:
 |---|---|---|
 | `std` | `std::env`、`std::time::Instant` を取り込む。rustfft からは分離。 | std がある esp-idf-svc 系ターゲット。bare-metal では任意。 |
 | `alloc` | `extern crate alloc` + Vec / Box。 | 全 decode パス。 |
-| `fft-extern` | `mfsk_core_make_default_fft_planner` extern fn (i16 用 `_planner_16` も) 経由の FFT バックエンド。 | 任意の組込ターゲット。 |
+| `fft-extern` | `mfsk_core_make_default_fft_planner` extern fn (i16 用 `_planner_16` も) 経由の FFT バックエンド。FFT ライブラリを持たないターゲットは、mfsk-core 自身の `engine::fft::BuiltinPlanner` / `BuiltinPlanner16`（pure Rust。cells flow の長さだけ。忠実パイプラインの FT8 ダウンサンプル、WSPR、MSK144、JT9 の長さでは panic する）を返せる。動かすフローが 1 つなら、その `Plan768Sc16` / `Plan2560Sc16` だけを返してもよい。 | 任意の組込ターゲット。 |
 | `fft-rustfft` | rustfft を FFT バックエンドに。 | Host 専用。 |
-| `fixed-point` | cells flow(= `cells-flow`): FT8 / FT4 を 8 kHz で半 dB のセルから。**加法的**(2026-12-01)。以前は組込の整数パイプラインで、それは今は `old-s3-flow`。Q11i16 の LLR/BP ホットループは含意**しない**(`fixed-point-llr`、#349 以降オプトイン)。 | 任意の組込ターゲット。faithful と並べて cells flow を使いたいアプリケーション。 |
+| `fixed-point` | cells flow(= `cells-flow` + `cells-ap`。後者は FT8 の QSO 文脈の AP の段。AP を使わないイメージは `cells-flow` だけを指定し、armv7a で 2.5 KB 小さい): FT8 は 8 kHz、FT4 は 12 kHz か 8 kHz (`Ft4Rate`) で、半 dB のセルから。**加法的**(2026-12-01)。以前は組込の整数パイプラインで、それは今は `old-s3-flow`。Q11i16 の LLR/BP ホットループは含意**しない**(`fixed-point-llr`、#349 以降オプトイン)。 | 任意の組込ターゲット。faithful と並べて cells flow を使いたいアプリケーション。 |
 | `old-s3-flow` | **非推奨。** 旧 S3 フロー: u16 spectrogram + i16 内部 DFT、スライディング和。8 kHz では、公開の 8 kHz エントリーの窓と探索も別になる。`nstep-half` と `cells-flow` を含意。**加法的ではない**。 | ボード(StickS3、Core2、CoreS3)。`fixed-point` と並べて指定。 |
 | `nstep-half` | spectrogram カラムレートを NSTEP = NSPS/2 (WSJT-X 忠実な NSPS/4 でなく)。 | `old-s3-flow` で自動有効。host ビルドで組込パスを明示的に simulate する場合以外は、単独で有効にしない。 |
 | `parallel` | Rayon 並列 candidate 処理。 | Host 専用。組込では常に off (`std::thread` 無し)。 |
@@ -820,6 +821,37 @@ spectrogram を回せない — 本番向け WAV 入力に対し組込パスは 
 **BASIS 除去で空いた 120 KB の内部 DRAM** がまさに M5StickS3
 Qso モードの双方向 I2S DMA に必要な量。この alloc が今は初回で
 成功する。
+
+## 後から読み込むアプリ: 小さな窓に入る 1 つのリロケータブルなイメージ
+
+実行時にアプリを固定サイズの窓へ読み込み、再配置するホストがあります。icap-sdk のローダ (同リポジトリの
+`tools/app.ld`、`tools/mkapp.py`) は 0 番地にリンクしたイメージを受け取り、その `R_ARM_ABS32` のワードを書き換えます。
+MOVW/MOVT の絶対再配置は拒否します。条件を満たすかどうかを決めるのは最終リンクとそのフラグで、ライブラリのソースではありません。
+icap-sdk の Q65.APP (mfsk-core 0.10.1 + 同リポジトリのパッチ、Q65-60D デコーダ、armv7a-none-eabihf、gcc 13.2、2026-12-02) で、
+76 KiB の窓 (IC-9700) と 80 KiB (IC-705) に対して測りました:
+
+| 段階 (測った順) | text + rodata + data + bss |
+|---|---|
+| 分割イメージ用のビルドをそのまま 1 つのイメージにしたもの | 99 360 B |
+| `wsjt77::unpack77` を直接呼ぶ (コールサインのハッシュ表を使わない) ので `unpack77_with_hash` がリンクされない | 95 472 B |
+| アプリの大きなバッファ 4 つ (13 312 B) を起動時にホストのヒープから取る | 82 240 B |
+| BP の置換表 (4 032 B) を初回使用時にヒープ上で作る | 78 704 B |
+| 60D の探索が使う Lorentzian の 4 行だけ (0.10.1 ではパッチの `lorentz_taps_with` 経由。この版で同じことをするのは `FadingRow::with_taps`) | 75 136 B |
+
+必要なこと:
+
+- **Rust: `-Ctarget-feature=+no-movt`**。gcc の `-mword-relocations` に当たるものです。これがないと LLVM は MOVW/MOVT の
+  絶対再配置を 22 個 (すべて BP の 1 つのカーネル内) 作り、パッカーがイメージを拒否しました。付けるとアドレスはすべて
+  リテラルのワード (`R_ARM_ABS32`、755 個) になり、コードは 24 バイト小さくなりました。このフラグでのデコード速度は測っていません。
+- **大きなバッファは `.bss` ではなくホストのヒープから**: `.bss` は窓の中に置かれます。
+- **計算で作れる表** (GF(64) の置換、4 KB) はヒープ上で 1 度だけ作る。
+- **`FadingRow::new` の代わりに、拡がりの探索が使う行だけを渡す `FadingRow::with_taps`**: `new` はそのモデルの 64 行を
+  すべてリンクします (Q65-60D の 4 行では `.rodata` 4 144 -> 752 バイト)。
+- **コールサインのハッシュ表を使わないなら `wsjt77::unpack77` を直接**: `MessageCodec::unpack` の呼び出しはハッシュ表の経路を
+  リンクに残します。
+
+デコード結果は変わりませんでした: 変更前と後のデコーダは、mfsk-core の 60D EME ゴールデン録音と、合成した Q65-60D の
+フレーム 32 本 (-18〜-28 dB、白色雑音) で、ホスト上で同じ結果を出しました。イメージはパッキングまでで、無線機では動かしていません。
 
 ## プロトコル別の組込ステータス
 

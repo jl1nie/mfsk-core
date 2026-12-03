@@ -47,6 +47,8 @@ alloc ft4 fft-extern fixed-point
 
 # S5: the cells flows without `old-s3-flow` (additive; the faithful pipeline stays the host's)
 alloc ft8 ft4 fft-extern cells-flow
+# the cells flows without the AP rung (`cells-ap`), with the OSD: ICAP's image (`embedded-poc/armv7a-size`, `docs/notes/ICAP_FIT.md`)
+alloc ft8 fft-extern cells-flow osd
 
 # S5: the faithful pipeline beside the cells flows
 full cells-flow

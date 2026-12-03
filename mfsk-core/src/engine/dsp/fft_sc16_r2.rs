@@ -42,6 +42,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::f32::consts::TAU;
 
+use crate::engine::trig;
 use num_complex::Complex;
 #[cfg(not(feature = "std"))]
 #[allow(unused_imports)]
@@ -63,8 +64,8 @@ pub fn gen_w_r2_sc16(n: usize) -> Vec<Complex<i16>> {
     let e = TAU / n as f32;
     for i in 0..half {
         // dsps_gen_w_r2_sc16 uses INT16_MAX (= 32767), NOT 32768.
-        let re = (i16::MAX as f32 * (i as f32 * e).cos()) as i16;
-        let im = (i16::MAX as f32 * (i as f32 * e).sin()) as i16;
+        let re = (i16::MAX as f32 * trig::cosf(i as f32 * e)) as i16;
+        let im = (i16::MAX as f32 * trig::sinf(i as f32 * e)) as i16;
         w[i] = Complex::new(re, im);
     }
     bit_rev_sc16(&mut w);

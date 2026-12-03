@@ -3007,7 +3007,7 @@ and differ only in which inner steps they enable:
   about 135 taps at 48 kHz, evaluated once per output); the 12 kHz functions are unchanged to the sample. Measured: the 22 recordings through 12 -> 48 -> 8 kHz decode 225 / 285 of `jt9`'s 402 at
   15 / 30 candidates (the 12 -> 8 kHz model that preceded it: 226 / 286). These pieces run on the CoreS3 (`embedded-poc/m5stack-cores3-app`) and, as a measurement, on an RP2350 (a Cortex-M33 under QEMU,
   `embedded-poc/rp2350-qemu`).
-* **The presets and the rest of the flow** (`fixed-point` = `cells-flow`, `Hz8000`): `CellsOptions::{p0_window(), p0_late()}` (+ `with_max_cand`, `OsdOptions`, `SicOptions`) are the two P0 presets, the **window path**
+* **The presets and the rest of the flow** (`fixed-point` = `cells-flow` + `cells-ap`, `Hz8000`): `CellsOptions::{p0_window(), p0_late()}` (+ `with_max_cand`, `OsdOptions`, `SicOptions`) are the two P0 presets, the **window path**
   (30 candidates, the BP staircase, an OSD deferred and capped at 6) and the **late path** (the same with two subtraction passes), and `decode_block_cells_with(audio, Ft8Rate, &GatedSearch, &options)` runs one over a slot's
   audio in one call (host convenience: it builds the whole band's store, which is not a microcontroller's memory profile). A firmware drives the pieces instead: `CellsProducer::{new, advance, finish, restart, store}`
   makes the rows as the audio arrives, and **`advance_window(&window, first)` / `finish_window` / `first_needed()` take only a sliding window of the slot** (a pair of rows reads 3 200 samples at 8 kHz, and the pairs come in
@@ -3015,7 +3015,7 @@ and differ only in which inner steps they enable:
   bit for bit the whole-slot cells at any block size, `tests/cells_producer.rs`). `SnrBaseline::new(cells, tables)` is the slot's noise floor for the decodes' SNR, and **`SnrBaselineAccum::{new, add_rows, finish, reset}`** sums it as the
   rows are written, bit for bit the same (27 ms of the CoreS3's time after the slot's end moved into the reception). The late path over the caller's memory is `sic_passes_osd` (the incremental subtraction of
   `ft8dec`, `ft8dec_sic`) with a `SicStorage` the firmware keeps (its audio source must hold the whole slot: the late path of an RP2350 without PSRAM does not fit 520 KB, 624 KB measured), and `ApContext` is the QSO
-  context of the AP rung. Numbers and the board runs: `docs/notes/PROFILES.md` section 0, `embedded-poc/rp2350-qemu/README.md`, `docs/notes/FT8_WINDOW_AND_COARSE_DESIGN.md` section 36h.
+  context of the AP rung (`cells-ap`). Numbers and the board runs: `docs/notes/PROFILES.md` section 0, `embedded-poc/rp2350-qemu/README.md`, `docs/notes/FT8_WINDOW_AND_COARSE_DESIGN.md` section 36h.
 * `osd_available()` — whether this build has FT8's OSD fallback. `DecodeDepth::osd` and `Tuning::osd` do something
   only if so (`fft-rustfft`, or the `osd` feature without it); otherwise they are ignored without an error, and an
   application that must have OSD asserts it at compile time.
@@ -3051,6 +3051,14 @@ faithful one (`getcandidates4.f90`'s score at the decoded carrier). For a board 
 * Measured (host): the WSJT-X FT4 sample 9 of `jt9`'s 14 with no phantom and the SNR within 0.6 dB of `jt9`'s (no subtraction:
   the faithful path reaches 14 with three rounds); 144 of 150 stations on ten synthesised busy slots; no decode in 1 000
   noise-only slots. **Known loss**: a weak station 100-200 Hz from one 20 dB louder (design note section 7).
+* **8 kHz** (a further divergence: WSJT-X reads 12 kHz): `Ft4Rate::{Hz12000, Hz8000}`; `decode_slot_at(audio, rate, &opts)`,
+  `Ft4CellsProducer::new_at(rate, ..)`, `Ft4Cells::new_at`, `snr_profile_at` (and `Ft4SavgBuilder::with_nsps(rate.nsps(), ..)` during
+  capture), `Ft4CellsOptions::p0_for(rate)` (at 8 kHz `nsync > 11`). The store's grid is the same at both rates (rows of 24 ms, bins
+  of 10.42 Hz); the row transform is 768 points at 8 kHz (`engine::dsp::fft_mixed_768_sc16`, gain 1/128 as the 1152 one), and the SNR
+  periodogram a 1 536-point f32 FFT: a board with `fft-extern` gives both (neither is a power of two; the ESP planners have neither; `engine::fft::BuiltinPlanner` / `BuiltinPlanner16` have both). A candidate knows its store's rate (`Ft4CellsCand::rate`). `Ft4CellsWorker::decode_candidate_from(&mut A,
+  ..)` reads the slot through `Ft4Audio` a symbol at a time (119 reads a candidate), so a receiver can keep the slot outside the
+  decoder's memory (SD, SDRAM). Host: the WSJT-X sample resampled to 8 kHz 10 of `jt9`'s 14 with no phantom; no decode in 1 000
+  noise-only slots, and in 10 000 none plain and 2 with the own-call AP (12 kHz: 1); heap peak 161 kB streamed (`docs/notes/ICAP_FIT.md`). The subtraction is 12 kHz only.
 * AP: `Ft4CellsWorker::set_ap(Option<&ApHint>)` (`clear_ap` for none, the default): upstream's receiver hypotheses on the ladder's
   last rung, the blind `CQ ??? ???` and with the hint's call `MyCall ??? ???`; a decode that does not unpack is dropped
   (`ft4_decode.f90:447-448`). Host: one station's threshold 0.25-0.43 dB lower, no extra on others' QSOs or on noise.
@@ -3088,10 +3096,11 @@ justified it. The summary here covers what a Rust host consumer needs;
 | `full` | off | every protocol + `uvpacket` + `packet-bytes` + `serde` + `parallel` + host FFT |
 | `parallel` | on | rayon `par_iter` in the pipeline (no-op under wasm) |
 | `fft-rustfft` | on | host FFT backend |
-| `fft-extern` | off | the final binary supplies `mfsk_core_make_default_fft_planner`. See `engine::fft` |
+| `fft-extern` | off | the final binary supplies `mfsk_core_make_default_fft_planner`. See `engine::fft`. Without an FFT library it can return `engine::fft::BuiltinPlanner` / `BuiltinPlanner16` (pure Rust): the cells flows' lengths only, not the faithful pipelines' (FT8 downsample, WSPR, MSK144, JT9) |
 | `dotprod-extern` | off | likewise for `mfsk_core_dotprod_f32` |
-| `fixed-point` | off | **the cells flows** (= `cells-flow`, since 2026-12-01): FT8 / FT4 decoded at 8 kHz from half-dB cells, with the integer front end they read. **Additive**: `full,fixed-point` keeps every function and result of `full`. It used to be the embedded numeric path (the `u16` spectrogram): that is `old-s3-flow` now |
-| `cells-flow` | off | what `fixed-point` is (the name an application asks for); additive |
+| `fixed-point` | off | **the cells flows** (= `cells-flow` + `cells-ap`, since 2026-12-01; `cells-ap` split out 2026-12-03): FT8 / FT4 decoded at 8 kHz from half-dB cells, with the integer front end they read. **Additive**: `full,fixed-point` keeps every function and result of `full`. It used to be the embedded numeric path (the `u16` spectrogram): that is `old-s3-flow` now |
+| `cells-flow` | off | the cells flows without the QSO-context AP rung (the name an image that does not run AP asks for, e.g. ICAP's apps); additive |
+| `cells-ap` | off | the FT8 cells flow's QSO-context AP rung (`ApContext`, `CellsWorker::with_ap_context` / `set_ap_context` / `decode_partner`; since 2026-12-03). Implies `cells-flow`; `fixed-point` implies it. Without it those items do not exist (a compile error, not a silent no-op); a worker without a context decodes the same either way |
 | `old-s3-flow` | off | **deprecated** (to go with the old S3 flow, `docs/notes/PROFILES.md` section 9): the old S3 flow's `u16` spectrogram, `i16` DFT and sliding sums, and at 8 kHz its other windows and search in `coarse_sync_gated` / `decode_block_low_mem` / the Goertzel. **Not additive.** Implies `nstep-half` and `cells-flow`. The boards name it beside `fixed-point` |
 | `serde` | off | `Serialize`/`Deserialize` on the public result types |
 | `instrument` | off | the 22 process-global counters of `wspr::instrument` and `fec::conv::fano::instrument`; the embedded WSPR benchmarks and two tests read them. Not in `full` |

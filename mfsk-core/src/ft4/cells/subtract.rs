@@ -6,7 +6,11 @@
 //! phasor by the carrier's step and the GFSK deviation's (at most 0.033 rad a sample, so a short series), renormalised every
 //! symbol, twice (the fit, then the subtraction), and holds no table but the pulse. A divergence from WSJT-X's `subtractft4.f90` (which
 //! low-pass filters a time-varying amplitude), as the reference it replaces already was.
+//!
+//! **12 kHz audio only** (`Ft4Rate::Hz12000`): a decode of an 8 kHz slot is not subtracted by these (its `dt_sec` and the pulse are
+//! read at 12 kHz). The P0 presets run no subtraction at either rate (FT4 section 17); one at 8 kHz is not written.
 
+use crate::engine::trig;
 use alloc::vec::Vec;
 
 #[cfg(not(feature = "std"))]
@@ -39,7 +43,7 @@ impl GfskPulse {
         Self {
             pulse: crate::engine::dsp::gfsk::pulse_table(1.0, NSPS),
             ramp: (0..NSPS)
-                .map(|i| (1.0 - (core::f32::consts::PI * i as f32 / NSPS as f32).cos()) / 2.0)
+                .map(|i| (1.0 - trig::cosf(core::f32::consts::PI * i as f32 / NSPS as f32)) / 2.0)
                 .collect(),
             dev: alloc::vec![0.0; NSPS],
         }
@@ -196,7 +200,7 @@ fn reference_pass<const MODE: u8>(
     let nsym = tones.len();
     let nfs = nsym + 2;
     let w0 = core::f32::consts::TAU * f_hz / SAMPLE_RATE_HZ as f32;
-    let c = (w0.cos(), w0.sin());
+    let c = (trig::cosf(w0), trig::sinf(w0));
     let peak = core::f32::consts::TAU / NSPS as f32;
     let tone = |j: isize| -> f32 {
         if j >= 0 && (j as usize) < nsym {

@@ -83,6 +83,8 @@ const NH1: usize = NFFT1 / 2;
 /// `NSTEP=NSPS` — full-symbol coarse step (`ft4_params.f90:14`).
 /// Deliberately *not* `Ft4::NSTEP_PER_SYMBOL` (that constant belongs to
 /// the generic Costas-lag search this module replaces for FT4).
+/// The 12 kHz value, for the tests; [`Ft4SavgBuilder::with_nsps`] takes it from the rate.
+#[cfg(test)]
 const NSTEP: usize = NSPS;
 /// `df = 12000/NFFT1` — `getcandidates4.f90:27`.
 ///
@@ -133,6 +135,10 @@ fn symbol_spectra_avg(audio: &[i16]) -> Vec<f32> {
 /// audio. A builder that emitted rows greedily would average 153 and
 /// produce a different `savg`.
 pub struct Ft4SavgBuilder {
+    /// `NFFT1 = 4 x nsps` and `NSTEP = nsps` of the audio's rate: 2 304 / 576 at 12 kHz, 1 536 / 384 at 8 kHz. The bin is
+    /// `rate / NFFT1` = 5.208 Hz at both, so the periodogram is the same grid with fewer bins at 8 kHz (`NFFT1 / 2` of them).
+    nfft1: usize,
+    nstep: usize,
     window: Vec<f32>,
     fft: alloc::boxed::Box<dyn crate::engine::fft::Fft>,
     savg: Vec<f32>,
@@ -170,18 +176,38 @@ impl Ft4SavgBuilder {
     /// `total_samples` is the slot length the finished `savg` must
     /// match — see the type's doc comment for why it is not optional.
     pub fn new(total_samples: usize) -> Self {
-        let nhsym = if total_samples > NFFT1 {
-            (total_samples - NFFT1) / NSTEP
+        Self::with_nsps(NSPS, total_samples)
+    }
+
+    /// [`new`](Self::new) for audio at another rate, given as its samples a symbol: 576 at 12 kHz (what `new` takes), 384 at
+    /// 8 kHz (the FT4 cells flow's `Ft4Rate::Hz8000`). `getcandidates4.f90`'s `NFFT1 = 4 x NSPS`, `NSTEP = NSPS` at that rate:
+    /// the same bins of 5.208 Hz, `2 x nsps` of them.
+    ///
+    /// A divergence: WSJT-X reads 12 kHz audio only; at 8 kHz the periodogram is the same estimator on the band below 4 kHz.
+    ///
+    /// # Panics
+    /// If `nsps` is not 576 or 384 (the two rates [`Ft4SnrProfile`] takes).
+    pub fn with_nsps(nsps: usize, total_samples: usize) -> Self {
+        assert!(
+            nsps == NSPS || nsps == NSPS * 2 / 3,
+            "Ft4SavgBuilder::with_nsps: {nsps} (576 at 12 kHz, 384 at 8 kHz)"
+        );
+        let (nfft1, nstep) = (4 * nsps, nsps);
+        let nh1 = nfft1 / 2;
+        let nhsym = if total_samples > nfft1 {
+            (total_samples - nfft1) / nstep
         } else {
             0
         };
         Self {
-            window: nuttall_window(NFFT1),
-            fft: with_default_planner(|planner| planner.plan_forward(NFFT1)),
-            savg: vec![0.0f32; NH1],
-            buf: vec![Complex::new(0.0f32, 0.0); NFFT1],
-            row_pow: vec![0.0f32; NH1],
-            hist: Vec::with_capacity(NFFT1 + NSTEP),
+            nfft1,
+            nstep,
+            window: nuttall_window(nfft1),
+            fft: with_default_planner(|planner| planner.plan_forward(nfft1)),
+            savg: vec![0.0f32; nh1],
+            buf: vec![Complex::new(0.0f32, 0.0); nfft1],
+            row_pow: vec![0.0f32; nh1],
+            hist: Vec::with_capacity(nfft1 + nstep),
             abs_base: 0,
             j: 0,
             stream_len: 0,
@@ -226,6 +252,7 @@ impl Ft4SavgBuilder {
         let base = self.stream_len;
         self.stream_len += audio.len();
 
+        let (nfft1, nstep) = (self.nfft1, self.nstep);
         if self.hist.is_empty() {
             let Self {
                 window,
@@ -239,15 +266,15 @@ impl Ft4SavgBuilder {
                 ..
             } = self;
             while *j < *nhsym {
-                let ia = *j * NSTEP;
+                let ia = *j * nstep;
                 let Some(lo) = ia.checked_sub(base) else {
                     break;
                 };
-                if lo + NFFT1 > audio.len() {
+                if lo + nfft1 > audio.len() {
                     break;
                 }
                 Self::row(
-                    &audio[lo..lo + NFFT1],
+                    &audio[lo..lo + nfft1],
                     window,
                     fft.as_ref(),
                     buf,
@@ -259,7 +286,7 @@ impl Ft4SavgBuilder {
                 *j += 1;
             }
             // Retain only what a later row still needs.
-            let keep = (self.j * NSTEP).clamp(base, self.stream_len);
+            let keep = (self.j * nstep).clamp(base, self.stream_len);
             self.hist.extend_from_slice(&audio[keep - base..]);
             self.abs_base = keep;
             return;
@@ -281,15 +308,15 @@ impl Ft4SavgBuilder {
             ..
         } = self;
         while *j < *nhsym {
-            let ia = *j * NSTEP;
+            let ia = *j * nstep;
             let Some(lo) = ia.checked_sub(*abs_base) else {
                 break;
             };
-            if lo + NFFT1 > hist.len() {
+            if lo + nfft1 > hist.len() {
                 break;
             }
             Self::row(
-                &hist[lo..lo + NFFT1],
+                &hist[lo..lo + nfft1],
                 window,
                 fft.as_ref(),
                 buf,
@@ -300,7 +327,7 @@ impl Ft4SavgBuilder {
             *count += 1;
             *j += 1;
         }
-        let dead = (*j * NSTEP).saturating_sub(*abs_base).min(hist.len());
+        let dead = (*j * nstep).saturating_sub(*abs_base).min(hist.len());
         if dead > 0 {
             hist.drain(..dead);
             *abs_base += dead;
@@ -323,11 +350,11 @@ impl Ft4SavgBuilder {
         on_row: &mut dyn FnMut(&[f32]),
     ) {
         let fac = 1.0f32 / 300.0;
-        for k in 0..NFFT1 {
+        for k in 0..buf.len() {
             buf[k] = Complex::new(src[k] as f32 * fac * window[k], 0.0);
         }
         fft.process(buf);
-        for i in 0..NH1 {
+        for i in 0..savg.len() {
             let p = buf[i].norm_sqr();
             savg[i] += p;
             row_pow[i] = p;
@@ -429,15 +456,21 @@ pub struct Ft4SnrProfile {
 impl Ft4SnrProfile {
     /// `None` when the band holds no bin. `savg` must be `NH1` long (the whole slot's periodogram, averaged:
     /// [`Ft4SavgBuilder::finish`]).
+    ///
+    /// At 8 kHz ([`Ft4SavgBuilder::with_nsps`] 384) `savg` is 768 bins of the same 5.208 Hz, and the band is cut at 3.95 kHz.
     pub fn new(savg: &[f32], freq_min: f32, freq_max: f32) -> Option<Self> {
-        assert_eq!(savg.len(), NH1, "savg must be NH1 bins");
+        assert!(
+            savg.len() == NH1 || savg.len() == NH1 * 2 / 3,
+            "savg must be NH1 bins (12 kHz) or 2/3 of them (8 kHz)"
+        );
+        let nh1 = savg.len();
 
         // 15-bin boxcar smooth (`getcandidates4.f90:39-42`: `savsm(i) =
         // sum(savg(i-7:i+7))/15` for 1-indexed `i` in `[8, NH1-7]`; the
         // 0-indexed equivalent valid range is `[7, NH1-8]`).
-        let mut savsm = vec![0.0f32; NH1];
-        if NH1 > 14 {
-            for i in 7..=(NH1 - 8) {
+        let mut savsm = vec![0.0f32; nh1];
+        if nh1 > 14 {
+            for i in 7..=(nh1 - 8) {
                 savsm[i] = savg[i - 7..=i + 7].iter().sum::<f32>() / 15.0;
             }
         }
@@ -451,7 +484,7 @@ impl Ft4SnrProfile {
             .max(8);
         let nfb = ((freq_max / DF_HZ).round().max(0.0) as usize)
             .min((FREQ_HARD_MAX_HZ / DF_HZ).round() as usize)
-            .min(NH1.saturating_sub(9));
+            .min(nh1.saturating_sub(9));
         if nfb <= nfa {
             return None;
         }
@@ -505,7 +538,8 @@ impl Ft4SnrProfile {
 /// (`docs/historical/FT4_BENCHMARK_LOG.md` §32).
 ///
 /// `savg` must be `NH1` long — the periodogram over the whole slot,
-/// already averaged.
+/// already averaged — or, from 8 kHz audio ([`Ft4SavgBuilder::with_nsps`]
+/// 384), `NH1 x 2 / 3` (the same bins below 4 kHz).
 pub fn ft4_coarse_sync_from_savg(
     savg: &[f32],
     freq_min: f32,
@@ -593,6 +627,41 @@ mod tests {
                 assert_eq!(g.to_bits(), w.to_bits(), "chunk {chunk}, bin {i}");
             }
         }
+    }
+
+    /// The builder at 8 kHz (`with_nsps(384)`): 768 bins, `(n - 1536) / 384` rows, the same for any block size, and a tone lands in
+    /// the bin of the same frequency as at 12 kHz (the bin is 5.208 Hz at both). Fails if a 12 kHz `NFFT1` / `NSTEP` is left in the
+    /// streaming arms or the row count, or the profile refuses the 8 kHz length.
+    #[test]
+    fn ft4_savg_builder_at_8k() {
+        let audio: StdVec<i16> = (0..60_000)
+            .map(|i| (8000.0 * (core::f32::consts::TAU * 1500.0 * i as f32 / 8000.0).sin()) as i16)
+            .collect();
+        let whole = {
+            let mut b = Ft4SavgBuilder::with_nsps(384, audio.len());
+            b.push(&audio);
+            assert_eq!(b.count, (audio.len() - 1536) / 384);
+            b.finish()
+        };
+        assert_eq!(whole.len(), 768);
+        let peak = (0..whole.len())
+            .max_by(|&a, &b| whole[a].total_cmp(&whole[b]))
+            .unwrap();
+        assert_eq!(peak, (1500.0 / DF_HZ).round() as usize);
+        for &chunk in &[1usize, 7, 384, 1000, 1536, 60_000] {
+            let mut b = Ft4SavgBuilder::with_nsps(384, audio.len());
+            for c in audio.chunks(chunk) {
+                b.push(c);
+            }
+            let got = b.finish();
+            assert!(
+                got.iter()
+                    .zip(&whole)
+                    .all(|(g, w)| g.to_bits() == w.to_bits()),
+                "chunk {chunk}"
+            );
+        }
+        assert!(Ft4SnrProfile::new(&whole, 100.0, 3000.0).is_some());
     }
 
     /// `snapshot` reads the running average without disturbing it.
