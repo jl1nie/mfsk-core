@@ -294,16 +294,6 @@ impl Word {
     }
 
     /// `CQ` or `CQ ...`: how `unpack77` and the standard type tell a CQ (`packjt77.f90:494,509,616`).
-    // read only by `ft4::cells`, which is built under exactly this
-    #[cfg_attr(
-        not(all(
-            feature = "cells-flow",
-            feature = "ft4",
-            feature = "ft8",
-            any(feature = "fft-rustfft", feature = "fft-extern")
-        )),
-        allow(dead_code)
-    )]
     fn is_cq(&self) -> bool {
         let s = self.as_str();
         s == "CQ" || s.starts_with("CQ ")
@@ -1168,7 +1158,8 @@ fn nonstd_bytes(n58: u64) -> [u8; 11] {
 /// with no hash table, which is what `ft4_decode.f90:447-448` drops a decode on. A decoder that only needs the verdict links
 /// this and not the text (`docs/notes/ICAP_FIT.md`). It reads the fields through the same helpers [`unpack77_fields`] does
 /// ([`unpack28_word`], the grid and free-text letters); each `return false` below is a `None` (or the final CQ refusal) there,
-/// named by the line it mirrors. Test `unpack77_ok_is_unpack77_fields_is_some`.
+/// named by the line it mirrors. Kept apart from [`unpack77_lite`], which carries the calls' text, because FT4 reads only
+/// the verdict: built on the lite form FT4's image was 4.6 KB larger (`docs/notes/ICAP_FIT.md`). Test `lite_is_unpack77_fields`.
 // read only by `ft4::cells`, which is built under exactly this
 #[cfg_attr(
     not(all(
@@ -1271,6 +1262,351 @@ pub(crate) fn unpack77_ok(msg: &[u8]) -> bool {
         }
         _ => false,
     }
+}
+
+/// What a decoder's checks read of a message, kept on the stack: [`unpack77_fields`] with no hash table, the calls and the
+/// standard / RTTY pieces in [`Word`]s rather than `String`s, so an image whose decoder renders nothing links no text
+/// building (`docs/notes/ICAP_FIT.md`). Made by [`unpack77_lite`], which is [`unpack77_dispatch`] line for line; the verdicts
+/// read through the same `&str` checks [`Wsjt77Fields`] uses. Test `lite_is_unpack77_fields`: the same `None`s, calls,
+/// pieces and [`Wsjt77Fields::is_plausible`] on every payload sampled.
+#[cfg_attr(
+    not(all(feature = "ft8", any(feature = "fft-rustfft", feature = "fft-extern"))),
+    allow(dead_code)
+)]
+#[derive(Clone, Copy)]
+pub(crate) struct Fields77Lite {
+    kind: LiteKind,
+    calls: [Word; 3],
+    ncalls: u8,
+    // the standard / RTTY pieces past the calls (`standard_pieces`)
+    tu: bool,
+    ack: bool,
+    rst: Word,
+    exch: Word,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LiteKind {
+    /// free text and telemetry: no calls, nothing to check
+    NoCalls,
+    Standard,
+    Rtty,
+    Nonstandard,
+    EuVhf,
+    /// DXpedition, Field Day, WSPR: calls and nothing else read
+    Other,
+}
+
+#[cfg_attr(
+    not(all(feature = "ft8", any(feature = "fft-rustfft", feature = "fft-extern"))),
+    allow(dead_code)
+)]
+impl Fields77Lite {
+    fn new(kind: LiteKind, calls: &[Word]) -> Self {
+        let mut c = [Word::new(); 3];
+        c[..calls.len()].copy_from_slice(calls);
+        Fields77Lite {
+            kind,
+            calls: c,
+            ncalls: calls.len() as u8,
+            tu: false,
+            ack: false,
+            rst: Word::new(),
+            exch: Word::new(),
+        }
+    }
+
+    /// [`Wsjt77Fields::callsigns`].
+    pub(crate) fn callsigns(&self) -> impl Iterator<Item = &str> {
+        self.calls[..self.ncalls as usize].iter().map(Word::as_str)
+    }
+
+    /// [`Wsjt77Fields::standard_pieces`].
+    pub(crate) fn standard_pieces(&self) -> Option<[&str; 9]> {
+        let c = |i: usize| self.calls[i].as_str();
+        match self.kind {
+            LiteKind::Standard => {
+                let exchange = self.exch.as_str();
+                Some([
+                    c(0),
+                    " ",
+                    c(1),
+                    if exchange.is_empty() { "" } else { " " },
+                    exchange,
+                    "",
+                    "",
+                    "",
+                    "",
+                ])
+            }
+            LiteKind::Rtty => Some([
+                if self.tu { "TU; " } else { "" },
+                c(0),
+                " ",
+                c(1),
+                " ",
+                if self.ack { "R " } else { "" },
+                self.rst.as_str(),
+                " ",
+                self.exch.as_str(),
+            ]),
+            _ => None,
+        }
+    }
+
+    /// [`Wsjt77Fields::is_plausible`].
+    pub(crate) fn is_plausible(&self) -> bool {
+        match self.kind {
+            LiteKind::NoCalls => true,
+            LiteKind::EuVhf => {
+                self.calls[0].as_str() != UNRESOLVED_HASH
+                    || self.calls[1].as_str() != UNRESOLVED_HASH
+            }
+            LiteKind::Nonstandard => self
+                .callsigns()
+                .all(|c| is_plausible_call(c) || is_c58_special_call(c)),
+            _ => self.callsigns().all(is_plausible_call),
+        }
+    }
+}
+
+impl Word {
+    fn of(bytes: &[u8]) -> Self {
+        let mut w = Word::new();
+        w.push(bytes);
+        w
+    }
+
+    /// [`push_dec`].
+    fn push_dec(&mut self, mut v: u32, width: usize) {
+        let (mut d, mut n) = ([0u8; 10], 0);
+        loop {
+            d[n] = b'0' + (v % 10) as u8;
+            n += 1;
+            v /= 10;
+            if v == 0 {
+                break;
+            }
+        }
+        for _ in n..width {
+            self.push(b"0");
+        }
+        for i in (0..n).rev() {
+            self.push(&[d[i]]);
+        }
+    }
+}
+
+/// `unpack28_h(n28, &CallsignHashTable::new())`: a hash renders `<...>`.
+fn call28_word(n28: u32) -> Option<Word> {
+    if n28 >= NTOKENS && n28 - NTOKENS < MAX22 {
+        return Some(Word::of(UNRESOLVED_HASH.as_bytes()));
+    }
+    unpack28_word(n28)
+}
+
+/// [`unpack77_fields`] with no hash table, into a [`Fields77Lite`]: each arm is the same arm of [`unpack77_dispatch`], and
+/// the CQ-to-a-hash refusal after it (`packjt77.f90:616`).
+// read by `ft4::cells` and FT8's `decode_block`
+#[cfg_attr(
+    not(all(feature = "ft8", any(feature = "fft-rustfft", feature = "fft-extern"))),
+    allow(dead_code)
+)]
+pub(crate) fn unpack77_lite(msg: &[u8]) -> Option<Fields77Lite> {
+    let n3 = read_bits(msg, 71, 3);
+    let i3 = read_bits(msg, 74, 3);
+    let hash = || Word::of(UNRESOLVED_HASH.as_bytes());
+    let lite = match i3 {
+        0 => match n3 {
+            0 => {
+                if free_text_bytes(msg).iter().all(|&c| c == b' ') {
+                    return None;
+                }
+                Fields77Lite::new(LiteKind::NoCalls, &[])
+            }
+            5 => Fields77Lite::new(LiteKind::NoCalls, &[]),
+            1 => {
+                let (n28a, n28b) = (read_bits(msg, 0, 28), read_bits(msg, 28, 28));
+                if n28a <= 2 || n28b <= 2 {
+                    return None;
+                }
+                let (c1, c2) = (call28_word(n28a)?, call28_word(n28b)?);
+                Fields77Lite::new(LiteKind::Other, &[c1, c2, hash()])
+            }
+            6 => {
+                let (j48, j49, j50) = (msg[47] & 1, msg[48] & 1, msg[49] & 1);
+                let call = if j50 == 1 {
+                    let npfx = read_bits(msg, 28, 16);
+                    wspr_dbm(read_bits(msg, 44, 5))?;
+                    let call = call28_word(read_bits(msg, 0, 28))?;
+                    wspr_prefix_suffix_word(npfx, call)?
+                } else if j49 == 0 {
+                    wspr_dbm(read_bits(msg, 43, 5))?;
+                    to_grid4_bytes(read_bits(msg, 28, 15))?;
+                    call28_word(read_bits(msg, 0, 28))?
+                } else if j48 == 0 {
+                    to_grid_bytes(read_bits(msg, 22, 25))?;
+                    hash()
+                } else {
+                    return None;
+                };
+                Fields77Lite::new(LiteKind::Other, &[call])
+            }
+            3 | 4 => {
+                let (n28a, n28b) = (read_bits(msg, 0, 28), read_bits(msg, 28, 28));
+                if n28a <= 2 || n28b <= 2 {
+                    return None;
+                }
+                let isec = read_bits(msg, 64, 7) as usize;
+                if isec < 1 || isec > ARRL_SECTIONS.len() {
+                    return None;
+                }
+                let (c1, c2) = (call28_word(n28a)?, call28_word(n28b)?);
+                Fields77Lite::new(LiteKind::Other, &[c1, c2])
+            }
+            _ => return None,
+        },
+        1 | 2 => {
+            let n28a = read_bits(msg, 0, 28);
+            let ipa = msg[28] & 1;
+            let n28b = read_bits(msg, 29, 28);
+            let ipb = msg[57] & 1;
+            let ir = msg[58] & 1;
+            let igrid = read_bits(msg, 59, 15);
+            let mut c1 = call28_word(n28a)?;
+            let mut c2 = call28_word(n28b)?;
+            let sfx: &[u8] = if i3 == 1 { b"/R" } else { b"/P" };
+            if ipa == 1 && !c1.as_str().starts_with('<') && !c1.as_str().starts_with("CQ") {
+                c1.push(sfx);
+            }
+            if ipb == 1 && !c2.as_str().starts_with('<') {
+                c2.push(sfx);
+            }
+            let is_cq = c1.is_cq();
+            let mut exch = Word::new();
+            if igrid <= MAX_GRID4 {
+                if is_cq && ir == 1 {
+                    return None;
+                }
+                let grid = to_grid4_bytes(igrid)?;
+                if ir == 1 {
+                    exch.push(b"R ");
+                }
+                exch.push(&grid);
+            } else {
+                let irpt = igrid - MAX_GRID4;
+                if is_cq && irpt >= 2 {
+                    return None;
+                }
+                match irpt {
+                    1 => {}
+                    2 => exch.push(b"RRR"),
+                    3 => exch.push(b"RR73"),
+                    4 => exch.push(b"73"),
+                    n => {
+                        // `fmt_report`
+                        let mut isnr = n as i32 - 35;
+                        if isnr > 50 {
+                            isnr -= 101;
+                        }
+                        if ir == 1 {
+                            exch.push(b"R");
+                        }
+                        exch.push(if isnr >= 0 { b"+" } else { b"-" });
+                        exch.push_dec(isnr.unsigned_abs(), 2);
+                    }
+                }
+            }
+            let mut l = Fields77Lite::new(LiteKind::Standard, &[c1, c2]);
+            l.exch = exch;
+            l
+        }
+        3 => {
+            let itu = msg[0] & 1;
+            let n28a = read_bits(msg, 1, 28);
+            let n28b = read_bits(msg, 29, 28);
+            let ir = msg[57] & 1;
+            let irpt = read_bits(msg, 58, 3);
+            let nexch = read_bits(msg, 61, 13);
+            let (c1, c2) = (call28_word(n28a)?, call28_word(n28b)?);
+            let mut rst = Word::of(b"5");
+            rst.push_dec(irpt + 2, 1);
+            rst.push(b"9");
+            let mut exch = Word::new();
+            if nexch > 8000 && (nexch as usize - 8000) <= RTTY_STATES.len() {
+                exch.push(RTTY_STATES[(nexch as usize - 8000) - 1].as_bytes());
+            } else if (1..=7999).contains(&nexch) {
+                exch.push_dec(nexch, 4);
+            } else {
+                return None;
+            }
+            let mut l = Fields77Lite::new(LiteKind::Rtty, &[c1, c2]);
+            (l.tu, l.ack, l.rst, l.exch) = (itu == 1, ir == 1, rst, exch);
+            l
+        }
+        5 => {
+            to_grid6_bytes(read_bits(msg, 49, 25))?;
+            Fields77Lite::new(LiteKind::EuVhf, &[hash(), hash()])
+        }
+        4 => {
+            let iflip = msg[70] & 1;
+            let icq = msg[73] & 1;
+            let mut nonstd = Word::new();
+            nonstd.push_trimmed(&nonstd_bytes(read_bits_u64(msg, 12, 58)));
+            if icq == 1 {
+                Fields77Lite::new(LiteKind::Nonstandard, &[Word::of(b"CQ"), nonstd])
+            } else if iflip == 0 {
+                Fields77Lite::new(LiteKind::Nonstandard, &[hash(), nonstd])
+            } else {
+                Fields77Lite::new(LiteKind::Nonstandard, &[nonstd, hash()])
+            }
+        }
+        _ => return None,
+    };
+    // `packjt77.f90:616`
+    let mut calls = lite.callsigns();
+    let refuse = matches!((calls.next(), calls.next()), (Some(a), Some(b))
+        if (a == "CQ" || a.starts_with("CQ ")) && b.starts_with('<'));
+    (!refuse).then_some(lite)
+}
+
+/// [`wspr_prefix_suffix`] into a [`Word`].
+fn wspr_prefix_suffix_word(npfx: u32, call: Word) -> Option<Word> {
+    const A2: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    const NZZZ: u32 = 46_656;
+    let mut w = Word::new();
+    if npfx < NZZZ {
+        let mut n = npfx;
+        let mut cpfx = [b' '; 3];
+        for i in (0..3).rev() {
+            cpfx[i] = A2[(n % 36) as usize];
+            n /= 36;
+            if n == 0 {
+                break;
+            }
+        }
+        w.push_trimmed(&cpfx);
+        w.push(b"/");
+        w.push(call.as_str().as_bytes());
+        return Some(w);
+    }
+    let n = npfx - NZZZ;
+    w.push(call.as_str().as_bytes());
+    w.push(b"/");
+    if n <= 35 {
+        w.push(&[A2[n as usize]]);
+    } else if n <= 1295 {
+        w.push(&[A2[(n / 36) as usize], A2[(n % 36) as usize]]);
+    } else if n <= 12_959 {
+        w.push(&[
+            A2[(n / 360) as usize],
+            A2[((n / 10) % 36) as usize],
+            A2[(n % 10) as usize],
+        ]);
+    } else {
+        return None;
+    }
+    Some(w)
 }
 
 fn unpack77_dispatch(msg: &[u8], ht: &CallsignHashTable, i3: u32, n3: u32) -> Option<Wsjt77Fields> {
@@ -2583,12 +2919,13 @@ mod tests {
         );
     }
 
-    /// Fails if [`super::unpack77_ok`] and `unpack77_fields(.., no table).is_some()` disagree on one payload: 2 million random
-    /// payloads spread over every `i3` / `n3`; every boundary of the 28-bit field (`DE` / `QRZ` / `CQ`, `CQ nnn`, `CQ XXXX`, the
-    /// no-token gap, the hashes, the calls) in each call slot of each type, with random other bits; and type 4 with its 58-bit
-    /// call spelling a CQ, flipped and not. Mutation-checked: dropping any one `return false` / refusal fails it.
+    /// Fails if [`super::unpack77_lite`] and `unpack77_fields(.., no table)` disagree on one payload: one `None` and not the
+    /// other, or different calls, standard / RTTY pieces or `is_plausible` (and so [`super::unpack77_ok`], which is its
+    /// `is_some`). 2 million random payloads spread over every `i3` / `n3`; every boundary of the 28-bit field (`DE` / `QRZ` /
+    /// `CQ`, `CQ nnn`, `CQ XXXX`, the no-token gap, the hashes, the calls) in each call slot of each type, with random other
+    /// bits; standard messages from a CQ with each report code; type 4 with its 58-bit call spelling a CQ, flipped and not.
     #[test]
-    fn unpack77_ok_is_unpack77_fields_is_some() {
+    fn lite_is_unpack77_fields() {
         let ht = CallsignHashTable::new();
         let mut s = 0x9e37_79b9u32;
         let mut rnd = |msg: &mut [u8; 77]| {
@@ -2610,10 +2947,17 @@ mod tests {
         };
         let (mut n, mut ok) = (0usize, 0usize);
         let mut check = |msg: &[u8; 77]| {
-            let want = unpack77_fields(msg, &ht).is_some();
-            assert_eq!(super::unpack77_ok(msg), want, "payload {msg:?}");
+            let full = unpack77_fields(msg, &ht);
+            let lite = super::unpack77_lite(msg);
+            assert_eq!(lite.is_some(), full.is_some(), "payload {msg:?}");
+            assert_eq!(super::unpack77_ok(msg), full.is_some(), "payload {msg:?}");
+            if let (Some(f), Some(l)) = (&full, &lite) {
+                assert!(f.callsigns().eq(l.callsigns()), "calls of {f:?}");
+                assert_eq!(f.standard_pieces(), l.standard_pieces(), "pieces of {f:?}");
+                assert_eq!(f.is_plausible(), l.is_plausible(), "verdict on {f:?}");
+            }
             n += 1;
-            ok += usize::from(want);
+            ok += usize::from(full.is_some());
         };
         let mut msg = [0u8; 77];
         for i in 0..2_000_000u32 {

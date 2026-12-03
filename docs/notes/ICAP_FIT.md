@@ -95,17 +95,27 @@ to see inside `probe`. Each change below leaves the results bit for bit, with th
 | the unpack side builds its strings without `format!`; `Wsjt77Fields::render` (what `unpack77` returns) without `core::fmt` | 79 694 | 67 706 | `unpack77_text_digest_is_the_recorded_one` (640 000 payloads) |
 | one set of LDPC edge accessors (`mn` / `nm` / `nrw`) over the NMS edge tables BP already links, each table field its own allocation | 78 592 | 67 944 | `accessor_tests::accessors_read_the_raw_tables` |
 | `engine::trig`: under no_std, `sinf` / `cosf` are libm 0.2.16's without `rem_pio2_large` (std builds keep `f32::sin` / `cos`) | **75 888** | 65 328 | `port_is_libm_bit_for_bit` (every 7th f32 below 2^28·π/2, both signs, the branch edges) |
-| FT4's unpack check is `unpack77_ok`: `unpack77_fields(.., no table).is_some()` without building a `String` (`unpack28`, the grids and the free text read through byte buffers both use) | 75 952 | **55 236** | `unpack77_ok_is_unpack77_fields_is_some` (2 million random payloads, every 28-bit boundary in every call slot, type 4's CQ spellings; 11 mutants caught), `unpack77_text_digest_is_the_recorded_one` |
+| FT4's unpack check is `unpack77_ok`: `unpack77_fields(.., no table).is_some()` without building a `String` (`unpack28`, the grids and the free text read through byte buffers both use) | 75 952 | **55 236** | `lite_is_unpack77_fields` (2 million random payloads, every 28-bit boundary in every call slot, type 4's CQ spellings; 11 mutants caught), `unpack77_text_digest_is_the_recorded_one` |
+| FT8's verdicts (the accept, the ladder's AP validator, the cells AP rung) read `unpack77_lite` (`Fields77Lite`: the calls, the pieces and `is_plausible` in fixed 11-byte words on the stack) when the policy cannot reject (`MessagePolicy::CAN_REJECT` false: `DefaultPolicy`, the cells flows'); FT4 keeps `unpack77_ok` | 70 876 | 55 236 | `lite_is_unpack77_fields` (the lite form's calls, pieces and verdict are `unpack77_fields`' on the same payloads), the tier A+B suite |
 
 The edge accessors cost FT4 238 bytes: the two BP algorithms (FT8's AP rung runs the sum-product, the cells flows NMS) give different
 results, so only their tables could be shared, and FT4 does not link the sum-product's. `engine::trig`'s two functions are never
 inlined: inlined into `ft4::cells::decode_slot_at` (through the Nuttall window) they cost 2.5 KB there, and one `cos` left on libm is
 inlined whole into its only caller, large reduction included. `ft8win` is 70 680 after both.
 
+FT4 does not take `unpack77_lite`: through it FT4's image was 4.6 KB larger than through `unpack77_ok` (the lite form keeps the
+words the verdict reads, FT4's check needs only whether the bits unpack). After the FT8 row, `ft8win` is 65 712; FT8 with no text at
+all (no verdict) would be 56 004, so what is left of the text is the verdict itself (`is_plausible_call` 1.5 KB, `call28_word` 1.2 KB).
+
+Turning inlining or unrolling off for the whole image does not help (2026-12-03, `EXTRA_RUSTFLAGS` of `run.sh`, before the FT8 row):
+`-Cllvm-args=-unroll-threshold=0` and `-Zinline-mir=no` change nothing (`opt-level = "z"` already keeps both down), and
+`-Cllvm-args=-inline-threshold=0` makes `ft8win` 70 744 -> 71 716 and `ft4c8` 55 236 -> 56 180 (calls kept, constants no longer
+folded). What helps is `#[inline(never)]` on the one function a single caller would take whole, as for `engine::trig`.
+
 The last row is FT4's largest: with no text built, the image drops `unpack28_h` and the rest of the rendering, `String` and its
 UTF-8 checks and `trim` (`.text` 58 880 -> 51 660), and 2.9 KB of `.rodata` (6 448 -> 3 576): 10.1 KB in all. With the
 text rendered in the image (`text`, a caller that shows it) FT4 is 69 264. FT8 cannot take the same cut: its plausibility checks
-read the calls' text (`standard_pieces`).
+read the calls' text (`standard_pieces`); the next row reads that text from stack words instead.
 
 No `core::fmt` is left in either image. With the text rendered in the image (`text`): `ft8w` 80 766, `ft4c8` 69 342.
 

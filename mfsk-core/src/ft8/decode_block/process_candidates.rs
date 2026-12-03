@@ -47,7 +47,7 @@ use crate::fec::ldpc::osd_npre::{NDEEP2_174_91, osd174_91};
 use crate::msg::decode_request::{DefaultPolicy, MessagePolicy};
 use crate::msg::hash_table::CallsignHashTable;
 use crate::msg::wsjt77::Wsjt77Fields;
-use crate::msg::wsjt77::unpack77_fields;
+use crate::msg::wsjt77::{Fields77Lite, unpack77_fields, unpack77_lite};
 use num_complex::Complex;
 
 /// Display floor for FT8's `xsnr2` SNR, and the threshold of the
@@ -2087,6 +2087,31 @@ fn policy_accepts<Pol: MessagePolicy>(policy: &Pol, message: &Wsjt77Fields, pass
         && policy.accepts(codec_is_plausible(message), FT8_FILTERS, message)
 }
 
+/// The message of `msg77` if [`policy_accepts`] takes it, for a policy that cannot reject ([`MessagePolicy::CAN_REJECT`]
+/// `false`: [`DefaultPolicy`], the codec's verdict as `FT8_FILTERS` says, the cells flows'): the same verdict read from the
+/// stack-only [`Fields77Lite`], so nothing renders text (`docs/notes/ICAP_FIT.md`). `None` where [`unpack77_fields`] is
+/// `None` or the verdict refuses. The lite form's calls, pieces and verdict are the fields' (`msg::wsjt77`'s
+/// `lite_is_unpack77_fields`), and the codec's verdict is `Wsjt77Fields::is_plausible` (`Wsjt77Message`'s
+/// `MessageCodec::is_plausible`).
+fn lite_accepted(msg77: &[u8], pass: PassCtx) -> Option<Fields77Lite> {
+    let m = unpack77_lite(msg77)?;
+    ((pass.contest || !quirky_pieces(m.standard_pieces())) && (!FT8_FILTERS || m.is_plausible()))
+        .then_some(m)
+}
+
+/// Whether the hypothesis' locked callsigns come back out of the callsign fields (the AP validator).
+#[cfg(feature = "fft-rustfft")]
+fn holds_calls<'a, I: Iterator<Item = &'a str>>(
+    calls: impl Fn() -> I,
+    ap_cfg: &crate::msg::ap::ApHint,
+) -> bool {
+    let holds = |want: &Option<alloc::string::String>| match want {
+        None => true,
+        Some(w) => calls().any(|c| c.eq_ignore_ascii_case(w)),
+    };
+    holds(&ap_cfg.call1) && holds(&ap_cfg.call2)
+}
+
 /// `ft8b.f90` v3.0.0, right after `unpack77`:
 ///
 /// ```fortran
@@ -2105,7 +2130,12 @@ fn policy_accepts<Pol: MessagePolicy>(policy: &Pol, message: &Wsjt77Fields, pass
 /// callsign: read from the pieces `Display` writes
 /// ([`Wsjt77Fields::standard_pieces`]), byte by byte, without rendering it.
 pub(crate) fn wsjtx_quirky(message: &Wsjt77Fields) -> bool {
-    let Some(pieces) = message.standard_pieces() else {
+    quirky_pieces(message.standard_pieces())
+}
+
+/// [`wsjtx_quirky`] on the pieces, whoever made them.
+fn quirky_pieces(pieces: Option<[&str; 9]>) -> bool {
+    let Some(pieces) = pieces else {
         return false;
     };
     let (mut prev, mut head, mut n, mut slash_r) = (0u8, [0u8; 4], 0usize, false);
@@ -2712,6 +2742,10 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
                     if hard_errors >= max_errors {
                         return false;
                     }
+                    if !Pol::CAN_REJECT {
+                        return lite_accepted(&msg77, pass)
+                            .is_some_and(|m| holds_calls(|| m.callsigns(), ap_cfg));
+                    }
                     let Some(message) = unpack77_fields(&msg77, &CallsignHashTable::new()) else {
                         return false;
                     };
@@ -2723,11 +2757,7 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
                     // *callsign fields*. This used to be a substring
                     // test over the whole rendered message, which a
                     // grid or an exchange could satisfy by accident.
-                    let holds = |want: &Option<alloc::string::String>| match want {
-                        None => true,
-                        Some(w) => message.callsigns().any(|c| c.eq_ignore_ascii_case(w)),
-                    };
-                    holds(&ap_cfg.call1) && holds(&ap_cfg.call2)
+                    holds_calls(|| message.callsigns(), ap_cfg)
                 };
 
                 // AP + BP
@@ -2820,9 +2850,13 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
     // accept, so a wrong one removes its waveform from the residual
     // and takes the real signal underneath with it — see
     // `FrameDecodable::MESSAGE_FILTER_DEFAULT`.
-    let message = unpack77_fields(&bp.message77, &CallsignHashTable::new())?;
-    if !policy_accepts(policy, &message, pass) {
-        return None;
+    if Pol::CAN_REJECT {
+        let message = unpack77_fields(&bp.message77, &CallsignHashTable::new())?;
+        if !policy_accepts(policy, &message, pass) {
+            return None;
+        }
+    } else {
+        lite_accepted(&bp.message77, pass)?;
     }
     if known.iter().any(|r| *r.message77() == bp.message77) {
         return None;
@@ -2893,6 +2927,9 @@ fn ap_rung_cells<Pol: MessagePolicy>(
                 .all(|((&m, &v), &b)| !m || (b == 1) == v)
             {
                 return false;
+            }
+            if !Pol::CAN_REJECT {
+                return lite_accepted(msg77, pass).is_some();
             }
             let Some(message) = unpack77_fields(msg77, &CallsignHashTable::new()) else {
                 return false;
