@@ -45,6 +45,7 @@ use super::spectrogram::{
 use super::types::{Ft8Rate, SAMPLE_RATE_HZ};
 use crate::engine::source::PcmSource;
 use crate::engine::sync::SyncCandidate;
+use alloc::collections::BinaryHeap;
 
 /// First row searched: `ft8dec`'s `time_offset` -10 in half-symbol steps, minus the one block `ft8dec` starts its rows before
 /// the symbol (`DT -2.26 s`).
@@ -246,13 +247,57 @@ const POOL: usize = HARD_SYNC_POOL;
 /// short lists good, where `ft8_lib`'s own order is below the `sync8` order at 15 and 20 candidates.
 pub(super) const ORDER: Order = Order::PoolThenHardSync;
 
-/// One scored position: the carrier bin of tone 0, the row of Costas symbol 0, its score and its hard-sync count.
+/// One scored position: the carrier bin of tone 0, the row of Costas symbol 0, its score and its hard-sync count. Six bytes: the
+/// selection holds `keep_raw` (3 600) of them, and on a small target that list is part of the decode's heap peak. The score is
+/// `MIN_SCORE ..= 127` (clamped), the carrier a bin of 3.125 Hz under 4 kHz, the row `J0_MIN .. J0_MIN + NJ`, the count at most 21.
 #[derive(Clone, Copy, Debug)]
 struct Pos {
-    score: i32,
-    k: usize,
-    j: i32,
+    k: u16,
+    score: u8,
+    j: i8,
     hs: u8,
+}
+
+impl Pos {
+    fn new(score: i32, k: usize, j: i32) -> Self {
+        debug_assert!(
+            (MIN_SCORE..=127).contains(&score)
+                && k <= u16::MAX as usize
+                && (-128..128).contains(&j)
+        );
+        Pos {
+            k: k as u16,
+            score: score as u8,
+            j: j as i8,
+            hs: 0,
+        }
+    }
+    fn k(&self) -> usize {
+        self.k as usize
+    }
+    fn j(&self) -> i32 {
+        self.j as i32
+    }
+}
+
+/// [`Pos`] ordered by [`better`] (the worse is the greater): the max-heap of the selection keeps the worst kept position on top.
+#[derive(Clone, Copy)]
+struct ByBetter(Pos);
+impl PartialEq for ByBetter {
+    fn eq(&self, o: &Self) -> bool {
+        better(&self.0, &o.0).is_eq()
+    }
+}
+impl Eq for ByBetter {}
+impl PartialOrd for ByBetter {
+    fn partial_cmp(&self, o: &Self) -> Option<core::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for ByBetter {
+    fn cmp(&self, o: &Self) -> core::cmp::Ordering {
+        better(&self.0, &o.0)
+    }
 }
 
 /// The total order the selection is made in: best score first, then the lower carrier, then the earlier row.
@@ -446,8 +491,12 @@ fn carrier_scores(cells: &CellsRef<'_>, rel_k: usize, w: &mut [i32], out: &mut [
 }
 
 /// Score every position of the carriers `k_first..=k_last` (bins of the full spectrogram; `cells` starts at bin `lo`) and
-/// return the best `keep_raw` of them by [`better`] (ties at the cut are all kept: the cut is by score, then trimmed by the
-/// total order), each with its hard-sync count.
+/// return the best `keep_raw` of them by [`better`], best first, each with its hard-sync count.
+///
+/// A bounded selection: a max-heap of at most `keep_raw` positions with the worst on top, which a better position replaces. `better` is
+/// a strict total order (no two positions share a carrier and a row), so the kept set and its order are those of sorting every position
+/// and cutting at `keep_raw` (the form this had: a score per position, 54 KB, then every position above a histogram's cut, 58 KB, and
+/// a stable sort's scratch). The hard-sync count is read for the kept positions only.
 fn band_best(
     cells: &CellsRef<'_>,
     lo: usize,
@@ -459,9 +508,8 @@ fn band_best(
     let n_car = k_last - k_first + 1;
     // scores above 127 are clamped to 127 (a tie of very strong signals is broken by carrier and row, not by the peak: none is that
     // strong in the corpora, where the contrasts against the adjacent symbols keep a clean signal near 30-60)
-    let mut scores = alloc::vec![i8::MIN; n_car * NJ];
-    // the scores 0..=127 only matter above MIN_SCORE: a histogram finds the cut without sorting every position above the minimum (hundreds a slot)
-    let mut hist = [0u32; 128];
+    let mut heap: BinaryHeap<ByBetter> = BinaryHeap::new();
+    heap.reserve_exact(keep_raw + 1);
     // the per-row terms of one carrier (`carrier_scores`), made once per call and rewritten for each carrier
     let mut w = alloc::vec![0i32; cells.n_time * SYM_STRIDE];
     let mut carrier = [0i32; NJ];
@@ -473,63 +521,60 @@ fn band_best(
         let rel_k = k_first + ci - lo;
         carrier_scores(cells, rel_k, &mut w, &mut carrier);
         for (jj, &s) in carrier.iter().enumerate() {
-            if s >= MIN_SCORE {
-                let s = s.min(127);
-                scores[ci * NJ + jj] = s as i8;
-                hist[s as usize] += 1;
+            if s < MIN_SCORE || keep_raw == 0 {
+                continue;
+            }
+            let p = ByBetter(Pos::new(s.min(127), k_first + ci, J0_MIN + jj as i32));
+            if heap.len() < keep_raw {
+                heap.push(p);
+            } else if let Some(mut worst) = heap.peek_mut()
+                && p < *worst
+            {
+                *worst = p;
             }
         }
     }
-    let mut thr = MIN_SCORE;
-    let mut cum = 0usize;
-    for s in (MIN_SCORE as usize..128).rev() {
-        cum += hist[s] as usize;
-        if cum >= keep_raw {
-            thr = s as i32;
-            break;
-        }
+    let mut out: Vec<Pos> = heap.into_sorted_vec().into_iter().map(|b| b.0).collect();
+    for p in &mut out {
+        p.hs = hard_sync(cells, p.k() - lo, p.j());
     }
-    let mut out = Vec::new();
-    for ci in 0..n_car {
-        for jj in 0..NJ {
-            let s = scores[ci * NJ + jj];
-            if s != i8::MIN && s as i32 >= thr {
-                let (k, j) = (k_first + ci, J0_MIN + jj as i32);
-                out.push(Pos {
-                    score: s as i32,
-                    k,
-                    j,
-                    hs: hard_sync(cells, k - lo, j),
-                });
-            }
-        }
-    }
-    out.sort_by(better);
-    out.truncate(keep_raw);
     out
 }
 
-/// The merge of the bands' best positions: the best `keep_raw` of all of them by [`better`]. Each band kept its own best `keep_raw`
-/// by the same total order, so this is the best `keep_raw` of every position of the slot whatever the number of bands.
-fn merge(mut all: Vec<Pos>, keep_raw: usize) -> Vec<Pos> {
-    all.sort_by(better);
-    all.truncate(keep_raw);
-    all
+/// The merge of the bands' (or parts') best positions, each list best first: the best `keep_raw` of all of them by [`better`], best
+/// first, without copying them. Each list kept its own best `keep_raw` by the same total order, so this is the best `keep_raw` of every
+/// position of the slot whatever the number of lists.
+fn merge<'a>(lists: &'a [&'a [Pos]], keep_raw: usize) -> impl Iterator<Item = Pos> + 'a {
+    let mut at = alloc::vec![0usize; lists.len()];
+    core::iter::from_fn(move || {
+        let mut best: Option<(usize, Pos)> = None;
+        for (i, l) in lists.iter().enumerate() {
+            if let Some(p) = l.get(at[i])
+                && best.is_none_or(|(_, b)| better(p, &b).is_lt())
+            {
+                best = Some((i, *p));
+            }
+        }
+        let (i, p) = best?;
+        at[i] += 1;
+        Some(p)
+    })
+    .take(keep_raw)
 }
 
 /// Non-maximum suppression, +-2 bins and +-2 rows (`ft8dec` has none: it decodes up to 300 and skips duplicates after a
 /// success; a list of 15-60 has no slot for the neighbours of a strong signal): walk `sorted` (best first) and keep a position
 /// with no kept one within 2 bins and 2 rows, until `limit` are kept.
-fn suppress(sorted: &[Pos], limit: usize) -> Vec<Pos> {
-    let mut kept: Vec<Pos> = Vec::with_capacity(limit.min(sorted.len()));
+fn suppress(sorted: impl Iterator<Item = Pos>, limit: usize) -> Vec<Pos> {
+    let mut kept: Vec<Pos> = Vec::with_capacity(limit);
     for p in sorted {
         if kept
             .iter()
-            .any(|q| (q.j - p.j).abs() <= 2 && (q.k as i64 - p.k as i64).abs() <= 2)
+            .any(|q| (q.j() - p.j()).abs() <= 2 && (q.k() as i64 - p.k() as i64).abs() <= 2)
         {
             continue;
         }
-        kept.push(*p);
+        kept.push(p);
         if kept.len() >= limit {
             break;
         }
@@ -559,7 +604,7 @@ pub(super) fn search<A: PcmSource>(
 /// The best `keep_raw` of the scored positions of every band, suppressed, in `order`, at most `keep`, as candidates of `rate`: what the search returns once the bands are scored. The
 /// same function whether one core scored the whole range or two scored a half each.
 fn finish(
-    all: Vec<Pos>,
+    lists: &[&[Pos]],
     keep_raw: usize,
     pool: usize,
     keep: usize,
@@ -568,8 +613,7 @@ fn finish(
 ) -> Vec<(SyncCandidate, u8)> {
     let df = SAMPLE_RATE_HZ / super::types::NFFT_SPEC as f32;
     let tstep = rate.cells_nstep() as f32 / rate.hz() as f32;
-    let all = merge(all, keep_raw);
-    let mut kept = suppress(&all, pool);
+    let mut kept = suppress(merge(lists, keep_raw), pool);
     if order == Order::PoolThenHardSync {
         // stable: equal counts stay in score order
         kept.sort_by_key(|p| core::cmp::Reverse(p.hs));
@@ -579,8 +623,8 @@ fn finish(
         .map(|p| {
             (
                 SyncCandidate {
-                    freq_hz: p.k as f32 * df,
-                    dt_sec: p.j as f32 * tstep - 0.5,
+                    freq_hz: p.k() as f32 * df,
+                    dt_sec: p.j() as f32 * tstep - 0.5,
                     score: p.score as f32,
                 },
                 p.hs,
@@ -635,13 +679,13 @@ fn search_impl<A: PcmSource>(
     let gain = gain.unwrap_or_else(|| cell_spectrogram_gain(src));
     let n_car = ib - ia + 1;
     let bands = bands.clamp(1, n_car);
-    let mut all: Vec<Pos> = Vec::new();
+    let mut all: Vec<Vec<Pos>> = Vec::new();
     let mut store: Option<HalfDbCells> = None;
     for b in 0..bands {
         let a = ia + b * n_car / bands;
         let z = ia + (b + 1) * n_car / bands - 1;
         let cells = compute_half_db_bytes_src(src, rate, a, z + MAX_TONE_OFF, gain);
-        all.extend(band_best(&view_of(&cells), a, a, z, keep_raw, allowed));
+        all.push(band_best(&view_of(&cells), a, a, z, keep_raw, allowed));
         if keep_cells {
             let total = ib + MAX_TONE_OFF - ia;
             if bands == 1 {
@@ -671,7 +715,8 @@ fn search_impl<A: PcmSource>(
             }
         }
     }
-    let found = finish(all, keep_raw, pool, keep, order, rate);
+    let lists: Vec<&[Pos]> = all.iter().map(|v| v.as_slice()).collect();
+    let found = finish(&lists, keep_raw, pool, keep, order, rate);
     (found, store)
 }
 
@@ -748,8 +793,8 @@ pub fn merge_cells_parts(
     rate: Ft8Rate,
 ) -> Vec<(SyncCandidate, u8)> {
     let pool = POOL.max(search.keep);
-    let all: Vec<Pos> = parts.iter().flat_map(|p| p.0.iter().copied()).collect();
-    finish(all, RAW_FACTOR * pool, pool, search.keep, ORDER, rate)
+    let lists: Vec<&[Pos]> = parts.iter().map(|p| p.0.as_slice()).collect();
+    finish(&lists, RAW_FACTOR * pool, pool, search.keep, ORDER, rate)
 }
 
 /// Rows a candidate's decode reads past the row of its first symbol: its 79 symbols are every second row (`2 x 78`) and the retry reads the row after the last.
@@ -804,7 +849,7 @@ pub(super) fn search_near_into<A: PcmSource>(
     debug_assert_eq!((n_freq, n_time), (store.n_freq, store.n_time));
     store.filled = store.n_time;
     let all = band_best(&store.view(), ia, ia, ib, keep_raw, Some(&allowed));
-    finish(all, keep_raw, pool, search.keep, ORDER, rate)
+    finish(&[&all], keep_raw, pool, search.keep, ORDER, rate)
 }
 
 /// The allocating form of [`search_near_into`] (candidates and a fresh store), kept for the tests: the reference the in-place one must equal.
@@ -1363,6 +1408,162 @@ mod tests {
         assert!(!candidate_ready(&st, &at(-22)) || false);
     }
 
+    /// The selection as it was until the bounded heap (2026-12): a score per position, every position at or above a histogram's cut,
+    /// a stable sort, the cut at `keep_raw`; then every part's positions copied into one list, sorted again and cut. Kept as the
+    /// reference the new selection must equal.
+    fn band_best_ref(
+        cells: &CellsRef<'_>,
+        lo: usize,
+        k_first: usize,
+        k_last: usize,
+        keep_raw: usize,
+    ) -> Vec<Pos> {
+        let n_car = k_last - k_first + 1;
+        let mut scores = alloc::vec![i8::MIN; n_car * NJ];
+        let mut hist = [0u32; 128];
+        let mut w = alloc::vec![0i32; cells.n_time * SYM_STRIDE];
+        let mut carrier = [0i32; NJ];
+        for ci in 0..n_car {
+            carrier_scores(cells, k_first + ci - lo, &mut w, &mut carrier);
+            for (jj, &s) in carrier.iter().enumerate() {
+                if s >= MIN_SCORE {
+                    let s = s.min(127);
+                    scores[ci * NJ + jj] = s as i8;
+                    hist[s as usize] += 1;
+                }
+            }
+        }
+        let mut thr = MIN_SCORE;
+        let mut cum = 0usize;
+        for s in (MIN_SCORE as usize..128).rev() {
+            cum += hist[s] as usize;
+            if cum >= keep_raw {
+                thr = s as i32;
+                break;
+            }
+        }
+        let mut out = Vec::new();
+        for ci in 0..n_car {
+            for jj in 0..NJ {
+                let s = scores[ci * NJ + jj];
+                if s != i8::MIN && s as i32 >= thr {
+                    let mut p = Pos::new(s as i32, k_first + ci, J0_MIN + jj as i32);
+                    p.hs = hard_sync(cells, k_first + ci - lo, p.j());
+                    out.push(p);
+                }
+            }
+        }
+        out.sort_by(better);
+        out.truncate(keep_raw);
+        out
+    }
+
+    fn wav_8k(name: &str) -> Vec<i16> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../embedded-poc/assets")
+            .join(name);
+        let bytes = std::fs::read(&path)
+            .unwrap_or_else(|e| panic!("{}: {e} (a vendored recording)", path.display()));
+        let rate = u32::from_le_bytes(bytes[24..28].try_into().unwrap());
+        let mut i = 12usize;
+        while &bytes[i..i + 4] != b"data" {
+            i += 8 + u32::from_le_bytes(bytes[i + 4..i + 8].try_into().unwrap()) as usize;
+        }
+        let n = u32::from_le_bytes(bytes[i + 4..i + 8].try_into().unwrap()) as usize;
+        let pcm: Vec<i16> = bytes[i + 8..i + 8 + n]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&b| i16::from_le_bytes(b))
+            .collect();
+        let mut v = crate::engine::dsp::resample::resample_to_8k(&pcm, rate);
+        v.resize(15 * 8000, 0);
+        v
+    }
+
+    /// The bounded selection and the merge without a copy give **the positions and the candidates the sort-everything selection gave**,
+    /// on 26 vendored recordings (`qso1-3`, the 10 `191111_*` and the 13 `websdr_test*`, at 8 kHz), for `keep_raw` 3 600 (the search's),
+    /// 360 and 36, and through `search_cells` + `merge_cells_parts` in 1, 2 and 3 parts against the reference's list. Fails if the heap
+    /// keeps a different set or order than sorting every position (a non-strict order, an off-by-one at the cut, the clamp at 127
+    /// dropped), if the hard-sync count is read at the wrong carrier, or if the k-way merge is not the sorted union.
+    #[test]
+    fn the_bounded_selection_is_the_sorted_selection_on_real_slots() {
+        let mut names: Vec<String> = ["qso1.wav", "qso2.wav", "qso3_busy.wav"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        for t in [
+            "110115", "110130", "110145", "110200", "110215", "110615", "110630", "110645",
+            "110700",
+        ] {
+            names.push(alloc::format!("191111_{t}.wav"));
+        }
+        names.push("130418_1742.wav".into());
+        for n in 1..=13 {
+            names.push(alloc::format!("websdr_test{n}.wav"));
+        }
+        let key = |v: &[Pos]| {
+            v.iter()
+                .map(|p| (p.score, p.k, p.j, p.hs))
+                .collect::<Vec<_>>()
+        };
+        let search = super::super::coarse_sync::GatedSearch::new(200.0, 3000.0, 1.3, 30);
+        for name in &names {
+            let s = wav_8k(name);
+            let (_, store) =
+                coarse_sync_gated_cells(&mut SliceSource(&s), Ft8Rate::Hz8000, &search, 1).unwrap();
+            let (ia, ib) = (store.carrier_bins().start, store.carrier_bins().end - 1);
+            for keep_raw in [RAW_FACTOR * POOL, 360, 36] {
+                let want = band_best_ref(&store.view(), ia, ia, ib, keep_raw);
+                let got = band_best(&store.view(), ia, ia, ib, keep_raw, None);
+                assert_eq!(key(&got), key(&want), "{name}, keep_raw {keep_raw}");
+            }
+            let want = {
+                let keep_raw = RAW_FACTOR * POOL.max(search.keep);
+                let all = band_best_ref(&store.view(), ia, ia, ib, keep_raw);
+                let lists: [&[Pos]; 1] = [&all];
+                finish(
+                    &lists,
+                    keep_raw,
+                    POOL.max(search.keep),
+                    search.keep,
+                    ORDER,
+                    Ft8Rate::Hz8000,
+                )
+            };
+            assert!(!want.is_empty(), "{name}");
+            let bits = |v: &[(SyncCandidate, u8)]| {
+                v.iter()
+                    .map(|(c, h)| {
+                        (
+                            c.freq_hz.to_bits(),
+                            c.dt_sec.to_bits(),
+                            c.score.to_bits(),
+                            *h,
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            };
+            for parts in [1usize, 2, 3] {
+                let n = ib + 1 - ia;
+                let ps: Vec<CellsPart> = (0..parts)
+                    .map(|i| {
+                        search_cells(
+                            &store,
+                            &search,
+                            ia + i * n / parts..ia + (i + 1) * n / parts,
+                        )
+                    })
+                    .collect();
+                assert_eq!(
+                    bits(&merge_cells_parts(&ps, &search, Ft8Rate::Hz8000)),
+                    bits(&want),
+                    "{name}, {parts} parts"
+                );
+            }
+        }
+    }
+
     /// The union of the bands' best positions, merged, is the best positions of the whole range, **for cuts that bind**: the same
     /// positions, in the same order, whether the carriers are scored in 1, 2, 4 or 7 bands, for `keep_raw` of 3, 6, 24 and 96
     /// (far fewer than the positions above `MIN_SCORE` of the slot). The list `search` returns only sees the cut when it starves
@@ -1391,9 +1592,10 @@ mod tests {
                 let z = ia + (b + 1) * n_car / bands - 1;
                 let cells =
                     compute_half_db_bytes_src(src, Ft8Rate::Hz8000, a, z + MAX_TONE_OFF, gain);
-                all.extend(band_best(&view_of(&cells), a, a, z, keep_raw, None));
+                all.push(band_best(&view_of(&cells), a, a, z, keep_raw, None));
             }
-            merge(all, keep_raw)
+            let lists: Vec<&[Pos]> = all.iter().map(|v| v.as_slice()).collect();
+            merge(&lists, keep_raw).collect::<Vec<_>>()
         };
         let key = |v: &[Pos]| {
             v.iter()
@@ -1437,12 +1639,7 @@ mod tests {
                 let j = J0_MIN + jj as i32;
                 let sc = score(&view_of(&cells), k - ia, j);
                 if sc >= MIN_SCORE {
-                    every.push(Pos {
-                        score: sc.min(127),
-                        k,
-                        j,
-                        hs: 0,
-                    });
+                    every.push(Pos::new(sc.min(127), k, j));
                 }
             }
         }
@@ -1452,7 +1649,7 @@ mod tests {
         for p in &every {
             let near = want
                 .iter()
-                .any(|w| (w.k as i64 - p.k as i64).abs() <= 2 && (w.j - p.j).abs() <= 2);
+                .any(|w| (w.k() as i64 - p.k() as i64).abs() <= 2 && (w.j() - p.j()).abs() <= 2);
             if !near {
                 want.push(*p);
             }
@@ -1466,8 +1663,8 @@ mod tests {
             assert_eq!(
                 (g.0.freq_hz.to_bits(), g.0.dt_sec.to_bits()),
                 (
-                    (w.k as f32 * df).to_bits(),
-                    (w.j as f32 * 0.08 - 0.5).to_bits()
+                    (w.k() as f32 * df).to_bits(),
+                    (w.j() as f32 * 0.08 - 0.5).to_bits()
                 )
             );
         }

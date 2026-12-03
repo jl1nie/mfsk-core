@@ -94,6 +94,14 @@ impl CellsProducer {
         &self.store
     }
 
+    /// The store, the producer given up: its transform and its frame buffers (about 46 KB at 8 kHz with the board's planner) are freed
+    /// before the search and the decode, which read only the store. For a target whose heap peak is the store plus the larger of the
+    /// producer's buffers and the search's (`docs/notes/ICAP_FIT.md`). A producer kept for the next slot ([`restart`](Self::restart))
+    /// keeps them instead.
+    pub fn into_store(self) -> HalfDbCells {
+        self.store
+    }
+
     /// The store, for a search that writes into it (the subtraction passes).
     pub fn store_mut(&mut self) -> &mut HalfDbCells {
         &mut self.store

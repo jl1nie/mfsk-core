@@ -435,7 +435,12 @@ fn main() -> ! {
         window_most * 2 / 1024
     );
     let mark_producer = PEAK.load(Ordering::Relaxed) - base;
-    let part = search_cells(producer.store(), &search, producer.store().carrier_bins());
+    // the producer's transform and frame buffers, and the window path's audio, are not read again: freed before the search (`into_store`)
+    let mut store = producer.into_store();
+    if !late {
+        audio = Vec::new();
+    }
+    let part = search_cells(&store, &search, store.carrier_bins());
     let list = merge_cells_parts(core::slice::from_ref(&part), &search, rate);
     let mark_search = PEAK.load(Ordering::Relaxed) - base;
     let tables = CellTables::new();
@@ -445,6 +450,7 @@ fn main() -> ! {
     let mut bp = Box::new(Ft8BpScratch::new());
     let mut worker = CellsWorker::new(&mut cs, &mut bp, &tables).with_options(&options);
     worker.reserve_osd_work();
+    let mark_worker = PEAK.load(Ordering::Relaxed) - base;
     let depth = options.depth();
     let mut out: Vec<mfsk_core::ft8::decode::DecodeResult> = Vec::new();
     if late {
@@ -464,7 +470,7 @@ fn main() -> ! {
             depth,
             passes,
             &list,
-            producer.store_mut(),
+            &mut store,
             &tables,
             &mut worker,
             &mut storage.scratch(),
@@ -482,7 +488,7 @@ fn main() -> ! {
         .into_iter()
         .take(if late { 0 } else { options.max_cand })
     {
-        if let Some(f) = worker.decode_candidate_hs(producer.store(), &c, hs, depth, 0.25) {
+        if let Some(f) = worker.decode_candidate_hs(&store, &c, hs, depth, 0.25) {
             out.push(f.res);
         }
     }
@@ -494,7 +500,7 @@ fn main() -> ! {
         rank_osd_attempts(&mut attempts, k);
         let mut got = 0;
         for a in &attempts {
-            if let Some(f) = worker.run_osd_attempt(producer.store(), a, depth) {
+            if let Some(f) = worker.run_osd_attempt(&store, a, depth) {
                 out.push(f.res);
                 got += 1;
             }
@@ -507,9 +513,10 @@ fn main() -> ! {
         );
     }
     hprintln!(
-        "peak heap after the producer {} KB, after the search {} KB",
+        "peak heap after the producer {} KB, after the search {} KB, with the worker ready {} KB",
         mark_producer / 1024,
-        mark_search / 1024
+        mark_search / 1024,
+        mark_worker / 1024
     );
     let peak = PEAK.load(Ordering::Relaxed) - base;
     for d in &out {
