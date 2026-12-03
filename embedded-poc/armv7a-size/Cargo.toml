@@ -18,6 +18,8 @@ num-complex = { version = "0.4", default-features = false }
 [features]
 # One entry each: the FT8 cells flow's window path at 8 kHz (with the OSD), the FT4 cells flow at 12 kHz.
 ft8w = ["mfsk-core/ft8", "mfsk-core/osd"]
+# The FT8 window path alone (no subtraction), driven as rp2350-qemu drives it.
+ft8win = ["ft8w"]
 ft4c = ["mfsk-core/ft4", "mfsk-core/ft8"]
 # The FT4 cells flow at 8 kHz (`Ft4Rate::Hz8000`, the preset `p0_for`).
 ft4c8 = ["ft4c"]

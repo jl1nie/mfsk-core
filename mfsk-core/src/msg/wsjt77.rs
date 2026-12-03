@@ -90,6 +90,70 @@ fn read_bits(msg: &[u8], start: usize, len: usize) -> u32 {
     n
 }
 
+// ── Text without `core::fmt` ─────────────────────────────────────────────────
+//
+// The unpack side builds its strings with these, not `format!`: `core::fmt` is about 4.5 KB on armv7a, and a decoder links
+// `unpack77_fields` for its plausibility checks even when the caller renders nothing (`docs/notes/ICAP_FIT.md`). The output
+// is the `format!` output, character for character (`unpack77_text_digest_is_the_recorded_one`).
+
+/// Push `v` in decimal, zero-padded to at least `width` digits: `format!("{v:0width$}")` of an unsigned value.
+fn push_dec(out: &mut String, mut v: u32, width: usize) {
+    let mut d = [0u8; 10];
+    let mut n = 0;
+    loop {
+        d[n] = b'0' + (v % 10) as u8;
+        n += 1;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    for _ in n..width {
+        out.push('0');
+    }
+    for &c in d[..n].iter().rev() {
+        out.push(c as char);
+    }
+}
+
+/// [`push_dec`] into a new string.
+fn dec(v: u32, width: usize) -> String {
+    let mut s = String::new();
+    push_dec(&mut s, v, width);
+    s
+}
+
+/// `v` with an explicit sign and at least two digits: `format!("+{v:02}")` for `v >= 0`, `format!("{v:03}")` below (Rust
+/// counts the `-` in the width: `-8` is `-08`).
+fn signed2(v: i32) -> String {
+    let mut s = String::from(if v >= 0 { "+" } else { "-" });
+    push_dec(&mut s, v.unsigned_abs(), 2);
+    s
+}
+
+/// Push the low `width` hex digits of `v`, upper case: `format!("{v:0width$X}")` of a value below `16^width`.
+fn push_hex(out: &mut String, v: u32, width: usize) {
+    for i in (0..width).rev() {
+        out.push(char::from(
+            b"0123456789ABCDEF"[((v >> (4 * i)) & 15) as usize],
+        ));
+    }
+}
+
+/// The parts concatenated.
+fn cat(parts: &[&str]) -> String {
+    let mut s = String::with_capacity(parts.iter().map(|p| p.len()).sum());
+    for p in parts {
+        s.push_str(p);
+    }
+    s
+}
+
+/// `<call>`.
+fn bracketed(call: &str) -> String {
+    cat(&["<", call, ">"])
+}
+
 /// Same as `read_bits` but returns u64 (for the 58-bit field in Type 4).
 fn read_bits_u64(msg: &[u8], start: usize, len: usize) -> u64 {
     let mut n = 0u64;
@@ -125,7 +189,10 @@ fn read_bits_u64(msg: &[u8], start: usize, len: usize) -> u64 {
 fn fmt_report(isnr: i32, ir: u8) -> String {
     let sign = if isnr >= 0 { '+' } else { '-' };
     let prefix = if ir == 1 { "R" } else { "" };
-    format!("{prefix}{sign}{:02}", isnr.abs())
+    let mut s = String::from(prefix);
+    s.push(sign);
+    push_dec(&mut s, isnr.unsigned_abs(), 2);
+    s
 }
 
 /// Decode a 28-bit packed callsign token, as upstream's `unpack28_core`
@@ -197,7 +264,7 @@ pub(crate) fn unpack28_unchecked(n28: u32) -> String {
             0 => "DE".to_string(),
             1 => "QRZ".to_string(),
             2 => "CQ".to_string(),
-            3..=1002 => format!("CQ {:03}", n28 - 3),
+            3..=1002 => cat(&["CQ ", &dec(n28 - 3, 3)]),
             _ => {
                 // 1003..=532443: "CQ XXXX" (4-char directional CQ). The
                 // n28 < NTOKENS check above also permits values 532444..
@@ -217,7 +284,7 @@ pub(crate) fn unpack28_unchecked(n28: u32) -> String {
                     .iter()
                     .map(|&b| b as char)
                     .collect();
-                format!("CQ {}", suffix.trim())
+                cat(&["CQ ", suffix.trim()])
             }
         };
     }
@@ -265,7 +332,7 @@ fn unpack28_h(n28: u32, ht: &CallsignHashTable) -> Option<String> {
         if n < MAX22 {
             // 22-bit hash — try table lookup
             if let Some(resolved) = ht.lookup22(n) {
-                return Some(alloc::format!("<{}>", resolved));
+                return Some(bracketed(resolved));
             }
             return Some("<...>".to_string());
         }
@@ -276,7 +343,7 @@ fn unpack28_h(n28: u32, ht: &CallsignHashTable) -> Option<String> {
 /// Decode a 12-bit hash with table lookup.
 fn resolve_hash12(n12: u32, ht: &CallsignHashTable) -> String {
     if let Some(call) = ht.lookup12(n12) {
-        format!("<{}>", call)
+        bracketed(call)
     } else {
         "<...>".to_string()
     }
@@ -287,7 +354,7 @@ fn resolve_hash12(n12: u32, ht: &CallsignHashTable) -> String {
 ///
 fn resolve_hash22(n22: u32, ht: &CallsignHashTable) -> String {
     match ht.lookup22(n22) {
-        Some(call) => format!("<{}>", call),
+        Some(call) => bracketed(call),
         None => UNRESOLVED_HASH.to_string(),
     }
 }
@@ -332,7 +399,7 @@ fn wspr_prefix_suffix(npfx: u32, call: &str) -> Option<String> {
             }
         }
         let pfx = core::str::from_utf8(&cpfx).ok()?.trim();
-        return Some(format!("{}/{}", pfx, call));
+        return Some(cat(&[pfx, "/", call]));
     }
     let n = npfx - NZZZ;
     // At most three characters, so a fixed buffer rather than a `Vec`:
@@ -354,7 +421,7 @@ fn wspr_prefix_suffix(npfx: u32, call: &str) -> Option<String> {
     } else {
         return None;
     };
-    Some(format!("{}/{}", call, core::str::from_utf8(sfx).ok()?))
+    Some(cat(&[call, "/", core::str::from_utf8(sfx).ok()?]))
 }
 
 /// 6-character Maidenhead grid from the 25-bit field of a WSPR-type
@@ -466,13 +533,17 @@ fn to_grid4(n: u32) -> Option<String> {
     if j1 > 17 || j2 > 17 {
         return None;
     }
-    Some(format!(
-        "{}{}{}{}",
-        (b'A' + j1 as u8) as char,
-        (b'A' + j2 as u8) as char,
-        (b'0' + j3 as u8) as char,
-        (b'0' + j4 as u8) as char,
-    ))
+    Some(
+        [
+            b'A' + j1 as u8,
+            b'A' + j2 as u8,
+            b'0' + j3 as u8,
+            b'0' + j4 as u8,
+        ]
+        .iter()
+        .map(|&b| b as char)
+        .collect(),
+    )
 }
 
 /// Decode a 71-bit free-text message (13 chars from a 42-char alphabet).
@@ -615,7 +686,7 @@ pub fn register_callsigns(msg: &[u8], ht: &mut CallsignHashTable) {
                 let Some(call) = unpack28(n28) else { return };
                 if is_standard_callsign(&call) {
                     if read_bits(msg, flag_at, 1) == 1 {
-                        ht.insert(&format!("{call}{suffix}"));
+                        ht.insert(&cat(&[&call, suffix]));
                     } else {
                         ht.insert(&call);
                     }
@@ -655,7 +726,7 @@ pub fn register_callsigns(msg: &[u8], ht: &mut CallsignHashTable) {
 }
 
 pub fn unpack77_with_hash(msg: &[u8], ht: &CallsignHashTable) -> Option<String> {
-    unpack77_fields(msg, ht).map(|m| m.to_string())
+    unpack77_fields(msg, ht).map(|m| m.render())
 }
 
 /// Whether one callsign *field* is plausible.
@@ -885,16 +956,19 @@ impl Wsjt77Fields {
     }
 }
 
-impl core::fmt::Display for Wsjt77Fields {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Wsjt77Fields {
+    /// The message's text, as WSJT-X writes it: what [`Display`](core::fmt::Display) writes, built without `core::fmt`
+    /// (what [`unpack77`] returns).
+    pub fn render(&self) -> String {
+        let r = |ack: bool| if ack { "R " } else { "" };
         match self {
-            Self::FreeText(t) | Self::Telemetry(t) => write!(f, "{t}"),
+            Self::FreeText(t) | Self::Telemetry(t) => t.clone(),
             Self::DxPedition {
                 call1,
                 call2,
                 call3,
                 report,
-            } => write!(f, "{call1} RR73; {call2} {call3} {report}"),
+            } => cat(&[call1, " RR73; ", call2, " ", call3, " ", report]),
             Self::FieldDay {
                 call1,
                 call2,
@@ -903,24 +977,31 @@ impl core::fmt::Display for Wsjt77Fields {
                 class,
                 section,
             } => {
-                let r = if *ack { "R " } else { "" };
-                write!(f, "{call1} {call2} {r}{transmitters}{class} {section}")
+                let mut c = [0u8; 4];
+                cat(&[
+                    call1,
+                    " ",
+                    call2,
+                    " ",
+                    r(*ack),
+                    &dec(*transmitters, 1),
+                    class.encode_utf8(&mut c),
+                    " ",
+                    section,
+                ])
             }
-            Self::Wspr { call, tail } => write!(f, "{call} {tail}"),
+            Self::Wspr { call, tail } => cat(&[call, " ", tail]),
             Self::Standard { .. } | Self::RttyRoundup { .. } => {
-                for p in self.standard_pieces().into_iter().flatten() {
-                    f.write_str(p)?;
-                }
-                Ok(())
+                cat(&self.standard_pieces().unwrap_or_default())
             }
             Self::Nonstandard {
                 call1,
                 call2,
                 exchange,
             } => match call2 {
-                None => write!(f, "{call1}"),
-                Some(c2) if exchange.is_empty() => write!(f, "{call1} {c2}"),
-                Some(c2) => write!(f, "{call1} {c2} {exchange}"),
+                None => call1.clone(),
+                Some(c2) if exchange.is_empty() => cat(&[call1, " ", c2]),
+                Some(c2) => cat(&[call1, " ", c2, " ", exchange]),
             },
             Self::EuVhfContest {
                 call1,
@@ -928,11 +1009,14 @@ impl core::fmt::Display for Wsjt77Fields {
                 ack,
                 exchange,
                 grid6,
-            } => {
-                let r = if *ack { "R " } else { "" };
-                write!(f, "{call1} {call2} {r}{exchange} {grid6}")
-            }
+            } => cat(&[call1, " ", call2, " ", r(*ack), exchange, " ", grid6]),
         }
+    }
+}
+
+impl core::fmt::Display for Wsjt77Fields {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(&self.render())
     }
 }
 
@@ -1005,11 +1089,7 @@ fn unpack77_dispatch(msg: &[u8], ht: &CallsignHashTable, i3: u32, n3: u32) -> Op
                 let n10 = read_bits(msg, 56, 10);
                 let n5 = read_bits(msg, 66, 5);
                 let irpt = 2 * n5 as i32 - 30;
-                let crpt = if irpt >= 0 {
-                    format!("+{:02}", irpt)
-                } else {
-                    format!("{:03}", irpt)
-                };
+                let crpt = signed2(irpt);
                 // `packjt77.f90:318,320` — both callsign fields are
                 // checked against the token range. `n28 <= 2` is
                 // `DE` / `QRZ` / `CQ`, which `unpack28` renders as a
@@ -1022,7 +1102,7 @@ fn unpack77_dispatch(msg: &[u8], ht: &CallsignHashTable, i3: u32, n3: u32) -> Op
                 let c1 = unpack28_h(n28a, ht)?;
                 let c2 = unpack28_h(n28b, ht)?;
                 let c3 = if let Some(call) = ht.lookup10(n10) {
-                    format!("<{}>", call)
+                    bracketed(call)
                 } else {
                     "<...>".to_string()
                 };
@@ -1037,12 +1117,10 @@ fn unpack77_dispatch(msg: &[u8], ht: &CallsignHashTable, i3: u32, n3: u32) -> Op
                 // `packjt77.f90:1632-1640` (rc1): three fields written with
                 // `format(3z6.6)`, so always 18 hex digits, leading zeros
                 // kept (an older version blanked them; rc1 does not).
-                let hex = format!(
-                    "{:06X}{:06X}{:06X}",
-                    read_bits(msg, 0, 23),
-                    read_bits(msg, 23, 24),
-                    read_bits(msg, 47, 24)
-                );
+                let mut hex = String::with_capacity(18);
+                push_hex(&mut hex, read_bits(msg, 0, 23), 6);
+                push_hex(&mut hex, read_bits(msg, 23, 24), 6);
+                push_hex(&mut hex, read_bits(msg, 47, 24), 6);
                 Some(Wsjt77Fields::Telemetry(hex))
             }
             6 => {
@@ -1066,7 +1144,7 @@ fn unpack77_dispatch(msg: &[u8], ht: &CallsignHashTable, i3: u32, n3: u32) -> Op
                         let grid = to_grid4(igrid4)?;
                         Some(Wsjt77Fields::Wspr {
                             call: unpack28_h(n28, ht)?,
-                            tail: format!("{} {}", grid, idbm),
+                            tail: cat(&[&grid, " ", &dec(idbm, 1)]),
                         })
                     }
                     2 => {
@@ -1077,7 +1155,7 @@ fn unpack77_dispatch(msg: &[u8], ht: &CallsignHashTable, i3: u32, n3: u32) -> Op
                         let composed = wspr_prefix_suffix(npfx, &call)?;
                         Some(Wsjt77Fields::Wspr {
                             call: composed,
-                            tail: idbm.to_string(),
+                            tail: dec(idbm, 1),
                         })
                     }
                     _ => {
@@ -1169,7 +1247,7 @@ fn unpack77_dispatch(msg: &[u8], ht: &CallsignHashTable, i3: u32, n3: u32) -> Op
                     return None;
                 }
                 let grid = to_grid4(igrid)?;
-                if ir == 0 { grid } else { format!("R {}", grid) }
+                if ir == 0 { grid } else { cat(&["R ", &grid]) }
             } else {
                 let irpt = igrid - MAX_GRID4;
                 // `irpt == 1` is the bare `CQ CALL` form and is the only
@@ -1211,11 +1289,11 @@ fn unpack77_dispatch(msg: &[u8], ht: &CallsignHashTable, i3: u32, n3: u32) -> Op
             let nexch = read_bits(msg, 61, 13);
             let c1 = unpack28_h(n28a, ht)?;
             let c2 = unpack28_h(n28b, ht)?;
-            let rst = format!("5{}9", irpt + 2);
+            let rst = cat(&["5", &dec(u32::from(irpt) + 2, 1), "9"]);
             let exch = if nexch > 8000 && (nexch as usize - 8000) <= RTTY_STATES.len() {
                 RTTY_STATES[(nexch as usize - 8000) - 1].to_string()
             } else if (1..=7999).contains(&nexch) {
-                format!("{:04}", nexch)
+                dec(nexch, 4)
             } else {
                 // `packjt77.f90:532-551` builds `msg` only inside the
                 // `imult` / `nserial` range arms, so an exchange
@@ -1270,7 +1348,7 @@ fn unpack77_dispatch(msg: &[u8], ht: &CallsignHashTable, i3: u32, n3: u32) -> Op
                 call1: c1,
                 call2: c2,
                 ack: ir == 1,
-                exchange: format!("{:02}{:04}", nrs, iserial),
+                exchange: cat(&[&dec(nrs, 2), &dec(iserial, 4)]),
                 grid6: grid,
             })
         }
@@ -2263,6 +2341,51 @@ mod report_format_tests {
 
 #[cfg(test)]
 mod tests {
+    /// The text `unpack77` gives for 640 000 random payloads, 80 000 of each `i3` and of each `n3` of `i3 = 0`, as one FNV-1a
+    /// digest, recorded on 2026-12-03 before the formatting was rewritten without `core::fmt` (`docs/notes/ICAP_FIT.md`).
+    /// Fails if one character of one message changes, or a payload that unpacked stops unpacking (or the reverse).
+    #[test]
+    fn unpack77_text_digest_is_the_recorded_one() {
+        const DIGEST: u64 = 0x12d8_853c_9be9_73f9;
+        const UNPACKED: usize = 326_443;
+        let (mut s, mut h, mut some) = (0x2545_f491u32, 0xcbf2_9ce4_8422_2325u64, 0usize);
+        let mut eat = |b: u8| {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        };
+        for i in 0..640_000u32 {
+            let mut msg = [0u8; 77];
+            for b in msg.iter_mut() {
+                s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                *b = (s >> 31) as u8;
+            }
+            let (i3, n3) = if i % 2 == 0 {
+                (0, (i / 2) % 8)
+            } else {
+                ((i / 2) % 8, (i / 16) % 8)
+            };
+            for k in 0..3 {
+                msg[74 + k] = ((i3 >> (2 - k)) & 1) as u8;
+                if i3 == 0 {
+                    msg[71 + k] = ((n3 >> (2 - k)) & 1) as u8;
+                }
+            }
+            match super::unpack77(&msg) {
+                Some(t) => {
+                    some += 1;
+                    t.bytes().for_each(&mut eat);
+                    eat(0xff);
+                }
+                None => eat(0xfe),
+            }
+        }
+        assert_eq!(
+            (h, some),
+            (DIGEST, UNPACKED),
+            "digest {h:#018x}, unpacked {some}"
+        );
+    }
+
     use super::*;
 
     #[test]

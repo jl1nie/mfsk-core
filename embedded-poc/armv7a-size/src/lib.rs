@@ -75,7 +75,52 @@ pub extern "Rust" fn mfsk_core_make_default_fft_planner_16() -> Box<dyn FftPlann
         fn plan_forward(&mut self, _: usize) -> Box<dyn Fft16> {
             #[cfg(feature = "ft4c8")]
             return Box::new(mfsk_core::engine::dsp::fft_mixed_768_sc16::Plan768Sc16::new());
-            #[cfg(all(feature = "ft4c", not(feature = "ft4c8")))]
+            /// The FT8 window path alone, driven as `rp2350-qemu` drives it (producer, search, worker, the deferred OSD pass): no subtraction.
+/// `ft8w` goes through `decode_block_cells_with`, whose options are a run-time value, so it also links the subtraction passes.
+#[cfg(feature = "ft8win")]
+#[unsafe(no_mangle)]
+pub extern "C" fn probe(pcm: *const i16, n: usize) -> usize {
+    use mfsk_core::ft8::decode_block::{
+        CellTables, CellsOptions, CellsProducer, CellsWorker, Ft8BpScratch, Ft8Rate, GatedSearch,
+        OsdOptions, gain_shift_for_peak, merge_cells_parts, rank_osd_attempts, search_cells,
+    };
+    let a = unsafe { core::slice::from_raw_parts(pcm, n) };
+    let o = CellsOptions::p0_window();
+    let s = GatedSearch::new(200.0, 3000.0, 1.3, o.max_cand);
+    let rate = Ft8Rate::Hz8000;
+    let peak = a.iter().map(|x| x.unsigned_abs()).max().unwrap_or(0);
+    let Some(mut p) = CellsProducer::new(rate, &s, gain_shift_for_peak(i32::from(peak))) else {
+        return 0;
+    };
+    p.finish_window(a, 0);
+    let store = p.into_store();
+    let part = search_cells(&store, &s, store.carrier_bins());
+    let list = merge_cells_parts(core::slice::from_ref(&part), &s, rate);
+    let tables = CellTables::new();
+    let mut cs: Box<[[Complex32; 8]; 79]> =
+        alloc::vec![[Complex32::new(0.0, 0.0); 8]; 79].try_into().unwrap_or_else(|_| unsafe { host_halt() });
+    let mut bp = Box::new(Ft8BpScratch::new());
+    let mut w = CellsWorker::new(&mut cs, &mut bp, &tables).with_options(&o);
+    let depth = o.depth();
+    let mut out = alloc::vec::Vec::new();
+    for (c, hs) in list.into_iter().take(o.max_cand) {
+        if let Some(f) = w.decode_candidate_hs(&store, &c, hs, depth, 0.25) {
+            out.push(f.res);
+        }
+    }
+    if let OsdOptions::Capped { k, .. } = o.osd {
+        let mut at = w.take_osd_attempts();
+        rank_osd_attempts(&mut at, k);
+        for x in &at {
+            if let Some(f) = w.run_osd_attempt(&store, x, depth) {
+                out.push(f.res);
+            }
+        }
+    }
+    count(&out)
+}
+
+#[cfg(all(feature = "ft4c", not(feature = "ft4c8")))]
             return Box::new(mfsk_core::engine::dsp::fft_mixed_1152_sc16::Plan1152Sc16::new());
             #[cfg(not(feature = "ft4c"))]
             return Box::new(mfsk_core::engine::dsp::fft_mixed_2560_sc16::Plan2560Sc16::new());
@@ -101,7 +146,7 @@ fn count(r: &[mfsk_core::engine::frame::DecodeResult]) -> usize {
     }
 }
 
-#[cfg(feature = "ft8w")]
+#[cfg(all(feature = "ft8w", not(feature = "ft8win")))]
 #[unsafe(no_mangle)]
 pub extern "C" fn probe(pcm: *const i16, n: usize) -> usize {
     use mfsk_core::ft8::decode_block::{

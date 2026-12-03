@@ -79,6 +79,33 @@ from the sc16 rows, which are the host's plans bit for bit). The heap with the b
 1 536-point f32 plan holds about 15 KB of tables and 12 KB of scratch, the 768-point sc16 one its own tables. ft8w's stubbed size moved
 from 86 429 to 87 361 between the two days' builds without a change to the FT8 code measured here; not investigated.
 
+## Where the bytes are, and what came out (2026-12-03)
+
+Attributed with the linker map and the kept relocations of the `armv7a-size` images (`--emit-relocs`: each anonymous constant to the
+functions that load it) and `nm`; a one-off build with inlining off (`-Cllvm-args=-inline-threshold=-1000`, 135 KB, proportions only)
+to see inside `probe`. Each change below leaves the results bit for bit, with the test that holds it:
+
+| change | `ft8w` | `ft4c8` | held by |
+|---|---|---|---|
+| start (FFT in, one plan) | 90 897 | 81 373 | |
+| the LDPC encoder (a decode's tones) reads `GEN_PARITY_PACKED` (u128 rows) instead of `GEN_PARITY`, 83 x 91 bytes = 7 553 | 84 872 | 74 012 | `packed_encoder_is_the_byte_matrix_encoder` (all four codes) |
+| `BuiltinPlanner`'s twiddles in f32 (no f64 `sin` / `cos` / `rem_pio2`) | 84 496 | 71 764 | `builtin_f32_matches_rustfft`, `ft4_cells_8k_builtin_fft` |
+| FT4's unpack check reads `unpack77_fields`, not the rendered text | | 70 394 | (`unpack77` is `unpack77_fields` + `to_string`) |
+| FT8's `ft8b.f90` `/R` / `TU; ` drop reads `Wsjt77Fields::standard_pieces`, not a `String` | 82 406 | | `quirky_from_pieces_is_quirky_from_text` (300 000 payloads) |
+| the unpack side builds its strings without `format!`; `Wsjt77Fields::render` (what `unpack77` returns) without `core::fmt` | **79 694** | **67 706** | `unpack77_text_digest_is_the_recorded_one` (640 000 payloads) |
+
+No `core::fmt` is left in either image. With the text rendered in the image (`text`): `ft8w` 80 766, `ft4c8` 69 342.
+
+`ft8w` drives `decode_block_cells_with`, whose options are a run-time value, so it carries the subtraction passes (`ft8dec_sic`) as well:
+it is the window path and the late path. `ft8win` drives the window path alone, as `rp2350-qemu` does: **74 482** (75 530 with the
+text). The subtraction is 5.2 KB.
+
+What is left, largest first (`ft8w`, after the above): the flow's own code inlined into the entry (the producer, the search, the
+driver: about 13 KB), `unpack77_fields` with `unpack28_h` and the plausibility checks (about 9.5 KB, its tables 2 KB), BP (NMS 1.6 KB
+with 3.4 KB of edge tables, and the AP rung's sum-product, 1 KB with 1.2 KB of tables), the OSD (2.9 KB, its column table 2 KB, the
+fallback 1.2 KB), `rem_pio2f` (2 KB: `sinf` / `cosf`'s large-argument reduction, linked though no caller passes a large argument),
+the 2 560-point FFT 1.6 KB, the encoder 1.4 KB. icap-sdk's FT8.APP (below) does the same work in about 32 KB of C.
+
 ## For comparison: icap-sdk's own FT8.APP (2026-12-03)
 
 `apps/ft8` (`ft8dec.c` around ft8_lib, MIT; built with `sh build.sh compile`, arm-none-eabi-gcc 12) is one image of 61 196 bytes on the
