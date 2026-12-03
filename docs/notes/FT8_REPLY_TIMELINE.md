@@ -110,8 +110,29 @@ one-core model driven by measured costs (a piece of work starts when its input h
 - Pi and x86 give the **same message set on every slot**; the streaming flow and the batch `cells:p0_window` differ by **one decode** (986 against 985).
 - For the same `qso3_busy` the Pi costs 11 x (emit), 16 x (tail) the x86 host's: about 13 x in all. The batch `p0_window` (0.24 s) is the production (about 0.1 s over
   the 150 chunks, spread over the reception) plus these two; reading it as the time after the end overstates it four- to five-fold.
-- **Not modelled**: the board's `Finalize` (SNR baseline, QSO hand-off, UI: 100-130 ms on the CoreS3), the late path, the QSO-context AP pass, the resampler (the 8 kHz audio is
-  made before the clock), a second core; the gain shift is the slot's own peak. The AP pass and `Finalize` add to the tail: measure them before quoting the margin.
+- **Not modelled**: the board's `Finalize` (SNR baseline, QSO hand-off, UI: 100-130 ms on the CoreS3), the late path, the resampler (the 8 kHz audio is
+  made before the clock), a second core; the gain shift is the slot's own peak. `Finalize` adds to the tail: measure it before quoting the margin. The AP pass is below.
+
+#### The QSO-context AP pass in the stream (`pi3_stream` with `cells-ap`, same board, corpus and day)
+
+`CellsWorker::decode_partner` (`PI3_JT9_GAP.md` sections 22-24) runs on the same core as soon as every row it reads is written. Two measurements; the stations of the 60 slots
+play the partner (`TO FROM x` with standard calls: `TO` the operator, `FROM` the partner, at the place it was decoded at; 516 stations, stage `Replying` for 384 and `Rogers` for 132).
+
+| | median | p90 | max |
+|---|---|---|---|
+| the pass's cost, one partner, complete store, nothing known (`Q`) | 0.7 ms | 22 ms | 80 ms (`Replying` max 44 ms, `Rogers` 80 ms) |
+| recovers the station's own message by itself (`Q`) | 516 of 516 | | |
+
+- **That recovery is an easy test**: these are stations the regular flow already decoded, aimed at at their own place. It says the pass costs little and loses nothing it should
+  find; it does not say how much it adds below the regular flow's threshold (`PI3_JT9_GAP.md` sections 22-23 have that on the host, and the false accepts of the locks).
+- The distribution is heavy-tailed: most passes end at once (the BP succeeds early on a strong signal), a few cost tens of ms. The CoreS3's 245-248 ms for one partner (section 35 of
+  `FT8_WINDOW_AND_COARSE_DESIGN.md`: 9 BP calls, 252 passes) is such a case; it was not reconciled with these figures.
+- **In the stream** (`P`): the partner is the decoded station with the **latest DT** of each slot (59 slots; DT median 1.65 s, up to 2.45 s), the hardest case: its rows are not
+  written until about the slot's end. The pass was ready 205 ms (median; 725 ms at most) after that station's last symbol, **done 275 ms (median; 749 ms at most) after it, which is
+  60 ms (median; 117 ms at most) after the slot's end**; 42 of the 59 finished after the end. The window path **and** the pass are complete **15.06 s (median), 15.12 s (worst)**
+  into the period: 0.38 s of the 15.5 s audio start is left for E and L. For 13 of the 59 the pass added a decode that was not yet in hand when it ran.
+- A partner with an ordinary DT (a few tenths of a second) is ready at the emit (about 14.1 s), the pass costs the above, and it is done about 0.9 s before the end
+  (`qso3_busy` on the x86 host: the partner at DT 0.38 s is done 892 ms before the end). That case was not run on the Pi.
 
 How to repeat it:
 
@@ -125,7 +146,7 @@ How to repeat it:
 ## 7. Not measured
 
 - **E**, the encode time on the Pi. **L**, the output chain: the Pi's USB audio to the IC-705 and its VOX turnaround (no IC-705 was on the Pi).
-- On the Pi: `Finalize`'s equivalent (the SNR baseline and the hand-off), the **QSO-context AP pass** (`decode_partner`: 245-248 ms on the CoreS3, not measured on
-  the Pi), the late path on a second core, and the resampler; section 6's streaming run models none of them.
+- On the Pi: `Finalize`'s equivalent (the SNR baseline and the hand-off), the late path on a second core, and the resampler; section 6's streaming run models none of them.
+- The AP pass's **gain** on the Pi's real band (a weak partner below the regular threshold) and its false accepts: only the cost and the easy recovery are measured (section 6).
 - The partner DT distribution on a real band.
 - Memory: resident set 5.4 MB for the three configurations (`/usr/bin/time -v`, `qso3_busy`, 2026-12-04); not measured over the 60 slots.

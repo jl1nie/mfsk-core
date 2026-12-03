@@ -462,4 +462,4 @@ rustdoc-args = ["--cfg", "docsrs"]
 # The window path in time (docs/notes/FT8_REPLY_TIMELINE.md): the whole example is the cells flow.
 [[example]]
 name              = "pi3_stream"
-required-features = ["cells-flow"]
+required-features = ["cells-ap"]
