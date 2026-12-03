@@ -3055,7 +3055,7 @@ faithful one (`getcandidates4.f90`'s score at the decoded carrier). For a board 
   `Ft4CellsProducer::new_at(rate, ..)`, `Ft4Cells::new_at`, `snr_profile_at` (and `Ft4SavgBuilder::with_nsps(rate.nsps(), ..)` during
   capture), `Ft4CellsOptions::p0_for(rate)` (at 8 kHz `nsync > 11`). The store's grid is the same at both rates (rows of 24 ms, bins
   of 10.42 Hz); the row transform is 768 points at 8 kHz (`engine::dsp::fft_mixed_768_sc16`, gain 1/128 as the 1152 one), and the SNR
-  periodogram a 1 536-point f32 FFT: a board with `fft-extern` gives both (neither is a power of two; the ESP planners have neither). A candidate knows its store's rate (`Ft4CellsCand::rate`). `Ft4CellsWorker::decode_candidate_from(&mut A,
+  periodogram a 1 536-point f32 FFT: a board with `fft-extern` gives both (neither is a power of two; the ESP planners have neither; `engine::fft::BuiltinPlanner` / `BuiltinPlanner16` have both). A candidate knows its store's rate (`Ft4CellsCand::rate`). `Ft4CellsWorker::decode_candidate_from(&mut A,
   ..)` reads the slot through `Ft4Audio` a symbol at a time (119 reads a candidate), so a receiver can keep the slot outside the
   decoder's memory (SD, SDRAM). Host: the WSJT-X sample resampled to 8 kHz 10 of `jt9`'s 14 with no phantom; no decode in 1 000
   noise-only slots, and in 10 000 none plain and 2 with the own-call AP (12 kHz: 1); heap peak 161 kB streamed (`docs/notes/ICAP_FIT.md`). The subtraction is 12 kHz only.
@@ -3096,7 +3096,7 @@ justified it. The summary here covers what a Rust host consumer needs;
 | `full` | off | every protocol + `uvpacket` + `packet-bytes` + `serde` + `parallel` + host FFT |
 | `parallel` | on | rayon `par_iter` in the pipeline (no-op under wasm) |
 | `fft-rustfft` | on | host FFT backend |
-| `fft-extern` | off | the final binary supplies `mfsk_core_make_default_fft_planner`. See `engine::fft` |
+| `fft-extern` | off | the final binary supplies `mfsk_core_make_default_fft_planner`. See `engine::fft`. Without an FFT library it can return `engine::fft::BuiltinPlanner` / `BuiltinPlanner16` (pure Rust): the cells flows' lengths only, not the faithful pipelines' (FT8 downsample, WSPR, MSK144, JT9) |
 | `dotprod-extern` | off | likewise for `mfsk_core_dotprod_f32` |
 | `fixed-point` | off | **the cells flows** (= `cells-flow`, since 2026-12-01): FT8 / FT4 decoded at 8 kHz from half-dB cells, with the integer front end they read. **Additive**: `full,fixed-point` keeps every function and result of `full`. It used to be the embedded numeric path (the `u16` spectrogram): that is `old-s3-flow` now |
 | `cells-flow` | off | what `fixed-point` is (the name an application asks for); additive |

@@ -56,12 +56,17 @@ pub extern "Rust" fn mfsk_core_make_default_fft_planner() -> Box<dyn FftPlanner>
 pub extern "Rust" fn mfsk_core_make_default_fft_planner_16() -> Box<dyn FftPlanner16> {
     Box::new(P)
 }
+#[cfg(feature = "fft-all")]
+#[unsafe(no_mangle)]
+pub extern "Rust" fn mfsk_core_make_default_fft_planner_16() -> Box<dyn FftPlanner16> {
+    Box::new(mfsk_core::engine::fft::BuiltinPlanner16)
+}
 #[cfg(feature = "fft")]
 #[unsafe(no_mangle)]
 pub extern "Rust" fn mfsk_core_make_default_fft_planner() -> Box<dyn FftPlanner> {
     Box::new(mfsk_core::engine::fft::BuiltinPlanner)
 }
-#[cfg(feature = "fft")]
+#[cfg(all(feature = "fft", not(feature = "fft-all")))]
 #[unsafe(no_mangle)]
 pub extern "Rust" fn mfsk_core_make_default_fft_planner_16() -> Box<dyn FftPlanner16> {
     // The one row transform the flow plans, as an app that runs one flow would (`BuiltinPlanner16` holds all four: ~6 KB more).

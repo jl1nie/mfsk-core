@@ -16,15 +16,20 @@
 //!
 //! What each serves:
 //!
-//! - **f32**: `2^a · m` points with `m` one of 1, 3, 5, 9 or 15. That covers the lengths the decoders plan: the FT4 SNR
-//!   periodogram (2 304 at 12 kHz, 1 536 at 8 kHz), 3 840, 5 120, and every power of two. Cooley-Tukey `n = p · m`: `m`
-//!   radix-2 transforms of `p` points, a twiddle, then `p` direct `m`-point DFTs. The numbers differ from rustfft's by f32
-//!   rounding only (the tests bound it). Inverse is unnormalised, as rustfft's.
-//! - **sc16**: the cells flows' row transforms through the same plans the host uses, so the result is bit-exact with the host:
-//!   768 and 1 152 (FT4), 2 560 and 3 840 (FT8). A power of two goes through [`fft2r_sc16`] (per-stage `>> 1`, total `1/N`, as
-//!   esp-dsp's `dsps_fft2r_sc16`). Inverse: the power-of-two ones only (the mixed ones are forward-only, as on the host).
+//! - **f32**: `2^a · m` points with `m` one of 1, 3, 5, 9 or 15: the cells flows' f32 lengths (the FT4 SNR periodogram,
+//!   2 304 at 12 kHz and 1 536 at 8 kHz), 3 840, 5 120, and every power of two. **Not** the faithful pipelines' long or odd
+//!   lengths: FT8's downsample (192 000, 3 200), WSPR (46 080, 1 474 560), MSK144 (864), JT9 (653 184, 1 512) panic here; those
+//!   need a general FFT. Cooley-Tukey `n = p · m`: `m` radix-2 transforms of `p` points, a twiddle, then `p` direct `m`-point
+//!   DFTs. The numbers differ from rustfft's by f32 rounding only (the tests bound it). Inverse is unnormalised, as rustfft's.
+//!   A plan holds about `n · 10` bytes of tables and `n · 8` of scratch.
+//! - **sc16**: the cells flows' row transforms through the same plans the host uses, so the result is the host's bit for bit:
+//!   768 and 1 152 (FT4, gain `1/128`), 2 560 and 3 840 (FT8, gain `1/256`). A power of two goes through [`fft2r_sc16`]
+//!   (per-stage `>> 1`, total gain `1/N`, as esp-dsp's `dsps_fft2r_sc16`), so the gain depends on the length. Inverse: the
+//!   power-of-two ones only (the mixed ones are forward-only, as on the host), the DFT of the conjugate, gain `1/N`.
+//!   **Headroom**: the butterflies sum in i32 as esp-dsp's do, and overflow (silently, in a release build) for inputs near full
+//!   scale in both parts; keep `|re| + |im|` below 32 767, as the cells producers' gain shifts do.
 //!
-//! A length outside these panics at plan time, naming it.
+//! A length outside these, and 0, panics at plan time, naming it.
 //!
 //! **Size.** [`BuiltinPlanner16`] chooses by length at run time, so all four mixed plans are in the image (about 6 KB on
 //! armv7a, `embedded-poc/armv7a-size`). An app that runs one flow can return the one plan it needs instead: each
@@ -32,6 +37,7 @@
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+use core::cell::RefCell;
 
 use num_complex::{Complex, Complex32};
 #[cfg(not(feature = "std"))]
@@ -77,6 +83,8 @@ struct Mixed {
     tw: Vec<Complex32>,
     /// `exp(-2πi · r / m)`, `r < m`.
     wm: Vec<Complex32>,
+    /// The columns, `n` points (empty when `m == 1`): kept so `process` does not allocate.
+    col: RefCell<Vec<Complex32>>,
 }
 
 impl Mixed {
@@ -101,6 +109,7 @@ impl Mixed {
             w2,
             tw,
             wm,
+            col: RefCell::new(Vec::with_capacity(if m == 1 { 0 } else { n })),
         }
     }
 
@@ -141,7 +150,8 @@ impl Mixed {
             return;
         }
         // Columns: x[m·n1 + j] over n1, one p-point transform each, then the twiddle.
-        let mut col: Vec<Complex32> = Vec::with_capacity(self.n);
+        let mut col = self.col.borrow_mut();
+        col.clear();
         for j in 0..m {
             let start = col.len();
             col.extend((0..p).map(|n1| buf[m * n1 + j]));
@@ -312,7 +322,8 @@ mod tests {
         BuiltinPlanner.plan_forward(1400);
     }
 
-    /// Fails if a cells-flow row transform differs by one bit from the host's (the same plan behind both).
+    /// Fails if the planner hands out the wrong plan for a cells-flow length (the host's backend runs the same `Plan*Sc16`, so this
+    /// checks the dispatch, not the transform: `fft_mixed_*_sc16`'s own tests check those).
     #[test]
     fn builtin_sc16_mixed_is_the_hosts() {
         for n in [768, 1152, 2560, 3840] {
@@ -327,17 +338,18 @@ mod tests {
         }
     }
 
-    /// Fails if the power-of-two sc16 path is not the DFT at gain `1/N` within the per-stage rounding (`log2 N` LSB), either
-    /// direction.
+    /// Fails if the power-of-two sc16 path is not the DFT at gain `1/N` within the per-stage rounding (`log2 N + 1` LSB), either
+    /// direction; the inputs include -32 768 in the imaginary part (the inverse's conjugate saturates it).
     #[test]
     fn builtin_sc16_radix2_is_the_scaled_dft() {
         for n in [64, 256, 1024] {
             for inverse in [false, true] {
                 let xf = signal(n, 7 + n as u32);
-                let x: Vec<Complex<i16>> = xf
+                let mut x = xf
                     .iter()
                     .map(|c| Complex::new((c.re * 30000.0) as i16, (c.im * 30000.0) as i16))
-                    .collect();
+                    .collect::<Vec<_>>();
+                x[1] = Complex::new(0, i16::MIN);
                 let mut a = x.clone();
                 let mut p = BuiltinPlanner16;
                 let f = if inverse {

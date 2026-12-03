@@ -66,15 +66,17 @@ The rows above stub the FFT (the app brings its own). An ICAP app has no FFT lib
 (f32, `2^a x {1,3,5,9,15}`: radix-2 columns, a twiddle, direct short DFTs) and `BuiltinPlanner16` (the host's sc16 plans; each
 `Plan*Sc16` is also an `Fft16` on its own). Measured with `armv7a-size`, the same build on the same day:
 
-| | FFT stubbed | `BuiltinPlanner16` (all four sc16 plans) | the one sc16 plan the flow needs (`fft` feature of the probe) |
+| | FFT stubbed | `BuiltinPlanner16`, all four sc16 plans (probe `fft-all`) | the one sc16 plan the flow needs (probe `fft`) |
 |---|---|---|---|
 | `ft8w` (2 560-point sc16 only) | 87 361 | 96 977 | **90 897** (+3.6 KB) |
-| `ft4c8` (768-point sc16, 1 536-point f32) | 73 549 | 87 345 | **81 301** (+7.8 KB) |
+| `ft4c8` (768-point sc16, 1 536-point f32) | 73 549 | 87 417 | **81 373** (+7.8 KB) |
 
 `BuiltinPlanner16` chooses by length at run time, so all four mixed plans are linked (about 6 KB): an app that runs one flow returns its
 one plan. The FT4 8 kHz golden through the built-in planners (`tests/ft4_cells_8k_builtin_fft.rs`, a build without `fft-rustfft`, run
-by CI's cells-flow suite) decodes the same 10 of 14 with the same frequency, DT and SNR as printed as the rustfft run, 0 extra. The
-noise-only guard has not been run on the built-in FFT (the f32 transform only feeds the SNR periodogram). ft8w's stubbed size moved
+by CI's cells-flow suite) decodes the rustfft run's 10 of 14, each with its DT and SNR within 0.05, 0 extra; the test holds those 10.
+The noise-only guard has not been run on the built-in FFT (the f32 transform only feeds `snr_db`; the store and the decode gates come
+from the sc16 rows, which are the host's plans bit for bit). The heap with the built-in planners has not been measured: the
+1 536-point f32 plan holds about 15 KB of tables and 12 KB of scratch, the 768-point sc16 one its own tables. ft8w's stubbed size moved
 from 86 429 to 87 361 between the two days' builds without a change to the FT8 code measured here; not investigated.
 
 ## For comparison: icap-sdk's own FT8.APP (2026-12-03)

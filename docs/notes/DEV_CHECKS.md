@@ -11,6 +11,7 @@ Moved out of the repo-root `CLAUDE.md` (2026-10-12): the feature flags that bite
 flag carries the measurement that justified it. The traps:
 
 - **`fixed-point` = `cells-flow`; `old-s3-flow` is deprecated (2026-12-01, decoupling plan S5).** `cells-flow` is **additive**: `full,cells-flow` passes every test `full` passes (the whole suite, in pre-push and as its own CI job), has the faithful pipeline as the host's (`ft8_real_recordings_vs_jt9` 24 of 24) and the cells flows beside it. `old-s3-flow` implies `nstep-half` (and must) and `cells-flow`, is **not** additive, and is what the boards (`fixed-point` + `old-s3-flow`) and `embedded-host`'s `fixed-point` build; a test of the old flow's numbers is keyed on it, a test of the cells flows on `cells-flow`, and `fixed-point` keys nothing.
+- **A test built only without `fft-rustfft`**: `tests/ft4_cells_8k_builtin_fft.rs` (the FT4 cells flow at 8 kHz on `engine::fft::BuiltinPlanner*`) is empty under the gate's `full`; CI's cells-flow suite runs it, and locally: `MFSK_REQUIRE_CORPUS=1 cargo test -p mfsk-core --release --no-default-features --features std,ft4,ft8,cells-flow,fft-extern,internal-testing --test ft4_cells_8k_builtin_fft`. A local green (pre-push, `verify.sh`) does not cover it.
 - **(Earlier text, still true of `old-s3-flow`:) `fixed-point` implies `nstep-half`, and must.** Decoupled, host
   fixed-point ran a different time grid (NSTEP=NSPS/4) from embedded
   (NSPS/2) and produced a completely different candidate ranking on the

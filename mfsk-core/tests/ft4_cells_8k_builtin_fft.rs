@@ -8,7 +8,8 @@
 //! ```
 //!
 //! Fails if the built-in f32 transform (the 1 536-point SNR periodogram) or the 768-point row transform it hands out loses a station
-//! the rustfft run decodes, decodes a phantom, or moves an SNR by more than 2 dB from `jt9`'s.
+//! the rustfft run decodes, decodes a phantom, or moves a decode's DT or SNR by more than 0.05 from the rustfft run's (the
+//! rustfft run's decodes are written below, from `ft4_cells_8k`'s output on 2026-12-03).
 #![cfg(all(
     feature = "ft4",
     feature = "ft8",
@@ -68,6 +69,32 @@ fn ft4_cells_8k_on_the_builtin_fft_against_jt9() {
             r.dt_sec,
             r.snr_db,
             text(r)
+        );
+    }
+    // `ft4_cells_8k_wsjtx_recording_against_jt9`'s decodes on rustfft (2026-12-03): text, DT, SNR.
+    const RUSTFFT: [(&str, f32, f32); 10] = [
+        ("N1TRK N4FKH 569 VA", -0.22, -10.0),
+        ("N1TRK KB7RUQ RR73", -0.44, -9.7),
+        ("W9JA PY2APK RRR", -0.30, -7.8),
+        ("CQ RU AB5XS EM12", -0.07, -7.4),
+        ("KB0VHA KA1YQC R 539 MA", 0.27, 15.3),
+        ("CQ RU N9OY EN43", -0.16, -3.6),
+        ("K1JT WB4HXE 559 GA", 0.20, -10.6),
+        ("VE3LON K7RL R 549 WA", 0.30, 5.2),
+        ("WD9IGY KX1X 73", 0.22, -1.7),
+        ("NI6G W7DRW 569 AZ", -0.26, -7.0),
+    ];
+    assert_eq!(out.len(), RUSTFFT.len(), "the rustfft run's 10 decodes");
+    for (t, dt, snr) in RUSTFFT {
+        let r = out
+            .iter()
+            .find(|r| text(r) == t)
+            .unwrap_or_else(|| panic!("{t}: decoded on rustfft, lost on the built-in FFT"));
+        assert!(
+            (r.dt_sec - dt).abs() <= 0.05 && (r.snr_db - snr).abs() <= 0.05,
+            "{t}: DT {:+.2} SNR {:+.1} on the built-in FFT, {dt:+.2} {snr:+.1} on rustfft",
+            r.dt_sec,
+            r.snr_db
         );
     }
     assert_golden(
