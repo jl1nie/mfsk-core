@@ -531,17 +531,23 @@ pub(super) const GEN_PARITY: [[u8; 91]; 83] = [
 // Systematic encoder
 
 /// Generic systematic encode. `info.len() == P::K`, `cw.len() == P::N`.
-/// `cw[..K] = info`; `cw[K..N]` filled from [`LdpcParams::gen_parity`].
+/// `cw[..K] = info`; `cw[K..N]` filled from [`LdpcParams::GEN_PARITY_PACKED`]:
+/// parity bit `j` is the parity of row `j` AND the info bits (bit 0 of each
+/// `info[k]`), which is `XOR_k gen_parity(j, k) & info[k]` (`gen_parity` is 0 or 1).
+/// The packed rows are 16 bytes each where [`LdpcParams::gen_parity`]'s table is
+/// `K` bytes: for LDPC(174,91) 1 328 bytes against 7 553 in an image that links
+/// the encoder (FT8 / FT4 rebuild a decode's tones with it; `docs/notes/ICAP_FIT.md`).
 pub fn ldpc_encode_generic<P: LdpcParams>(info: &[u8], cw: &mut [u8]) {
     debug_assert_eq!(info.len(), P::K, "info length must equal P::K");
     debug_assert_eq!(cw.len(), P::N, "cw length must equal P::N");
+    const { assert!(P::K <= 128, "the packed generator rows are u128") };
     cw[..P::K].copy_from_slice(info);
-    for j in 0..P::M {
-        let mut p = 0u8;
-        for k in 0..P::K {
-            p ^= P::gen_parity(j, k) & info[k];
-        }
-        cw[P::K + j] = p;
+    let mut bits = 0u128;
+    for (k, &b) in info[..P::K].iter().enumerate() {
+        bits |= u128::from(b & 1) << k;
+    }
+    for (j, c) in cw[P::K..P::N].iter_mut().enumerate() {
+        *c = ((P::GEN_PARITY_PACKED[j] & bits).count_ones() & 1) as u8;
     }
 }
 
@@ -1014,6 +1020,38 @@ pub fn osd_decode_generic<P: LdpcParams>(
 
 #[cfg(test)]
 mod tests {
+    /// Fails if the packed encoder differs by one bit from the byte-matrix one (`XOR_k gen_parity(j, k) & info[k]`) for any of the
+    /// four codes, on 2 000 random info words each, bytes 0..=255 (only bit 0 counts in both).
+    #[test]
+    fn packed_encoder_is_the_byte_matrix_encoder() {
+        use crate::fec::ldpc::params::*;
+        fn check<P: LdpcParams>() {
+            let mut s = 0x1234_5678u32 ^ P::K as u32;
+            for _ in 0..2000 {
+                let info: alloc::vec::Vec<u8> = (0..P::K)
+                    .map(|_| {
+                        s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                        (s >> 24) as u8
+                    })
+                    .collect();
+                let mut cw = alloc::vec![0u8; P::N];
+                super::ldpc_encode_generic::<P>(&info, &mut cw);
+                assert_eq!(cw[..P::K], info[..]);
+                for j in 0..P::M {
+                    let mut p = 0u8;
+                    for k in 0..P::K {
+                        p ^= P::gen_parity(j, k) & info[k];
+                    }
+                    assert_eq!(cw[P::K + j], p & 1, "K {} row {j}", P::K);
+                }
+            }
+        }
+        check::<Ldpc174_91Params>();
+        check::<Ldpc240_101Params>();
+        check::<Ldpc240_74Params>();
+        check::<Ldpc128_90Params>();
+    }
+
     use super::*;
 
     /// Verify that ldpc_encode produces codewords that satisfy ALL 83 parity

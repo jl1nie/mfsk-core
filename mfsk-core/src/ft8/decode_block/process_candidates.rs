@@ -2101,17 +2101,23 @@ fn policy_accepts<Pol: MessagePolicy>(policy: &Pol, message: &Wsjt77Fields, pass
 /// pass moves on. The two range checks that precede it upstream
 /// (`i3 > 5`, `i3=0 & n3 > 6`, `i3=0 & n3=2`) are already what
 /// [`unpack77_fields`] refuses; an unpack failure is refused there too.
-/// Judged on the rendered text, as upstream does, because `/R` can sit on
-/// either callsign.
-fn wsjtx_quirky(message: &Wsjt77Fields) -> bool {
-    use alloc::string::ToString;
-    matches!(
-        message,
-        Wsjt77Fields::Standard { .. } | Wsjt77Fields::RttyRoundup { .. }
-    ) && {
-        let text = message.to_string();
-        text.contains("/R") || text.starts_with("TU; ")
+/// Judged on the text, as upstream does, because `/R` can sit on either
+/// callsign: read from the pieces `Display` writes
+/// ([`Wsjt77Fields::standard_pieces`]), byte by byte, without rendering it.
+pub(crate) fn wsjtx_quirky(message: &Wsjt77Fields) -> bool {
+    let Some(pieces) = message.standard_pieces() else {
+        return false;
+    };
+    let (mut prev, mut head, mut n, mut slash_r) = (0u8, [0u8; 4], 0usize, false);
+    for b in pieces.iter().flat_map(|p| p.bytes()) {
+        if n < 4 {
+            head[n] = b;
+        }
+        n += 1;
+        slash_r |= prev == b'/' && b == b'R';
+        prev = b;
     }
+    slash_r || (n >= 4 && head == *b"TU; ")
 }
 
 /// The f32 LLRs the OSD fallback reads (`try_fallback`): Step 1's own arrays, borrowed, or a set made for it. The made set is boxed and made in a function of its own
@@ -2974,5 +2980,43 @@ fn method_of_pass(pass: u8) -> Option<DecodeMethod> {
         5..=12 => Some(DecodeMethod::ap_from_pass(pass)),
         14..=23 => Some(DecodeMethod::Osd),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod quirky_tests {
+    use super::*;
+    use alloc::string::ToString;
+
+    /// Fails if the pieces-based check disagrees with the rendered-text one (`ft8b.f90`: `index(msg37,'/R')`, `msg37(1:4).eq.'TU; '`)
+    /// on any of 300 000 random 77-bit payloads of `i3` 1, 2 and 3 that unpack, or if those payloads never exercise both drops (so
+    /// the comparison could not have failed).
+    #[test]
+    fn quirky_from_pieces_is_quirky_from_text() {
+        let (mut s, mut slash_r, mut tu, mut n) = (0x9e37_79b9u32, 0usize, 0usize, 0usize);
+        for i in 0..300_000u32 {
+            let mut msg = [0u8; 77];
+            for b in msg.iter_mut() {
+                s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                *b = (s >> 31) as u8;
+            }
+            let i3 = 1 + i % 3;
+            for k in 0..3 {
+                msg[74 + k] = ((i3 >> (2 - k)) & 1) as u8;
+            }
+            let Some(m) = unpack77_fields(&msg, &CallsignHashTable::new()) else {
+                continue;
+            };
+            n += 1;
+            let text = m.to_string();
+            let old = text.contains("/R") || text.starts_with("TU; ");
+            slash_r += text.contains("/R") as usize;
+            tu += text.starts_with("TU; ") as usize;
+            assert_eq!(wsjtx_quirky(&m), old, "{text}");
+        }
+        assert!(
+            n > 100_000 && slash_r > 100 && tu > 100,
+            "unpacked {n}, /R {slash_r}, TU; {tu}"
+        );
     }
 }

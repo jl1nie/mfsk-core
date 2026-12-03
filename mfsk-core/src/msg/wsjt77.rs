@@ -765,6 +765,48 @@ pub enum Wsjt77Fields {
 pub const UNRESOLVED_HASH: &str = "<...>";
 
 impl Wsjt77Fields {
+    /// A standard (`i3` 1 / 2) or RTTY Roundup (`i3` 3) message's text as the pieces [`Display`](core::fmt::Display) writes, in
+    /// order (`None` for the other kinds): what a check on the text can read without rendering it (`ft8b.f90`'s `/R` / `TU; `
+    /// drop, `ft8::decode_block::process_candidates::wsjtx_quirky`), so `core::fmt` stays out of an image that renders nothing.
+    pub(crate) fn standard_pieces(&self) -> Option<[&str; 9]> {
+        match self {
+            Self::Standard {
+                call1,
+                call2,
+                exchange,
+            } => Some([
+                call1,
+                " ",
+                call2,
+                if exchange.is_empty() { "" } else { " " },
+                exchange,
+                "",
+                "",
+                "",
+                "",
+            ]),
+            Self::RttyRoundup {
+                thank_you,
+                call1,
+                call2,
+                ack,
+                rst,
+                exchange,
+            } => Some([
+                if *thank_you { "TU; " } else { "" },
+                call1,
+                " ",
+                call2,
+                " ",
+                if *ack { "R " } else { "" },
+                rst,
+                " ",
+                exchange,
+            ]),
+            _ => None,
+        }
+    }
+
     /// The callsign-bearing fields, in the order they render.
     ///
     /// Tokens like `CQ`, `CQ DX` and `<...>` come through as they are;
@@ -865,28 +907,11 @@ impl core::fmt::Display for Wsjt77Fields {
                 write!(f, "{call1} {call2} {r}{transmitters}{class} {section}")
             }
             Self::Wspr { call, tail } => write!(f, "{call} {tail}"),
-            Self::Standard {
-                call1,
-                call2,
-                exchange,
-            } => {
-                if exchange.is_empty() {
-                    write!(f, "{call1} {call2}")
-                } else {
-                    write!(f, "{call1} {call2} {exchange}")
+            Self::Standard { .. } | Self::RttyRoundup { .. } => {
+                for p in self.standard_pieces().into_iter().flatten() {
+                    f.write_str(p)?;
                 }
-            }
-            Self::RttyRoundup {
-                thank_you,
-                call1,
-                call2,
-                ack,
-                rst,
-                exchange,
-            } => {
-                let tu = if *thank_you { "TU; " } else { "" };
-                let r = if *ack { "R " } else { "" };
-                write!(f, "{tu}{call1} {call2} {r}{rst} {exchange}")
+                Ok(())
             }
             Self::Nonstandard {
                 call1,

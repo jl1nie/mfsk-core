@@ -55,10 +55,11 @@ pub struct BuiltinPlanner;
 #[derive(Debug, Default, Clone, Copy)]
 pub struct BuiltinPlanner16;
 
-/// `exp(sign · 2πi · k / n)`, computed in f64.
-fn cis(k: usize, n: usize, sign: f64) -> Complex32 {
-    let a = sign * core::f64::consts::TAU * k as f64 / n as f64;
-    Complex32::new(a.cos() as f32, a.sin() as f32)
+/// `exp(sign · 2πi · k / n)`. In f32, as the sc16 plans make theirs: f64 `sin` / `cos` would add their own code (about 1.5 KB on
+/// armv7a) to an image that has the f32 ones already. `k` is reduced mod `n` first, so the angle stays within one turn.
+fn cis(k: usize, n: usize, sign: f32) -> Complex32 {
+    let a = sign * core::f32::consts::TAU * ((k % n) as f32 / n as f32);
+    Complex32::new(a.cos(), a.sin())
 }
 
 /// `n = p · m`, `p` a power of two and `m` the odd part, if `m` is one the plan serves.
