@@ -191,7 +191,7 @@ mod tests {
     use super::port;
 
     /// Fails if the port differs from `libm::sinf` / `libm::cosf` in any bit for an |x| below the
-    /// large-argument bound: every 7th bit pattern of each sign (about 2.6e8 inputs per function),
+    /// large-argument bound: every 7th bit pattern of each sign (about 3.7e8 inputs per function),
     /// the bound's neighbours, the branch edges of `sinf.rs` / `cosf.rs`, ±0, ±inf and NaN.
     #[test]
     fn port_is_libm_bit_for_bit() {

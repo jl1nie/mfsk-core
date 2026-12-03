@@ -409,7 +409,7 @@ rustfft     = { version = "6", optional = true, features = ["wasm_simd"] }
 # `fft-rustfft` feature/dependency.
 rustfft = "6"
 # Only for `engine::trig`'s test: its no_std `sinf` / `cosf` are libm's less the large-argument path, held to libm bit for bit.
-libm = "0.2"
+libm = "=0.2.16"
 
 # There is deliberately no `[lints.rust] unexpected_cfgs` block with a
 # hand-written `check-cfg` list here. There was one, naming every
