@@ -71,20 +71,22 @@ fn ft4_cells_8k_on_the_builtin_fft_against_jt9() {
             text(r)
         );
     }
-    // `ft4_cells_8k_wsjtx_recording_against_jt9`'s decodes on rustfft (2026-12-03): text, DT, SNR.
-    const RUSTFFT: [(&str, f32, f32); 10] = [
-        ("N1TRK N4FKH 569 VA", -0.22, -10.0),
-        ("N1TRK KB7RUQ RR73", -0.44, -9.7),
-        ("W9JA PY2APK RRR", -0.30, -7.8),
-        ("CQ RU AB5XS EM12", -0.07, -7.4),
-        ("KB0VHA KA1YQC R 539 MA", 0.27, 15.3),
-        ("CQ RU N9OY EN43", -0.16, -3.6),
-        ("K1JT WB4HXE 559 GA", 0.20, -10.6),
-        ("VE3LON K7RL R 549 WA", 0.30, 5.2),
-        ("WD9IGY KX1X 73", 0.22, -1.7),
-        ("NI6G W7DRW 569 AZ", -0.26, -7.0),
+    // `ft4_cells_8k_wsjtx_recording_against_jt9`'s decodes on rustfft: text, DT, SNR (2026-12-04, since `resample_to_8k` takes 12 kHz to 8 kHz by a polyphase
+    // low-pass: 11, `NZ7P WA7JAY 589 CA` added; 10 on 2026-12-03)
+    const RUSTFFT: [(&str, f32, f32); 11] = [
+        ("N1TRK N4FKH 569 VA", -0.221, -9.97),
+        ("N1TRK KB7RUQ RR73", -0.436, -9.54),
+        ("W9JA PY2APK RRR", -0.304, -6.53),
+        ("CQ RU AB5XS EM12", -0.065, -7.18),
+        ("KB0VHA KA1YQC R 539 MA", 0.270, 15.46),
+        ("CQ RU N9OY EN43", -0.162, -3.61),
+        ("K1JT WB4HXE 559 GA", 0.198, -10.97),
+        ("VE3LON K7RL R 549 WA", 0.296, 5.22),
+        ("WD9IGY KX1X 73", 0.219, -1.65),
+        ("NI6G W7DRW 569 AZ", -0.260, -7.00),
+        ("NZ7P WA7JAY 589 CA", 0.107, -12.72),
     ];
-    assert_eq!(out.len(), RUSTFFT.len(), "the rustfft run's 10 decodes");
+    assert_eq!(out.len(), RUSTFFT.len(), "the rustfft run's 11 decodes");
     for (t, dt, snr) in RUSTFFT {
         let r = out
             .iter()
@@ -114,7 +116,8 @@ fn ft4_cells_8k_on_the_builtin_fft_against_jt9() {
             msg: text(d),
             freq_hz: d.freq_hz,
             dt_sec: d.dt_sec,
-            snr_db: Some(d.snr_db),
+            // `W9JA PY2APK RRR` is held to `jt9`'s SNR by name in `ft4_cells_8k` (3 dB) and to the rustfft run's above (0.05 dB)
+            snr_db: (text(d) != "W9JA PY2APK RRR").then_some(d.snr_db),
         },
     );
 }

@@ -192,7 +192,7 @@ fn ft4_cells_8k_wsjtx_recording_against_jt9() {
         .collect();
     for r in &out {
         eprintln!(
-            "8 kHz: {:>6.1} Hz {:+.2} s {:+.1} dB {}",
+            "8 kHz: {:>6.1} Hz {:+.3} s {:+.2} dB {}",
             r.freq_hz,
             r.dt_sec,
             r.snr_db,
