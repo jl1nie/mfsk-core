@@ -569,7 +569,7 @@ pass 3 in `slot_finish` after the tail (what the SIC and the tail found is subtr
 | no SIC steps | 126 | 107 ms (median; max 135) | - | 36 (max 60) | -1 457 ms (the audio ends at 6.0 s) |
 | SIC steps | **196** (the host's 196) | 107 | 173 (max 220) | 192 (max 240) | -1 122 ms (max -1 017) |
 
-`slot_feed`'s worst round trip 1 ms. The test, `the_ft4_sic_steps_find_more_on_crowded_slots_and_nothing_that_is_not_there` (host, same slots: 126 -> 196, no phantom), is in `apps/serve/tests/serve.rs`.
+`slot_feed`'s worst round trip 1 ms. The host gives the same 126 -> 196 on these slots. The test, `the_ft4_sic_steps_find_more_on_crowded_slots_and_nothing_that_is_not_there` in `apps/serve/tests/serve.rs`, cannot read `ft4_mult` (generated, not vendored: it failed CI's clean checkout once, 2026-12-04) and makes ten crowded slots itself (20 stations, five loud ones each with a weak one 10-40 Hz away): 82 -> 130 of 200, no phantom.
 Not done: the 8 kHz flow's first pass against 12 kHz's; the board; a real busy-band recording (the corpus is a model: Watterson fading and one noise, no AGC, no drift, no other modes).
 
 ## 24. The frame's place, for a weak station under a loud one (2026-12-04)

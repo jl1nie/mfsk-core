@@ -683,32 +683,74 @@ fn the_ft4_slot_steps_decode_a_frame_from_the_transmit_stream() {
     );
 }
 
-/// FT4's SIC steps on crowded slots: `ft4_mult` n30 (WSJT-X's `ft4sim_mult`, 30 stations a 7.5 s slot, the manifest's messages), resampled to 8 kHz and fed in 100 ms chunks, with and without `slot_sic`
-/// (the emit at 5.9 s, the SIC at 6.0 s, the finish). **Fails if** the SIC finds fewer messages than the flow without it, finds one the slot does not hold (a phantom), or gains nothing on the ten
-/// slots (126 messages without, 196 with, no phantom: 2026-12-04).
+/// A crowded FT4 slot at 8 kHz, made here (a clean checkout has no generated corpus): `n` stations (`CQ <call> FN42`, a call each), carriers 300-2700 Hz and DTs
+/// -0.2..+0.3 s from a fixed seed, amplitudes 40-2 000 (log-uniform) with every fourth station loud (4 000) and the next one weak (60) 10-40 Hz from it, in Gaussian
+/// noise of rms 300. Returns the audio (60 000 samples) and the messages it holds.
+fn crowded_ft4_slot(seed: u64, n: usize) -> (Vec<i16>, BTreeSet<String>) {
+    use mfsk_core::engine::tx::{message_to_tones, synthesize_i16};
+    use mfsk_core::msg::wsjt77::pack77;
+    let mut st = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut uni = move || {
+        st ^= st << 13;
+        st ^= st >> 7;
+        st ^= st << 17;
+        (st >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let mut mix = vec![0f64; 60_000];
+    let mut truth = BTreeSet::new();
+    let mut loud_f = 0.0;
+    for k in 0..n {
+        let letters: String = (0..3)
+            .map(|_| (b'A' + (uni() * 26.0) as u8) as char)
+            .collect();
+        let call = format!("K{}{letters}", (uni() * 10.0) as u32);
+        let text = format!("CQ {call} FN42");
+        let (f0, amp) = match k % 4 {
+            0 => {
+                loud_f = 400.0 + uni() * 2200.0;
+                (loud_f, 4_000.0)
+            }
+            1 => (
+                loud_f + if uni() < 0.5 { -1.0 } else { 1.0 } * (10.0 + uni() * 30.0),
+                60.0,
+            ),
+            _ => (300.0 + uni() * 2400.0, 40.0 * 50f64.powf(uni())),
+        };
+        let dt = -0.2 + uni() * 0.5;
+        let tones = message_to_tones::<mfsk_core::Ft4>(&pack77("CQ", &call, "FN42").unwrap());
+        let frame = synthesize_i16::<mfsk_core::Ft4>(&tones, 8_000, f0 as f32, 16_000);
+        // the lead symbol starts one symbol (384 samples) before 0.5 s + DT
+        let start = ((0.5 + dt) * 8_000.0) as i64 - 384;
+        for (i, &v) in frame.iter().enumerate() {
+            let j = start + i as i64;
+            if (0..60_000).contains(&j) {
+                mix[j as usize] += f64::from(v) * amp / 16_000.0;
+            }
+        }
+        truth.insert(text);
+    }
+    let audio = mix
+        .iter()
+        .map(|&v| {
+            // Box-Muller
+            let (u1, u2) = (uni().max(1e-12), uni());
+            let g = (-2.0 * u1.ln()).sqrt() * (std::f64::consts::TAU * u2).cos();
+            (v + 300.0 * g).round().clamp(-32_768.0, 32_767.0) as i16
+        })
+        .collect();
+    (audio, truth)
+}
+
+/// FT4's SIC steps on crowded slots (ten made by [`crowded_ft4_slot`], 20 stations each), fed in 100 ms chunks, with and without `slot_sic` (the emit at 5.9 s, the SIC at
+/// 6.0 s, the finish). **Fails if** the SIC finds fewer messages than the flow without it, finds one the slot does not hold (a phantom), or gains nothing on the ten slots
+/// (82 messages without, 130 with of 200, no phantom: 2026-12-04; on `ft4_mult` n30, which is generated and not vendored, 126 and 196: `FT4_CELLS_DESIGN.md` section 23).
 #[test]
 fn the_ft4_sic_steps_find_more_on_crowded_slots_and_nothing_that_is_not_there() {
-    use mfsk_core::engine::dsp::resample::resample_to_8k;
     use mfsk_serve::base64_encode;
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../embedded-poc/assets/ft4_mult");
-    let manifest = std::fs::read_to_string(dir.join("manifest.tsv")).unwrap();
     let (mut without, mut with, mut phantoms) = (0usize, 0usize, Vec::new());
-    for n in 1..=10 {
-        let name = format!("ft4_mult_n30_{n:03}.wav");
-        let truth: BTreeSet<String> = manifest
-            .lines()
-            .filter(|l| l.starts_with(&name))
-            .map(|l| l.split('\t').nth(4).unwrap().to_string())
-            .collect();
-        let bytes = std::fs::read(dir.join(&name)).unwrap();
-        let pcm: Vec<i16> = bytes[44..]
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|b| i16::from_le_bytes(*b))
-            .collect();
-        let mut audio = resample_to_8k(&pcm, 12_000);
-        audio.resize(60_000, 0);
+    for n in 1..=10u64 {
+        let name = format!("slot {n}");
+        let (audio, truth) = crowded_ft4_slot(n, 20);
         let peak = audio.iter().map(|&x| i32::from(x).abs()).max().unwrap();
         let mut found = [BTreeSet::new(), BTreeSet::new()];
         for (k, sic) in [false, true].into_iter().enumerate() {
@@ -741,7 +783,7 @@ fn the_ft4_sic_steps_find_more_on_crowded_slots_and_nothing_that_is_not_there() 
         without += found[0].len();
         with += found[1].len();
     }
-    eprintln!("ft4_mult n30 slots 1-10: {without} messages without the SIC steps, {with} with");
+    eprintln!("ten crowded slots: {without} messages without the SIC steps, {with} with");
     assert!(phantoms.is_empty(), "not in the slots: {phantoms:?}");
     assert!(with > without, "the SIC gained nothing: {without} / {with}");
 }
