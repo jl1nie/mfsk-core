@@ -129,7 +129,7 @@ def main():
         first = srv.call(op="tx_read", n=960)[-1]
         worst = max(worst, (time.monotonic() - t) * 1e3)
         total += first["samples"]
-    print(f"reply {mode} {tx_text!r}: tx_open made {'(streamed)' if opened['streamed'] else '(the whole frame at once)'} in {opened['open_ms']:.1f} ms; tx_open + the first 960 samples in {first_ms:.1f} ms round trip; {total} samples in all; the slowest later chunk {worst:.1f} ms (a chunk is 20 ms of audio)")
+    print(f"reply {mode} {tx_text!r}: tx_open (the stream's start) {opened['open_ms']:.1f} ms; tx_open + the first 960 samples in {first_ms:.1f} ms round trip; {total} samples in all; the slowest later chunk {worst:.1f} ms (a chunk is 20 ms of audio)")
     srv.close()
 
 

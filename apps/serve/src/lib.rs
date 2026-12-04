@@ -179,39 +179,7 @@ pub struct Server {
     stream: Option<stream::Stream>,
     /// the open slot is FT4's (the rows' `mode`)
     ft4_slot: bool,
-    tx: Option<TxSource>,
-}
-
-/// A reply's waveform: FT8's is generated a chunk at a time (`GfskI16Stream`); FT4's (a different form: a ramp symbol each side) is made whole at `tx_open` and read out of the buffer.
-enum TxSource {
-    Stream(mfsk_core::engine::dsp::gfsk::GfskI16Stream),
-    Buffer { samples: Vec<i16>, at: usize },
-}
-
-impl TxSource {
-    fn len(&self) -> usize {
-        match self {
-            Self::Stream(s) => s.len(),
-            Self::Buffer { samples, .. } => samples.len(),
-        }
-    }
-    fn remaining(&self) -> usize {
-        match self {
-            Self::Stream(s) => s.remaining(),
-            Self::Buffer { samples, at } => samples.len() - at,
-        }
-    }
-    fn fill(&mut self, out: &mut [i16]) -> usize {
-        match self {
-            Self::Stream(s) => s.fill(out),
-            Self::Buffer { samples, at } => {
-                let n = out.len().min(samples.len() - *at);
-                out[..n].copy_from_slice(&samples[*at..*at + n]);
-                *at += n;
-                n
-            }
-        }
-    }
+    tx: Option<mfsk_core::engine::tx::TxI16Stream>,
 }
 
 enum Samples {
@@ -475,31 +443,16 @@ impl Server {
                 );
                 let t = Instant::now();
                 let stream = if ft4 {
-                    TxSource::Buffer {
-                        samples: mfsk_core::engine::tx::synthesize_i16::<Ft4>(
-                            tx.tones(),
-                            rate,
-                            f0,
-                            amp,
-                        ),
-                        at: 0,
-                    }
+                    mfsk_core::engine::tx::synthesize_i16_stream::<Ft4>(tx.tones(), rate, f0, amp)
                 } else {
-                    TxSource::Stream(
-                        mfsk_core::engine::tx::synthesize_i16_stream::<Ft8>(
-                            tx.tones(),
-                            rate,
-                            f0,
-                            amp,
-                        )
-                        .ok_or("FT8 is GFSK")?,
-                    )
-                };
+                    mfsk_core::engine::tx::synthesize_i16_stream::<Ft8>(tx.tones(), rate, f0, amp)
+                }
+                .ok_or("the protocol has no streamed waveform")?;
                 let (len, open_ms) = (stream.len(), t.elapsed().as_secs_f64() * 1e3);
                 self.tx = Some(stream);
                 Ok(vec![with_id(
                     &r.id,
-                    json!({ "type": "tx", "text": tx.text(), "rate": rate, "samples": len, "open_ms": open_ms, "streamed": !ft4 }),
+                    json!({ "type": "tx", "text": tx.text(), "rate": rate, "samples": len, "open_ms": open_ms, "streamed": true }),
                 )])
             }
             Request::TxRead(r) => {

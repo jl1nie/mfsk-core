@@ -600,6 +600,136 @@ impl GfskI16Stream {
     }
 }
 
+/// [`synth_f32_lead_tail_into`]'s frame (FT4: `gen_ft4wave.f90`: a ramp symbol on each side, the first and last tone's pulse not extended) at 16 bits as a stream, [`GfskI16Stream`]'s way: the
+/// samples of the batch (the waveform at unit amplitude, times `scale`, truncated toward zero) a chunk at a time, **bit for bit**, in any chunking. Holds the pulse (`3 * nsps` `f32`, made
+/// once per configuration and shared) and one symbol's row of phase increments.
+pub struct Ft4I16Stream {
+    tones: Vec<u8>,
+    nsps: usize,
+    total: usize,
+    scale: f32,
+    pk: alloc::sync::Arc<Vec<f32>>,
+    /// the whole-symbol ramps (`1 -+ cos(2 pi i / (2 nsps))) / 2`), up and down
+    env_in: Vec<f32>,
+    env_out: Vec<f32>,
+    row: Vec<f32>,
+    nco: Nco,
+    k: usize,
+}
+
+/// `dphi_peak * pulse` for a configuration, made once and shared (23 040 `erf`s at 48 kHz are 2 ms of a Pi Zero 2 W's core). Without `std` it is made each call.
+#[cfg(feature = "std")]
+fn shared_pk(cfg: &GfskCfg) -> alloc::sync::Arc<Vec<f32>> {
+    use alloc::sync::Arc;
+    type Key = (u32, usize, u32);
+    type Cache = Vec<(Key, Arc<Vec<f32>>)>;
+    static CACHE: std::sync::Mutex<Cache> = std::sync::Mutex::new(Vec::new());
+    let key = (cfg.bt.to_bits(), cfg.samples_per_symbol, cfg.hmod.to_bits());
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, v)) = cache.iter().find(|(k, _)| *k == key) {
+        return v.clone();
+    }
+    let v = Arc::new(build_pk(cfg));
+    cache.push((key, v.clone()));
+    v
+}
+
+#[cfg(not(feature = "std"))]
+fn shared_pk(cfg: &GfskCfg) -> alloc::sync::Arc<Vec<f32>> {
+    alloc::sync::Arc::new(build_pk(cfg))
+}
+
+fn build_pk(cfg: &GfskCfg) -> Vec<f32> {
+    let nsps = cfg.samples_per_symbol;
+    let dphi_peak = 2.0 * PI * cfg.hmod / nsps as f32;
+    pulse_table(cfg.bt, nsps)
+        .iter()
+        .map(|&p| dphi_peak * p)
+        .collect()
+}
+
+impl Ft4I16Stream {
+    /// A stream of the frame `tones` at carrier `f0_hz`, scaled by `scale`. Panics on an empty `tones`.
+    pub fn new(tones: &[u8], f0_hz: f32, scale: f32, cfg: &GfskCfg) -> Self {
+        let nsps = cfg.samples_per_symbol;
+        let nsym = tones.len();
+        assert!(nsym > 0, "Ft4I16Stream: empty tone sequence");
+        let twopi = 2.0 * PI;
+        let ramp = |sign: f32| -> Vec<f32> {
+            (0..nsps)
+                .map(|i| {
+                    let x = twopi * i as f32 / (2.0 * nsps as f32);
+                    (1.0 + sign * x.cos()) / 2.0
+                })
+                .collect()
+        };
+        Self {
+            tones: tones.to_vec(),
+            nsps,
+            total: synth_lead_tail_len(nsym, nsps),
+            scale,
+            pk: shared_pk(cfg),
+            env_in: ramp(-1.0),
+            env_out: ramp(1.0),
+            row: vec![0.0; nsps],
+            nco: Nco::new(f0_hz, cfg.sample_rate),
+            k: 0,
+        }
+    }
+
+    /// The samples of the whole frame.
+    pub fn len(&self) -> usize {
+        self.total
+    }
+
+    /// No samples in the frame.
+    pub fn is_empty(&self) -> bool {
+        self.total == 0
+    }
+
+    /// The samples not made yet.
+    pub fn remaining(&self) -> usize {
+        self.total - self.k
+    }
+
+    /// Phase increments of symbol row `s` (`0..nsym + 2`): the tones `s - 2`, `s - 1`, `s` whose pulses cover it, added in symbol order as the batch's array is built.
+    fn fill_row(&mut self, s: usize) {
+        let (nsps, nsym) = (self.nsps, self.tones.len());
+        for (r, d) in self.row.iter_mut().enumerate() {
+            let mut v = 0.0f32;
+            for back in (0..3).rev() {
+                // the pulse of symbol `s - back`, `back` symbols behind: its table index is `back * nsps + r`
+                if s >= back && s - back < nsym {
+                    v += self.pk[back * nsps + r] * f32::from(self.tones[s - back]);
+                }
+            }
+            *d = v;
+        }
+    }
+
+    /// Make the next `out.len()` samples (fewer at the end of the frame): returns how many were written.
+    pub fn fill(&mut self, out: &mut [i16]) -> usize {
+        let n = out.len().min(self.remaining());
+        let (nsps, nsym) = (self.nsps, self.tones.len());
+        for o in out[..n].iter_mut() {
+            let (s, r) = (self.k / nsps, self.k % nsps);
+            if r == 0 {
+                self.fill_row(s);
+            }
+            let mut v = 1.0f32 * self.nco.sin();
+            self.nco.step(self.row[r]);
+            if s == 0 {
+                v *= self.env_in[r];
+            } else if s == nsym + 1 {
+                v *= self.env_out[r];
+            }
+            *o = (v * self.scale) as i16;
+            self.k += 1;
+        }
+        n
+    }
+}
+
 /// What a GFSK frame's synthesis builds from the configuration and nothing of the message: the 3-symbol pulse, `dphi_peak * pulse` (the product the per-symbol loop formed each time) and the
 /// two ends' half-cosine ramps. 23 040 `erf`s and 1 920 `cos`s at 48 kHz: 2 ms of a Pi Zero 2 W's core, which a transmitter that starts a stream each period would pay each time.
 struct SynthTables {
@@ -1847,5 +1977,33 @@ mod stream_tests {
             .max()
             .unwrap_or(0);
         assert!(worst <= 24, "i16 stream differs by {worst} counts");
+    }
+
+    #[test]
+    fn the_ft4_stream_is_the_batch_in_any_chunks() {
+        let cfg = GfskCfg {
+            sample_rate: 12_000.0,
+            samples_per_symbol: 96,
+            bt: 1.0,
+            hmod: 1.0,
+            ramp_samples: 0,
+        };
+        let tones: Vec<u8> = (0..103u32).map(|i| ((i * 7 + i / 3) % 4) as u8).collect();
+        let mut batch = vec![0.0f32; synth_lead_tail_len(tones.len(), 96)];
+        synth_f32_lead_tail_into(&mut batch, &tones, 700.0, 1.0, &cfg);
+        let want: Vec<i16> = batch.iter().map(|&x| (x * 14_000.0) as i16).collect();
+        for chunks in [&[96usize][..], &[1], &[7, 4099, 3], &[100_000]] {
+            let mut st = Ft4I16Stream::new(&tones, 700.0, 14_000.0, &cfg);
+            assert_eq!(st.len(), want.len());
+            let mut got = Vec::new();
+            let mut i = 0;
+            while st.remaining() > 0 {
+                let mut buf = vec![0i16; chunks[i % chunks.len()]];
+                let n = st.fill(&mut buf);
+                got.extend_from_slice(&buf[..n]);
+                i += 1;
+            }
+            assert_eq!(got, want, "chunks {chunks:?}");
+        }
     }
 }
