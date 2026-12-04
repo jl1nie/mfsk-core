@@ -173,6 +173,24 @@ With E = 0.65 ms the reply's slack is the section 8.5 figure: all work done 15.1
 
 **More cores, measured and not taken.** The same six slots, one thread against four, on the host: faithful `deep:off` 2.10 -> 1.89 s (**1.11 x**), `normal:off` 1.25 -> 1.12 s (1.12 x), cells `sic2osd` 0.25 -> 0.25 s (1.00 x); the Pi's 1.17 x and 1.13 x are the same: the faithful SIC subtracts each decode before the next candidate is tried (`ft8b.f90`), so the parallel part is small (Amdahl), and a second thread is not a Pi problem. Using the four cores of a Zero 2 W would also take them from the late path and the system's processes: the plan is the computation and the timing, not the cores.
 
+### The slot flow run in real time through `mfsk-serve` (Pi Zero 2 W, one core, `taskset -c 0`, 2026-12-04)
+
+`mfsk-serve`'s slot steps (`slot_open/feed/emit/sic/finish`, `tx_open/tx_read`; `apps/serve`) and the Python drivers in `apps/serve/examples/` run the flow on the slot's clock with the audio from a file in 100 ms chunks: no rig, no sound card. It measures what a program around the library costs (JSON lines, base64, Python), not the output chain L.
+
+- **One slot, `qso3_busy`, real time** (staged SIC at 14.2 s): 16 decodes; emit 256 ms, SIC 335 ms (unstaged, from 14.0 s: 566 ms), tail 17 ms; the last decode in hand at 14.695 s (305 ms before the slot's end), the work done at 15.018 s. A `slot_feed` round trip is 1.2 ms (median), `tx_open` + the first 960 samples 3.1 ms. The JSON / base64 / Python cost per call is 1-2 ms.
+- **The reply read every 20 ms (960 samples at 48 kHz) for the 12.64 s of a frame while a slot runs** (`tx_stream_test.py`, 632 reads, the receiver's emit and SIC inside the frame): how late an answer came after its tick.
+
+| arrangement | median | max | later than 20 ms |
+|---|---|---|---|
+| transmit alone | 0.5 ms | 1.3 ms | 0 |
+| one lane (every request in order; the first `mfsk-serve`) | 0.6 ms | **549 ms** | 30 |
+| two processes | 0.6 ms | 4.5 ms | 0 |
+| two processes, the receiver niced 10 | 0.6 ms | 2.9 ms | 0 |
+| **one process, three lanes** (`batch` / `slot` / `tx`; what `mfsk-serve` is now) | 0.8 ms | 10.0 ms (7.1 on a second run) | 0 |
+
+  A request waits behind a 335 ms SIC in one lane, so the refill of an audio device's buffer must not share a lane with the slot steps. The operating system's scheduler does the rest on one core. Not measured: the same with the device's own timing (ALSA), and with the Pi's other load.
+- **FT4** (`mode: "FT4"`, the WSJT-X recording at 8 kHz, real time): 13 decodes, emit at 5.9 s 75 ms, tail 30 ms, the work done at 7.531 s of the 7.5 s slot; the reply's waveform is made whole at `tx_open` (24 ms; FT4's form has no streaming synthesis), then read out.
+
 ## 7. What the cells flow recovers, against the faithful pipeline, and the SIC (measured 2026-12-04)
 
 The 22 recordings of ft8_lib with `jt9` v3.3.0-beta6's output as the reference (`mfsk-core/tests/fixtures/ft8_lib_jt9_beta6.tsv`: 402 decodes). x86 host, one thread, today's
