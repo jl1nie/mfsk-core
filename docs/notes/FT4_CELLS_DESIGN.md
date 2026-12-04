@@ -571,3 +571,47 @@ pass 3 in `slot_finish` after the tail (what the SIC and the tail found is subtr
 
 `slot_feed`'s worst round trip 1 ms. The test, `the_ft4_sic_steps_find_more_on_crowded_slots_and_nothing_that_is_not_there` (host, same slots: 126 -> 196, no phantom), is in `apps/serve/tests/serve.rs`.
 Not done: the 8 kHz flow's first pass against 12 kHz's; the board; a real busy-band recording (the corpus is a model: Watterson fading and one noise, no AGC, no drift, no other modes).
+
+## 24. The frame's place, for a weak station under a loud one (2026-12-04)
+
+Section 23's crowd places the stations at random, so a weak station under a loud one is rare and the depth past -35 dB did not show. The depth
+matters there: a +25 dB station left at -35 dB is -10 dB over the 2 500 Hz, ~+5 dB over the noise in its own ~83 Hz; at -46 dB ~-6 dB.
+**The corpus**: `gen_ft4_faded_mult_wavs.py --occ 20 --files 30 --pairs 4` (`--unfaded` for AWGN): each slot's first eight stations made four
+pairs, a loud one at +10..+25 dB and a weak one at -18..-8 dB 5-50 Hz from it (DTs and classes as before; the other twelve as in `ft4_mult`).
+101 of the 552 messages are a weak one within 60 Hz of a station at +10 dB or more (the "under" column).
+
+**What is tried** (`ft4_faded_crowd_sic`, two passes; "oracle": the decodes subtracted at the generator's carrier and DT instead of the decoder's):
+
+| | AWGN 12 kHz | under | AWGN 8 kHz | under | faded 12 kHz | under | faded 8 kHz | under |
+|---|---|---|---|---|---|---|---|---|
+| no second pass | 300 | 2 | 271 | 2 | 267 | 2 | 244 | 2 |
+| blocks of 4 | 382 | 14 | 351 | 10 | 322 | 2 | 298 | 2 |
+| `subtract_signal_lpf` | 416 | 38 | - | - | 355 | 19 | - | - |
+| linear (`subtract_symbols_linear`) | 417 | 39 | 394 | 37 | 361 | 19 | 331 | 19 |
+| linear + DT by search (+-12 samples, 25 fits) | 430 | 50 | - | - | 368 | 24 | - | - |
+| linear + carrier + DT | 430 | 51 | - | - | 364 | 26 | - | - |
+| oracle, linear | 414 | 45 | (354) | (15) | 349 | 18 | (308) | (4) |
+| **`subtract_symbols_linear_refined`, +10 dB and up** | **430** | **49** | **404** | **44** | **368** | **25** | **335** | **24** |
+| the same, every decode | 430 | 49 | 401 | 42 | 368 | 25 | 337 | 24 |
+
+No extra decode in any row. **The DT is what was left** (the carrier adds nothing over it), and four fits find what twenty-five do: the fitted power
+(`sum |x . w|^2 / |w|^2` over the symbols) at the decoder's start and 0.5 ms either side, the parabola's vertex (within 1 ms) at one more, the best of
+the four subtracted. Refining only the decodes at +10 dB or more loses nothing (a quieter station's residual is under the noise anyway). The
+oracle does no better than the refined fit at 12 kHz; at 8 kHz it is worse because the resampler's delay is not in the generator's DT (the
+bracketed figures measure that, not the subtraction). On section 23's corpora (`--strong 0.2`, the stations placed at random) the refinement changes
+465 -> 466 / 443 -> 444 (AWGN 12 / 8 kHz) and 396 / 359 faded not at all.
+
+**Cost** (host, 8 kHz, the subtraction's time per decode on the pairs corpus, ~4 loud stations of ~13 decodes a slot): 259 us linear, 461 us with
++10 dB refined (751 us refining all): a refined station is three linear ones. Not measured on the Pi Zero 2 W: its `slot_sic` was 173 ms (median) for
+`ft4_mult`, which has no station at +10 dB (the refinement costs it nothing), and on a slot with four loud stations it adds four stations' worth of
+two subtractions each.
+
+**In the code**: `ft4::cells::subtract_symbols_linear_refined(audio, r, pulse, min_snr_db)`; `mfsk-serve`'s FT4 `slot_sic` and third pass run it at
+10 dB. Tier A: `tests/ft4_cells_subtract_linear.rs` (a station with a 45 % ripple, the decoder's DT: refined -42.7 dB against linear -36.7 at 12 kHz,
+-45.0 against -35.7 at 8 kHz; fails unless 4 dB under). Not done: the Pi's time on a slot with loud stations, a real recording with them, the board.
+
+**The one real FT4 slot** (WSJT-X's `000000_000002.wav`, `jt9`'s 19 decodes as the manifest; two loud stations, +16 and +13 dB, with no weak one
+in their band): no second pass 12 / 13 (12 / 8 kHz), linear 16 / 14, refined at +10 dB 16 / 14, refined for every decode 15 / 14 (the one lost is why
+the refinement is kept to loud stations), no extra decode. **Where it matters**: outside a contest an FT4 band is rarely crowded enough for a weak
+station to sit under a loud one, so the gain above is a contest's; the cost is nil on a slot without a station at +10 dB. The FT4 SIC work stops
+here; the board's fixed-point version and a busy real recording wait for a contest recording.

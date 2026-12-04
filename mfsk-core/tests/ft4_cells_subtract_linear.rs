@@ -1,7 +1,8 @@
-//! `ft4::cells::subtract_symbols_linear` on a station whose amplitude and carrier move, against the blocks of four symbols the board's subtraction used: tier A, synthetic, no clock.
+//! `ft4::cells::subtract_symbols_linear` (and `_refined`) on a station whose amplitude and carrier move, against the blocks of four symbols the board's subtraction used: tier A, synthetic, no clock.
 //!
 //! The station is `synthesize_i16`'s frame times a slow amplitude ripple (a fading envelope, 0.7 Hz, 45 % deep) at 12 and 8 kHz, subtracted at the decoder's own carrier and DT (their error is what the flow's subtraction lives with, `ft4_faded_subtract_depth`). What is left of the frame's power after the subtraction is the subtraction's. **Fails if** the linear amplitude leaves more than
-//! -30 dB, or less than 10 dB under the blocks of four. (Measured 2026-12-04: -36.7 dB against -21.3 dB at 12 kHz, -35.7 against -21.1 at 8 kHz.)
+//! -30 dB, or less than 10 dB under the blocks of four, or if `subtract_symbols_linear_refined` (the frame's start refined) is not 4 dB under
+//! the linear. (Measured 2026-12-04: linear -36.7 dB, refined -42.7, blocks of four -21.3 at 12 kHz; -35.7, -45.0, -21.1 at 8 kHz.)
 #![cfg(all(feature = "ft4", feature = "cells-flow"))]
 
 use mfsk_core::engine::frame::DecodeResult;
@@ -9,7 +10,7 @@ use mfsk_core::engine::tx::{message_to_tones, synthesize_i16};
 use mfsk_core::ft4::Ft4;
 use mfsk_core::ft4::cells::{
     Ft4CellsOptions, Ft4Rate, GfskPulse, decode_slot_at, subtract_cheap_blocks,
-    subtract_symbols_linear,
+    subtract_symbols_linear, subtract_symbols_linear_refined,
 };
 use mfsk_core::msg::wsjt77::pack77;
 
@@ -44,13 +45,21 @@ fn the_linear_amplitude_subtracts_a_moving_station_deeper_than_blocks_of_four() 
     for rate in [Ft4Rate::Hz12000, Ft4Rate::Hz8000] {
         let linear = residual_db(rate, subtract_symbols_linear);
         let blocks = residual_db(rate, |a, r, p| subtract_cheap_blocks(a, r, p, 4));
+        let refined = residual_db(rate, |a, r, p| {
+            subtract_symbols_linear_refined(a, r, p, -99.0)
+        });
         eprintln!(
-            "{} Hz: linear {linear:.1} dB, blocks of four {blocks:.1} dB",
+            "{} Hz: linear {linear:.1} dB, refined {refined:.1} dB, blocks of four {blocks:.1} dB",
             rate.hz()
         );
         assert!(
             linear < -30.0,
             "{} Hz: linear left {linear:.1} dB",
+            rate.hz()
+        );
+        assert!(
+            refined < linear - 4.0,
+            "{} Hz: refined {refined:.1} dB, linear {linear:.1} dB",
             rate.hz()
         );
         assert!(

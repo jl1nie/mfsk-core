@@ -7,8 +7,8 @@
 //! symbol, twice (the fit, then the subtraction), and holds no table but the pulse. A divergence from WSJT-X's `subtractft4.f90` (which
 //! low-pass filters a time-varying amplitude), as the reference it replaces already was.
 //!
-//! **12 kHz audio only** (`Ft4Rate::Hz12000`): a decode of an 8 kHz slot is not subtracted by these (its `dt_sec` and the pulse are
-//! read at 12 kHz). The P0 presets run no subtraction at either rate (FT4 section 17); one at 8 kHz is not written.
+//! The f32 subtractions take the slot's rate from [`GfskPulse::at`] (12 or 8 kHz); the fixed-point one is 12 kHz only. The P0 presets run
+//! no subtraction (FT4 section 17); `mfsk-serve` runs [`subtract_symbols_linear_refined`] (section 23, 24).
 
 use crate::engine::trig;
 use alloc::vec::Vec;
@@ -110,8 +110,83 @@ pub fn subtract_cheap_blocks(
 /// -11.5; `subtract_signal_lpf` -26.8 / -26.0 / -25.5 / -22.6. On the crowd (`FT4_CELLS_DESIGN.md` section 23) it recovers what the
 /// low-pass filter does and 44-51 stations of 552 more than the blocks of four.
 pub fn subtract_symbols_linear(audio: &mut [i16], r: &DecodeResult, pulse: &mut GfskPulse) {
+    subtract_symbols_linear_at(audio, r, pulse, 0);
+}
+
+/// [`subtract_symbols_linear`] with the frame's start refined first when the decode is at least `min_snr_db` (its `snr_db`): the
+/// decoder's DT is 0.5-1.5 ms off, and a station's transitions subtracted that far from their place leave a residual the amplitude a
+/// symbol cannot take; that residual is above the noise in the station's own band only when the station is loud, which is where a weak one
+/// under it is lost. The fitted power (the sum over the symbols of `|x . w|^2 / |w|^2`) is taken at the decoder's start and 0.5 ms either
+/// side, the parabola's vertex through the three (within 1 ms) at one more, and the best of the four is subtracted: four more fit passes
+/// for such a station, none for the others. Measured (`ft4_faded_crowd_sic` on `gen_ft4_faded_mult_wavs.py --pairs 4`: four pairs a slot of a
+/// station at +10..+25 dB and one at -18..-8 dB 5-50 Hz from it, 30 slots, 552 messages, two passes), at +10 dB: 417 -> 430 (12 kHz) and
+/// 394 -> 404 (8 kHz) on AWGN, 361 -> 368 and 331 -> 335 faded, of the 101 weak stations under a loud one 39 -> 49 / 37 -> 44 / 19 -> 25 /
+/// 19 -> 24, no extra decode; a search of every sample of +-1 ms (25 fits) finds the same, and the generator's own carrier and DT no more (414, 45 at
+/// 12 kHz on AWGN); `FT4_CELLS_DESIGN.md` section 24.
+pub fn subtract_symbols_linear_refined(
+    audio: &mut [i16],
+    r: &DecodeResult,
+    pulse: &mut GfskPulse,
+    min_snr_db: f32,
+) {
+    if r.snr_db < min_snr_db {
+        subtract_symbols_linear_at(audio, r, pulse, 0);
+        return;
+    }
     let tones = crate::engine::tx::message_to_tones::<Ft4>(r.message77());
     let start = ((0.5 + r.dt_sec) * pulse.rate.hz() as f32).round() as i64 - pulse.nsps as i64;
+    let nfs = tones.len() + 2;
+    let mut acc = alloc::vec![[0.0f32; 4]; nfs];
+    // 0.5 ms at the slot's rate (1 ms the furthest the vertex goes)
+    let h = i64::from(pulse.rate.hz() / 2000);
+    let mut power = |d: i64, acc: &mut [[f32; 4]]| -> f32 {
+        acc.fill([0.0; 4]);
+        reference_pass::<ACCUMULATE>(audio, &tones, r.freq_hz, pulse, start + d, 1, false, acc);
+        acc.iter()
+            .map(|a| {
+                let p = if a[2] > f32::EPSILON {
+                    a[0] * a[0] / a[2]
+                } else {
+                    0.0
+                };
+                let q = if a[3] > f32::EPSILON {
+                    a[1] * a[1] / a[3]
+                } else {
+                    0.0
+                };
+                p + q
+            })
+            .sum()
+    };
+    let (em, e0, ep) = (power(-h, &mut acc), power(0, &mut acc), power(h, &mut acc));
+    let curv = em - 2.0 * e0 + ep;
+    let mut best = [(-h, em), (0, e0), (h, ep)]
+        .into_iter()
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap_or((0, e0));
+    if curv < 0.0 {
+        let v = (0.5 * (em - ep) / curv * h as f32).round() as i64;
+        let v = v.clamp(-2 * h, 2 * h);
+        if v != -h && v != 0 && v != h {
+            let ev = power(v, &mut acc);
+            if ev > best.1 {
+                best = (v, ev);
+            }
+        }
+    }
+    drop(power);
+    subtract_symbols_linear_at(audio, r, pulse, best.0);
+}
+
+fn subtract_symbols_linear_at(
+    audio: &mut [i16],
+    r: &DecodeResult,
+    pulse: &mut GfskPulse,
+    shift: i64,
+) {
+    let tones = crate::engine::tx::message_to_tones::<Ft4>(r.message77());
+    let start =
+        ((0.5 + r.dt_sec) * pulse.rate.hz() as f32).round() as i64 - pulse.nsps as i64 + shift;
     let nfs = tones.len() + 2;
     let mut acc = alloc::vec![[0.0f32; 4]; nfs];
     reference_pass::<ACCUMULATE>(audio, &tones, r.freq_hz, pulse, start, 1, false, &mut acc);

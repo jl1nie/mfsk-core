@@ -12,7 +12,8 @@ gain 30 (ft4sim_mult's). The SNR is therefore the frame's mean, as `ft4sim`'s is
 
     gen_ft4_faded_mult_wavs.py OUT_DIR [--occ 20] [--files 50] [--seed 1] [--mix good,moderate,poor] [--unfaded]
 
-`--strong F` gives that fraction of the stations an SNR of 0..+25 dB (the mult corpus' are all below -5: a residual 26 dB down is under the noise there, and a real band has loud stations). `--solo SNR` makes one-station slots (the subtraction's depth is measured on those, noise 20 dB down at +20). `--unfaded` makes the same scenes with every station's class `awgn` (the same layout, DTs and noise), the pair to compare with.
+`--strong F` gives that fraction of the stations an SNR of 0..+25 dB (the mult corpus' are all below -5: a residual 26 dB down is under the noise there, and a real band has loud stations). `--solo SNR` makes one-station slots (the subtraction's depth is measured on those, noise 20 dB down at +20). `--pairs P` puts P weak stations each 5..50 Hz from a loud one (the
+overlap a deep subtraction is for). `--unfaded` makes the same scenes with every station's class `awgn` (the same layout, DTs and noise), the pair to compare with.
 Output: `ft4_faded_n<occ>_<file>.wav` (7.5 s, 12 kHz, mono PCM-16) and `manifest.tsv`
 (`wav snr_db dt_s freq_hz class message`).
 """
@@ -75,6 +76,9 @@ def main():
                     help="this fraction of the stations get an SNR drawn from 0..+25 dB (a real band's few loud ones)")
     ap.add_argument("--solo", type=int, default=None, metavar="SNR",
                     help="one station a slot (the scene's first), at this SNR: the subtraction's depth, not a crowd")
+    ap.add_argument("--pairs", type=int, default=0, metavar="P",
+                    help="the scene's first 2P stations as P pairs: a loud one (+10..+25 dB) and a weak one (-18..-8 dB) 5..50 Hz "
+                         "from it, inside its band (what only a deep subtraction can find)")
     a = ap.parse_args()
     os.makedirs(a.out_dir, exist_ok=True)
     mix = a.mix.split(",")
@@ -104,6 +108,14 @@ def main():
                 if a.unfaded:
                     cls = "awgn"
                 plan.append((snr, freq, msg, dt, cls))
+            prng = np.random.default_rng([a.seed, a.occ, i, 77])
+            for k in range(min(a.pairs, len(plan) // 2)):
+                ls, lf, lm, ldt, lc = plan[2 * k]
+                ws, wf, wm, wdt, wc = plan[2 * k + 1]
+                lf = int(np.clip(lf, 300, 2700))
+                off = int(prng.integers(5, 51)) * (1 if prng.random() < 0.5 else -1)
+                plan[2 * k] = (int(prng.integers(10, 26)), lf, lm, ldt, lc)
+                plan[2 * k + 1] = (int(prng.integers(-18, -7)), lf + off, wm, wdt, wc)
             sigs = list(pool.map(lambda p: station(p[2], p[1], p[3], p[4]), plan))
             noise = rng.standard_normal(NMAX)
             wave = noise.copy()

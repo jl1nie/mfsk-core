@@ -12,6 +12,7 @@ use mfsk_core::engine::frame::DecodeResult;
 use mfsk_core::ft4::cells::{
     Ft4CellsCand, Ft4CellsOptions, Ft4CellsProducer, Ft4CellsWorker, Ft4Rate, GfskPulse,
     ft4_gain_shift_for_peak, search, subtract_cheap_blocks, subtract_symbols_linear,
+    subtract_symbols_linear_refined,
 };
 use mfsk_core::ft4::subtract::{refine_signal_freq, subtract_signal, subtract_signal_lpf};
 
@@ -546,14 +547,31 @@ fn ft4_faded_crowd_sic() {
     let man = std::fs::read_to_string(dir.join("manifest.tsv")).unwrap();
     let mut truth: BTreeMap<String, BTreeMap<String, String>> = Default::default();
     let mut snr_of: BTreeMap<(String, String), i32> = Default::default();
+    // the manifest's carrier and DT of each message (the "oracle" methods subtract at these)
+    let mut sync_of: BTreeMap<(String, String), (f32, f32)> = Default::default();
     for l in man.lines().skip(1) {
         let f: Vec<&str> = l.split('\t').collect();
+        sync_of.insert(
+            (f[0].to_string(), f[5].to_string()),
+            (f[3].parse().unwrap(), f[2].parse().unwrap()),
+        );
         truth
             .entry(f[0].to_string())
             .or_default()
             .insert(f[5].to_string(), f[4].to_string());
         snr_of.insert((f[0].to_string(), f[5].to_string()), f[1].parse().unwrap());
     }
+    // the weak stations under a loud one (`--pairs`): below -5 dB and within 60 Hz of a station at +10 dB or more
+    let under: BTreeSet<(String, String)> = snr_of
+        .iter()
+        .filter(|(k, s)| {
+            **s < -5
+                && snr_of.iter().any(|(k2, s2)| {
+                    k2.0 == k.0 && *s2 >= 10 && (sync_of[k2].0 - sync_of[*k].0).abs() <= 60.0
+                })
+        })
+        .map(|(k, _)| k.clone())
+        .collect();
     // MFSK_FT4_RATE=8000: the slot resampled to 8 kHz and padded to 7.5 s, as the Pi's flow has it (only the cells methods run)
     let rate = if std::env::var("MFSK_FT4_RATE").is_ok_and(|v| v == "8000") {
         Ft4Rate::Hz8000
@@ -594,6 +612,18 @@ fn ft4_faded_crowd_sic() {
             Box::new(|a, r, p| subtract_cheap_blocks(a, r, p, 1)),
         ),
         ("symbols linear (lib)", Box::new(subtract_symbols_linear)),
+        (
+            "lib refined all",
+            Box::new(|a, r, p| subtract_symbols_linear_refined(a, r, p, -99.0)),
+        ),
+        (
+            "lib refined >=0 dB",
+            Box::new(|a, r, p| subtract_symbols_linear_refined(a, r, p, 0.0)),
+        ),
+        (
+            "lib refined >=10 dB",
+            Box::new(|a, r, p| subtract_symbols_linear_refined(a, r, p, 10.0)),
+        ),
         (
             "proto steps",
             Box::new(|a, r, _| {
@@ -640,12 +670,35 @@ fn ft4_faded_crowd_sic() {
             }),
         ),
         ("proto linear+f+dt", proto(None)),
+        ("oracle symbols linear", Box::new(subtract_symbols_linear)),
+        (
+            "oracle proto linear",
+            Box::new(|a, r, _| {
+                subtract_tracked(
+                    a,
+                    r,
+                    &Tracked {
+                        refine_f: 0,
+                        refine_dt: false,
+                        interp: Interp::Linear,
+                        hat: None,
+                    },
+                )
+            }),
+        ),
     ];
     if rate == Ft4Rate::Hz8000 {
         methods.retain(|(n, _)| {
             matches!(
                 *n,
-                "no second pass" | "cheap blocks 4" | "cheap blocks 1" | "symbols linear (lib)"
+                "no second pass"
+                    | "cheap blocks 4"
+                    | "cheap blocks 1"
+                    | "symbols linear (lib)"
+                    | "lib refined all"
+                    | "lib refined >=0 dB"
+                    | "lib refined >=10 dB"
+                    | "oracle symbols linear"
             )
         });
     }
@@ -655,6 +708,9 @@ fn ft4_faded_crowd_sic() {
         vec![Default::default(); methods.len()];
     // per method: SNR bin (5 dB) -> (found, total)
     let mut by_snr: Vec<BTreeMap<i32, (usize, usize)>> = vec![Default::default(); methods.len()];
+    let mut under_found = vec![0usize; methods.len()];
+    // per method: the subtractions' time and count (host wall clock: a tool's figure, not asserted)
+    let mut sub_time = vec![(std::time::Duration::ZERO, 0usize); methods.len()];
     for (name, want) in &truth {
         let Some(audio) = common::load_wav_i16_opt(dir.join(name)) else {
             continue;
@@ -676,7 +732,8 @@ fn ft4_faded_crowd_sic() {
                 got.push(r);
             }
         }
-        for (m, (_, f)) in methods.iter().enumerate() {
+        for (m, (mname, f)) in methods.iter().enumerate() {
+            let oracle = mname.starts_with("oracle");
             let mut texts: BTreeSet<String> = got.iter().map(msg_of).collect();
             if m > 0 {
                 // MFSK_FT4_PASSES passes (default 2): each subtracts what the passes before it found from the audio, and searches again
@@ -689,7 +746,18 @@ fn ft4_faded_crowd_sic() {
                 let mut subtracted = 0;
                 for _ in 1..passes {
                     for r in &known[subtracted..] {
-                        f(&mut resid, r, &mut pulse);
+                        let t0 = std::time::Instant::now();
+                        match sync_of.get(&(name.clone(), msg_of(r))) {
+                            Some(&(hz, dt)) if oracle => {
+                                let mut t = r.clone();
+                                t.freq_hz = hz;
+                                t.dt_sec = dt;
+                                f(&mut resid, &t, &mut pulse);
+                            }
+                            _ => f(&mut resid, r, &mut pulse),
+                        }
+                        sub_time[m].0 += t0.elapsed();
+                        sub_time[m].1 += 1;
                     }
                     subtracted = known.len();
                     let snr2 = mfsk_core::ft4::cells::snr_profile_at(&resid, rate);
@@ -717,6 +785,9 @@ fn ft4_faded_crowd_sic() {
                     .or_default();
                 b.1 += 1;
                 b.0 += usize::from(texts.contains(msg));
+                if under.contains(&(name.clone(), msg.clone())) {
+                    under_found[m] += usize::from(texts.contains(msg));
+                }
             }
         }
     }
@@ -726,8 +797,13 @@ fn ft4_faded_crowd_sic() {
             .map(|(c, (h, t))| format!(" {c} {h}/{t}"))
             .collect();
         eprintln!(
-            "{name:<22} {:>4} of {} extra {} |{cls}",
-            totals[m].0, totals[m].2, totals[m].1
+            "{name:<22} {:>4} of {} extra {} | under a loud one {}/{} | {:.0} us a subtraction |{cls}",
+            totals[m].0,
+            totals[m].2,
+            totals[m].1,
+            under_found[m],
+            under.len(),
+            sub_time[m].0.as_secs_f64() * 1e6 / sub_time[m].1.max(1) as f64
         );
         if std::env::var("MFSK_FT4_BY_SNR").is_ok() {
             let h: String = by_snr[m]

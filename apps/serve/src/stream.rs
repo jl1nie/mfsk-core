@@ -17,7 +17,7 @@ use mfsk_core::engine::source::SliceSource;
 use mfsk_core::engine::sync::SyncCandidate;
 use mfsk_core::ft4::cells::{
     Ft4CellsCand, Ft4CellsOptions, Ft4CellsProducer, Ft4CellsWorker, Ft4Rate, GfskPulse,
-    ft4_gain_shift_for_peak, search as ft4_search, snr_profile_at, subtract_symbols_linear,
+    ft4_gain_shift_for_peak, search as ft4_search, snr_profile_at, subtract_symbols_linear_refined,
 };
 use mfsk_core::ft8::decode_block::{
     CellTables, CellsOptions, CellsPart, CellsProducer, CellsWorker, Found, Ft8BpScratch, Ft8Rate,
@@ -403,7 +403,8 @@ fn step(
 
 /// FT4's slot: 7.5 s at 8 kHz, the cells flow of `ft4::cells`. Its preset has no SIC; the steps here add the one measured in
 /// `FT4_CELLS_DESIGN.md` section 23: what is decoded so far is subtracted from the audio (one amplitude a symbol, linear between the
-/// symbols' centres: `subtract_symbols_linear`) and the residual is searched again, at `slot_sic` and once more at `slot_finish`.
+/// symbols' centres, the frame's start refined for a decode at +10 dB or more: `subtract_symbols_linear_refined`, section 24) and the
+/// residual is searched again, at `slot_sic` and once more at `slot_finish`.
 struct Ft4Slot {
     producer: Ft4CellsProducer,
     audio: Vec<i16>,
@@ -492,7 +493,7 @@ impl Ft4Slot {
         let rows_in = self.producer.store().filled_rows();
         let mut resid = self.resid.take().unwrap_or_else(|| self.padded());
         for r in &self.known[self.subtracted..] {
-            subtract_symbols_linear(&mut resid, r, &mut self.pulse);
+            subtract_symbols_linear_refined(&mut resid, r, &mut self.pulse, 10.0);
         }
         self.subtracted = self.known.len();
         let peak = resid.iter().map(|&v| i32::from(v).abs()).max().unwrap_or(1);
