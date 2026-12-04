@@ -186,13 +186,84 @@ the faithful ones: x86 host, the same message sets):
 | faithful Normal, AP off | 377 (93.8 %) | 999 (94.6 %) | **1 376 (94.4 %)** | 2 / 14 |
 | faithful Deep, AP off | 389 (96.8 %) | 1 032 (97.7 %) | **1 421 (97.5 %)** | 4 / 16 |
 
+**The faithful pipeline against the busy 38 is now a CI gate** (`tests/ft8_busy_recordings_vs_jt9.rs`, the recordings vendored in `embedded-poc/assets/ft8_lib_busy/`): Deep with the AP finds 1 050 of the 1 056, six known
+misses (four overlapped signals, two not; section 7.2), with a fresh decoder a recording and the hashed calls read blind (the AP-off 97.5 % above is a measurement setting, not what the gate runs).
+
 The busy slots are not harder for the cells flow than the 22 recordings (83.0 % against 80.3 % at 14.0 s); the window path is 67 % in both. The recommended configuration (the SIC at 14.0 s, the OSD at once) finds
 **82.2 % of `jt9`'s 1 458, against the faithful Normal's 94.4 %**. The extras of the busy slots (13 for the stream row, 14-16 for the faithful ones) are decodes `jt9` does not list.
 
+### 7.2 Where the faithful pipeline differed from `jt9` on the busy slots: five divergences found and fixed (2026-12-04, issue #780)
+
+Before: the faithful Deep (AP, a fresh decoder a recording) found 1 050 of `jt9`'s 1 056 on the 38 busy recordings (section 7.1, the gate `tests/ft8_busy_recordings_vs_jt9.rs`) and 13 decodes `jt9` lacks. **After the five fixes below: 1 056 of 1 056 under `jt9`'s default MyCall (`K1ABC`, `lib/jt9.f90:127`: the reference was made with it), 1 055 without a MyCall, and 4 extras** (each attested). The method: `jt9`'s own trace (the `v3.2.0-rc1-trace` build with `ft8_trace.dat` and `resid_<nzhsym>_<pass>.bin`, plus dumps added to the build: the residual at the start of the final stage, the `idt` of every `subtractft8`, `ft8b`'s stage A/B/C values) against this crate's, **stage by stage on the same input**; where the two agreed on `jt9`'s own input the stage was cleared, and the first stage that did not was read against the Fortran.
+
+**What was cleared** (each shown on `jt9`'s own input): the coarse search (`sync8`: the candidate lists, scores and the dedupe agree, `coarse_sync` on `jt9`'s residual gives `jt9`'s list); the symbol spectra; the LLRs (identical to 0.00 on a decode `jt9` makes); BP, AP and OSD; the subtraction itself (fed `jt9`'s decode list in `jt9`'s order, this crate's `subtract_tones_lpf` leaves a residual within 0.1 dB of `jt9`'s on average, the `idt` of the 25 refined subtractions of `test_06` agree to 1-3 samples of 12 kHz); and the residual at the start of the final stage (0.2-0.3 dB, but for `LU5HA UA9TK R-20`, a real signal this crate decodes at checkpoint A and `jt9` does not).
+
+**The five divergences** (all ported from the Fortran; the host faithful path):
+
+1. **`ft8b.f90` stage 3 takes the baseband again at the refined frequency** (`ft8_downsample(dd0,.false.,f1,cd0)` after the peak-up, then the +-4 idt search on it with no tweak). This crate kept the old baseband and tweaked the reference waveform (a speed-up its comment called "the same as WSJT-X"). The two agree to the filter's edge and differ where the correlation is a tie: `test_06` `ZY50Y` at 1 002.6 Hz, DT 0.830 against `jt9`'s 0.825 on the same residual (the blind OSD decodes only at 0.825). `refine_fine::fine_refine_3stage_redownsample`; the boards' `fine_refine_3stage` is unchanged.
+2. **`NP2=2812`** (`ft8b`, `sync8d`, `ft8_a7`, `ft8c`): a Costas block or symbol reaching sample 2812 of the 3200-sample `cd0` counts for nothing (`i1+31.le.NP2-1`), so a signal starting later than about 0.9 s loses its last blocks in `jt9`'s fine sync and its last symbols in its LLRs. This crate used the buffer length. The largest of the first four: `test_06` `BD8NBG` and 5 of the 13 extras (a late candidate refined onto another local maximum, `SP4TXI` at 2 518.25 Hz against `jt9`'s 2 518.75, and its leftover was subtracted at the wrong frequency).
+3. **`subtractft8.f90`'s DT refinement scores the frame only** (`x=0.; x(i)=dd(j)` for the frame's samples, then the band power of the FFT of `x`). This crate took the FFT of the whole slot (a divergence marked at the #761 review, "left as it is: changing it changes results"), so the other signals added cross terms to the three trials' scores and the parabola's vertex moved (`test_06` `CQ DG0OFT JO50`'s re-found leftover: 446.875 Hz against `jt9`'s 447.375).
+4. **`sync8.f90` reports the integer-lag DT** `(jpeak-0.5)*tstep`; it has no `peakup` (that is `subtractft8`'s, and this crate's comment named it wrongly). This crate interpolated the candidate DT with a parabola, which moves `ft8b`'s start `nint((xdt+0.5)*200)` by a sample. `test_12` `JO1LVZ PD1PDR JO21`: from DT 0.74 it refines to 2 713.625 Hz and decodes, from the interpolated 0.744 to 2 713.125 Hz and does not. **Only the host faithful pipeline takes it** (`coarse_sync_lag_dt`); `coarse_sync` and the gated and cells searches keep the interpolated DT, because the boards' decode has no fine sync after the search (a 40 ms lag against a 160 ms symbol). Gave `JO1LVZ` and 4 of the 8 extras that were left.
+5. **The residual is `f32`** (`jt9`'s `dd` is `real`; this crate's was `i16`, truncated after every subtraction, 25 or more of them in a slot). The two residuals differed by about 1 LSB rms (even over the frame and the bins; in `test_04`'s band 750-830 Hz), and the last three misses were decisions that flip on that: `test_04` `ZL2OK` (BP, 17 hard errors; `sync8` offers a bin's second peak only where the global maximum is not the narrow window's, and on the `i16` residual it was not offered), `test_37` `CQ SV2BRA KN10` (blind-CQ AP + OSD, 24 hard errors, LLRs differing by at most 0.09) and `OR7EG OM7OM JN98` (lost with it), and, from this crate's own residual, `test_12` `K1ABC X8TFX AI57`. Rounding instead of truncating the `i16` had moved which extras appear and no miss. `engine::dsp::subtract::Pcm` (`i16` and `f32`; the `i16` form is unchanged for the boards), `AudioSample for f32`, the SIC residual and the staged buffers (A, B, C) of `decode.rs` in `f32`; the a7 / a8 list decoders read 16-bit audio (the residual rounded).
+
+| fix | misses (of 1 056) | extras | measured by |
+|---|---|---|---|
+| none | 6 | 13 | |
+| 1 + 2 + 3 | 5 | 8 | the busy gate |
+| + 4 (integer-lag DT) | 4 | 4 | |
+| + 5 (`f32` residual) | **1** | 4 | |
+| + `ApHint` call1 `K1ABC` (`jt9`'s default MyCall) | **0** | 4 | |
+
+**`test_12` `K1ABC X8TFX AI57`** (-3 dB), the last one, is `jt9`'s AP type 2 (`MyCall ??? ???`) with its default MyCall `K1ABC`, on the residual of `ES3AT R4HM -06` (decoded in stage 41 and subtracted), 1 Hz and the same DT away; 30 hard errors, `dmin` 4.5, 8 of 21 sync symbols (the limit is 7). A weak candidate (sync 1.90 for a "-3 dB" report), an unallocated prefix `X8`, in no other recording (the only row of 1 477 in the three references that needs a MyCall). With `ApHint` call1 `K1ABC` this crate decodes it from `jt9`'s residual (2 724.5 Hz, DT 0.66, 8 hard-sync symbols, as `jt9`) and, since fix 5, from its own. The gate gives the decoder that MyCall; `without_a_mycall_only_the_mycall_ap_rows_are_missed` runs the 38 recordings with none.
+
+- Measurements of mine that were wrong and are retracted: a reported frequency 0.5 Hz off `jt9`'s (my own print rounded to 0.1 Hz); "the six are five different residuals' fault" (a first reading before NP2 was found); "`JO1LVZ` depends on the `K1ABC` decode's subtraction" (on `jt9`'s residual it decodes alone); an experiment that scaled the audio to cut the `i16` rounding (it clipped, and the decoder's thresholds are in the audio's scale: void).
+- The `<...>` against `<9A9A>` differences (10 of the 37 misses of the AP-off Deep) are not misses: `jt9` prints a hashed call as `<...>` when it has not learned it yet, this crate prints what the slot teaches it. The gate reads both blind.
+- The trace is rc1's, the reference beta6's; the decodes are the same in both.
 - The lever left to the SIC (the cells subtractor against the faithful one, +1 to 4 points at most): `PI3_JT9_GAP.md` sections 10 and 17.
 
-How to repeat it: `pi3_sweep <config> <the 22 wavs>` for each configuration above (the files named in the fixture's first column, in `embedded-poc/assets/`; nine of them have a 202-byte
-header, which `pi3_sweep` does not skip: rewrite to 44 bytes in a copy, section 6), then for each slot intersect the `D` lines' messages with the fixture's fifth column.
+How to repeat the recall measurement: `pi3_sweep <config> <the 22 wavs>` for each configuration (the files named in the fixture's first column, in `embedded-poc/assets/`; nine of them have a 202-byte header, which `pi3_sweep` does not skip: rewrite to 44 bytes in a copy, section 6), then for each slot intersect the `D` lines' messages with the fixture's fifth column. The busy gate runs the 38 recordings in 15 s (two decodes of each).
+
+### 7.3 With a MyCall: the AP types 2-6 against `jt9` (2026-12-04)
+
+Sections 7.1-7.2 ran blind: no MyCall, no QSO. `jt9`'s CLI runs with `mycall='K1ABC'` by default (`lib/jt9.f90:127`), so the one blind reference row that needs a MyCall (`test_12` `K1ABC X8TFX AI57`, tag `a2`) is `jt9`'s AP on that default. To measure the AP types that need one, `scripts/jt9_ap_reference.py` runs `jt9 -8 -d 3 -c CALL1 -x CALL2 -f FREQ -Q Q` (its CLI sets `nfqso = nftx = FREQ`, `napwid = 75`, AP on) for the **two weakest addressed messages of each of the 38 busy recordings** (`CALL1 CALL2 report`: MyCall = `CALL1`, DxCall = `CALL2`, the message's own frequency), at QSO progress 1 (types 2, 3) and 3 (types 3-6): **152 conditions, 4 177 `jt9` rows**. This crate decodes the same conditions (`station`, `qso`, `rx_freq_hz`, `tx_freq_hz`, Deep, AP):
+
+- **MyCall-AP rows** (tags `a2`-`a6`: `CT3IQ PH0WAW JO32`, `JO1COV PD0MNO JO22` (`a2` and `a3`), `CT3IQ UY7IV KN97`, `CT3IQ IT9HVZ JM78`): **5 of 5 decoded** by this crate.
+- Missed: 4 rows, all `test_04` `ZL2OK PD1PDR JO21` (the known miss, once a condition).
+- Extras (3 messages, each in 2 conditions): `MM0IMC DL1GHB RR73` (`test_23`) is in `jt9`'s blind list and in its other conditions but **absent from `jt9`'s output under MyCall `MM0IMC`** (29 rows against 30); `CQ PA33EUDXF` and `DM2DLG UR7HN RR73` (`test_28`, `test_35`) are decodes of weak signals of other slots that neither `jt9` run has: the QSO frequency changes the candidate order, hence the residual.
+
+So **no AP defect shows**. Only 5 of 4 177 rows need the MyCall AP: at these levels the blind ladder already decodes nearly everything. What this does not test is the AP's own range (a signal below the blind threshold); that takes degraded slots (the recordings plus noise, tier C) with `jt9` and this crate on the same samples: not done.
+
+### 7.4 The boards' flows and the Pi Zero 2 W (2026-12-04, issue #780)
+
+Which of the five divergences the boards' flows share, and what the fixes cost on the P2 class. The survey is a read of the code (`decode_block/**`, `cells_flow.rs`, `ft8dec_sic.rs`); the numbers are measured.
+
+| | `decode_block` (the 12 kHz flow: `old-s3-flow`, deprecated) | cells flow (8 kHz half-dB cells) |
+|---|---|---|
+| 1 stage 3 | **present** (`fine_refine_3stage` at `process_candidates.rs`; the boards' `fine_refine_pass1` is a no-op) | does not apply: no `cd0`, no `ft8b` fine sync |
+| 2 `NP2` | present in `fine_refine_3stage`; fixed in `fill_symbol_spectra_via_cd0` (the `fft-rustfft` fill) | does not apply |
+| 3 `sqf` score | not used (the boards' SIC calls the non-refining `subtract_signal_lpf`) | does not apply: a streaming per-symbol correlation, a deliberate divergence (`ft8dec_sic.rs`) |
+| 4 integer-lag DT | **kept interpolated on purpose**: no fine sync follows, a 40 ms lag is too coarse | not through `coarse_sync` |
+| 5 `i16` residual | present (`decode_block_multipass`'s `Vec<i16>`) | the ring and the correlation are `f32`; one rounding to `i16` on read |
+
+**`decode_block_low_mem` with the fine sync of `ft8b` ported, on the 60 slots (1 458 `jt9` references; `examples/block_sweep.rs`, `LowMem::with_fine(FineMode)`, the default `Plain` is what the boards ship):**
+
+| form | 30 candidates | 100 candidates |
+|---|---|---|
+| `Plain` | 886 found (60.8 %), 4 extras, 2.10 s | 892, 4, 5.6 s |
+| `Np2` (`NP2=2812` in the fine sync and in the symbol fill) | 883, 2 extras, 2.09 s | 889, 2, 5.6 s |
+| `Np2Redown` (and stage 3 on the baseband built again at the refined frequency) | 882, 2 extras, **3.24 s (+54 %)** | 888, 2, 9.4 s |
+
+No gain: -3 or -4 of 1 458 (not significant), 2 fewer extras, +54 % time for the re-built baseband. The decoder is short of recall for other reasons (a 30-candidate list, no SIC, a Goertzel-class FIR baseband) before the ties these fixes decide. So the boards' `decode_block_low_mem` keeps its form; the experiment stays in the code as it is (`FineMode`, `block_sweep`), the default unchanged. `P1_P2_DECODER_DESIGN.md` 5.1 already records that this flow is beaten by the cells flow's late path on every axis measured.
+
+**The `f32` residual on the Pi Zero 2 W** (P2: Cortex-A53 at 1.0 GHz, 415 MB; the `aarch64` glibc cross-build of the host library, `pi3_sweep`, one core `taskset -c 0`, governor `performance`, 44-47 C, no throttling; the 6 busy slots `test_01`-`test_06`, 165 `jt9` references; the binary before the fixes against the binary after them):
+
+| configuration | decodes (found, extras) before -> after | time | max RSS |
+|---|---|---|---|
+| faithful `deep:off` | 165 (162, 3) -> 165 (164, 1) | 106.97 s -> 110.88 s (**+3.7 %**) | 27.2 -> 29.1 MB |
+| faithful `normal:off` | 162 (159, 3) -> 160 (159, 1) | 83.57 s -> 86.38 s (+3.4 %) | 27.2 -> 28.4 MB |
+| cells `sic2osd` | 135 (131, 4) -> 135 (131, 4) | 4.39 s -> 4.43 s (+1 %) | 5.36 -> 5.49 MB |
+
+The cost of the `f32` residual is small on the P2 (+3-4 % time, +1-2 MB). **The cells flow does not change** (the same decodes, +1 % time, within the run's noise): the fixes did not reach it. The faithful pipeline is 14-18 s a slot on one core, over the 15 s period: the P2's structure stays the cells flow alone (section 6). A recall of the cells flow against the faithful one (82 % against 97 % on the 60 slots, section 7.1) is its own design's, not these five divergences'; whether its subtractor would gain from what decided the faithful pipeline's last three misses (a residual a fraction of an LSB off) is **not measured**.
 
 ## 8. The SIC: where its time goes, and starting it before the slot's end (measured 2026-12-04)
 
