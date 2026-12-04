@@ -169,9 +169,9 @@ fn process_candidate<Pol: MessagePolicy>(
 /// ordering). Composed here rather than duplicated there, so the
 /// unbudgeted path cannot drift from the budgeted one.
 #[allow(clippy::too_many_arguments)]
-fn process_candidate_with_scratch<Pol: MessagePolicy>(
+fn process_candidate_with_scratch<Pol: MessagePolicy, S: crate::engine::source::AudioSample>(
     cand: &SyncCandidate,
-    audio: &[i16],
+    audio: &[S],
     fft_cache: &[num_complex::Complex<f32>],
     depth: DecodeDepth,
     strictness: DecodeStrictness,
@@ -219,9 +219,9 @@ struct CandidateTriage {
 /// is what makes this the right place to split: a budget-aware caller
 /// can afford to run it for *every* candidate and then spend what is
 /// left on the survivors in `nsync` order.
-fn triage_candidate(
+fn triage_candidate<S: crate::engine::source::AudioSample>(
     cand: &SyncCandidate,
-    audio: &[i16],
+    audio: &[S],
     fft_cache: &[num_complex::Complex<f32>],
     pass: PassCtx,
 ) -> Option<CandidateTriage> {
@@ -241,7 +241,16 @@ fn triage_candidate(
     // Costas correlation at the candidate's initial freq, leak into
     // BP, and emit phantom CRC-pass decodes (e.g. qso3_busy W1FC /
     // WM3PEN / XE2X at f > 2 kHz).
-    let refine_result = crate::ft8::refine_fine::fine_refine_3stage(&cd0, cand.dt_sec);
+    // Stage 3 on the baseband taken again at the refined frequency, as `ft8b.f90` does
+    // (`ft8_downsample(dd0,.false.,f1,cd0)` after the peak-up; #780).
+    let refine_result =
+        crate::ft8::refine_fine::fine_refine_3stage_redownsample(&cd0, cand.dt_sec, |delf| {
+            crate::engine::dsp::downsample::downsample_cached(
+                fft_cache,
+                cand.freq_hz + delf,
+                &crate::ft8::downsample::FT8_CFG,
+            )
+        });
     let refined = SyncCandidate {
         freq_hz: cand.freq_hz + refine_result.delf_hz,
         dt_sec: refine_result.dt_sec,
@@ -539,9 +548,9 @@ fn decode_scheduled_candidates<Pol: MessagePolicy>(
 /// Expensive half: the 58 data-symbol DFTs, then the LLR/BP/OSD/AP
 /// staircase. Everything a budget would want to stop before.
 #[allow(clippy::too_many_arguments)]
-fn run_candidate_ladder<Pol: MessagePolicy>(
+fn run_candidate_ladder<Pol: MessagePolicy, S: crate::engine::source::AudioSample>(
     triage: CandidateTriage,
-    audio: &[i16],
+    audio: &[S],
     fft_cache: &[num_complex::Complex<f32>],
     depth: DecodeDepth,
     strictness: DecodeStrictness,
@@ -677,7 +686,9 @@ fn decode_frame_inner<Pol: MessagePolicy>(
         Some(g) => g.iter().take(max_cand).cloned().collect(),
         None => {
             let spec = crate::ft8::decode_block::compute_spectrogram(audio, freq_max);
-            crate::ft8::decode_block::coarse_sync(&spec, freq_min, freq_max, sync_min, max_cand)
+            crate::ft8::decode_block::coarse_sync_lag_dt(
+                &spec, freq_min, freq_max, sync_min, max_cand,
+            )
         }
     };
     promote_near_rx(&mut candidates, qso_freqs.rx);
@@ -828,8 +839,8 @@ fn decode_frame_inner<Pol: MessagePolicy>(
 /// Round termination matches WSJT-X: round 2 skips when round 1 returned
 /// 0 decodes; round 3 skips when round 2 returned no NEW decodes.
 #[allow(clippy::too_many_arguments)]
-fn flat_sic_inner<Pol: MessagePolicy>(
-    audio: &[i16],
+fn flat_sic_inner<Pol: MessagePolicy, S: crate::engine::source::AudioSample>(
+    audio: &[S],
     freq_min: f32,
     freq_max: f32,
     sync_min: f32,
@@ -849,7 +860,8 @@ fn flat_sic_inner<Pol: MessagePolicy>(
     eme_delay: bool,
     given: Option<&[SyncCandidate]>,
 ) -> (Vec<DecodeResult>, FftCache) {
-    let mut residual = audio.to_vec();
+    // The residual is `f32`, as `subtractft8.f90`'s `dd` is `real`: no rounding between two subtractions.
+    let mut residual: Vec<f32> = audio.iter().map(|&x| x.to_f32()).collect();
     sic_inner_passes_with_cache(
         &mut residual,
         freq_min,
@@ -889,8 +901,11 @@ fn flat_sic_inner<Pol: MessagePolicy>(
 /// messages are skipped if re-found and are not re-emitted in the
 /// returned `Vec`.
 #[allow(clippy::too_many_arguments)]
-fn sic_inner_passes<Pol: MessagePolicy>(
-    residual: &mut [i16],
+fn sic_inner_passes<
+    Pol: MessagePolicy,
+    S: crate::engine::dsp::subtract::Pcm + crate::engine::source::AudioSample,
+>(
+    residual: &mut [S],
     freq_min: f32,
     freq_max: f32,
     sync_min: f32,
@@ -931,8 +946,11 @@ fn sic_inner_passes<Pol: MessagePolicy>(
 /// (`DecodeRequest::sic_rounds` already clamps to this range for the
 /// `.sic_rounds()` path; checkpoint callers always pass `3`).
 #[allow(clippy::too_many_arguments)]
-fn sic_inner_passes_with_cache<Pol: MessagePolicy>(
-    residual: &mut [i16],
+fn sic_inner_passes_with_cache<
+    Pol: MessagePolicy,
+    S: crate::engine::dsp::subtract::Pcm + crate::engine::source::AudioSample,
+>(
+    residual: &mut [S],
     freq_min: f32,
     freq_max: f32,
     sync_min: f32,
@@ -995,7 +1013,9 @@ fn sic_inner_passes_with_cache<Pol: MessagePolicy>(
                 .collect(),
             None => {
                 let spec = crate::ft8::decode_block::compute_spectrogram(residual, freq_max);
-                crate::ft8::decode_block::coarse_sync(&spec, freq_min, freq_max, sync_min, max_cand)
+                crate::ft8::decode_block::coarse_sync_lag_dt(
+                    &spec, freq_min, freq_max, sync_min, max_cand,
+                )
             }
         };
         promote_near_rx(&mut candidates, qso_freqs.rx);
@@ -1257,7 +1277,7 @@ pub(crate) struct Staged {
     early: Option<Vec<DecodeResult>>,
     /// Checkpoint B's buffer (cleaned through `B_SAMPLES`, zero past it)
     /// and the A rows whose frame did not fit before B's count.
-    cleaned: Option<(Vec<i16>, Vec<DecodeResult>)>,
+    cleaned: Option<(Vec<f32>, Vec<DecodeResult>)>,
 }
 
 impl Staged {
@@ -1319,7 +1339,7 @@ fn decode_frame_subtract_staged_with_ap_inner<Pol: MessagePolicy>(
     base_pass: PassCtx,
     eme_delay: bool,
 ) -> (Vec<DecodeResult>, Vec<i16>) {
-    staged_steps(
+    let (rows, residual) = staged_steps(
         audio,
         freq_min,
         freq_max,
@@ -1339,7 +1359,14 @@ fn decode_frame_subtract_staged_with_ap_inner<Pol: MessagePolicy>(
         &mut Staged::default(),
         StagedStep::Final,
     )
-    .expect("the final step always finishes")
+    .expect("the final step always finishes");
+    (
+        rows,
+        residual
+            .iter()
+            .map(|x| x.round().clamp(-32_768.0, 32_767.0) as i16)
+            .collect(),
+    )
 }
 
 /// The checkpoints A, B and C over `st`, as far as `step`. `audio` is
@@ -1385,7 +1412,7 @@ fn staged_steps<Pol: MessagePolicy>(
     eme_delay: bool,
     st: &mut Staged,
     step: StagedStep,
-) -> Option<(Vec<DecodeResult>, Vec<i16>)> {
+) -> Option<(Vec<DecodeResult>, Vec<f32>)> {
     use staged_checkpoint::{A_SAMPLES, B_SAMPLES, C_SAMPLES};
     let last = step == StagedStep::Final;
 
@@ -1409,7 +1436,7 @@ fn staged_steps<Pol: MessagePolicy>(
     // `audio_clean` instead keeps the "known signals don't mask
     // weaker ones" capability the original design wanted, without
     // exposing checkpoint A to anything unvalidated.
-    let mut audio_clean = audio.to_vec();
+    let mut audio_clean: Vec<f32> = audio.iter().map(|&x| f32::from(x)).collect();
     for r in outer_known {
         subtract_signal_lpf_refine_dt(&mut audio_clean, r);
     }
@@ -1468,8 +1495,10 @@ fn staged_steps<Pol: MessagePolicy>(
     // syncmin=2.0`), so the early pass runs at the same `syncmin` as the
     // final one and so does this (#452).
     if st.early.is_none() {
-        let mut residual_a = vec![0i16; audio.len()];
-        residual_a[..A_SAMPLES].copy_from_slice(&audio[..A_SAMPLES]);
+        let mut residual_a = vec![0.0f32; audio.len()];
+        for (d, &x) in residual_a[..A_SAMPLES].iter_mut().zip(&audio[..A_SAMPLES]) {
+            *d = f32::from(x);
+        }
         let early_results = sic_inner_passes(
             &mut residual_a,
             freq_min,
@@ -1557,7 +1586,7 @@ fn staged_steps<Pol: MessagePolicy>(
         // waveform to silence there — late-`dt` signals are deferred to
         // checkpoint C, where the raw tail is available.
         let b_len = B_SAMPLES.min(audio.len());
-        let mut buf_b = vec![0i16; audio.len()];
+        let mut buf_b = vec![0.0f32; audio.len()];
         buf_b[..b_len].copy_from_slice(&audio_clean[..b_len]);
         // Message duration (`params::NZ` samples at 12 kHz) plus the 0.5 s
         // frame-start offset must fit before the checkpoint-B buffer's real
@@ -1612,7 +1641,7 @@ fn staged_steps<Pol: MessagePolicy>(
     // then run the full 3-sub-pass search at the caller's baseline
     // `sync_min`.
     let c_len = C_SAMPLES.min(audio.len());
-    let mut buf_c = vec![0i16; audio.len()];
+    let mut buf_c = vec![0.0f32; audio.len()];
     buf_c[..b_len].copy_from_slice(&buf_b[..b_len]);
     buf_c[b_len..c_len].copy_from_slice(&audio_clean[b_len..c_len]);
     // `ft8_decode.f90:158` — same `lrefinedt=.true.` re-search as
@@ -1693,7 +1722,7 @@ fn decode_sniper_inner<Pol: MessagePolicy>(
     // of the work the hint used to.
     let spec = crate::ft8::decode_block::compute_spectrogram(audio, freq_max);
     let candidates =
-        crate::ft8::decode_block::coarse_sync(&spec, freq_min, freq_max, sync_min, max_cand);
+        crate::ft8::decode_block::coarse_sync_lag_dt(&spec, freq_min, freq_max, sync_min, max_cand);
     budget.report.note_candidates(candidates.len());
     let fft_cache = FftCache(build_fft_cache(audio));
     if candidates.is_empty() {
@@ -2072,7 +2101,12 @@ impl<'a, Pol: MessagePolicy> DecodeRequest<'a, Ft8, Pol> {
         // passes' subtractions.
         let mut results = results;
         if list_decode_wanted(req) {
-            list_decode_tail(req, &residual, fft_cache.as_slice(), &mut results);
+            // The a7 / a8 list decoders read 16-bit audio: the residual rounded.
+            let residual16: Vec<i16> = residual
+                .iter()
+                .map(|x| x.round().clamp(-32_768.0, 32_767.0) as i16)
+                .collect();
+            list_decode_tail(req, &residual16, fft_cache.as_slice(), &mut results);
         }
         DecodeOutcome::new(results, fft_cache, budget.report)
     }

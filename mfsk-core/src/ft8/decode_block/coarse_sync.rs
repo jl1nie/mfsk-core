@@ -34,7 +34,8 @@ use crate::engine::sync::SyncCandidate;
 /// Smallest candidate list for which the dedupe compares `sync8.f90`'s integer-lag DT.
 ///
 /// `sync8.f90:143` drops a candidate within 4 Hz and `tdiff < 0.04` s of a stronger one, on
-/// `(jpeak-0.5)*tstep`. This crate's candidate DT is parabolically interpolated, and deduping on
+/// `(jpeak-0.5)*tstep`. This crate's candidate DT is parabolically interpolated for a lean list (`sync8.f90` has no
+/// interpolation, and a list of this many or more reports its integer-lag DT), and deduping on
 /// that dropped weak candidates `jt9` keeps (`191111_110615`: 903.125 / 909.375 Hz beside a +22 dB
 /// signal, whose residue `jt9` decodes and subtracts; #721). The faithful rule keeps a few more
 /// near-duplicates of strong signals, which a lean list has no slot for: at the embedded
@@ -70,6 +71,31 @@ pub fn coarse_sync(
         None,
         None,
         PartialBlock2::Score,
+        false,
+    )
+}
+
+/// [`coarse_sync`] as `sync8.f90` hands its candidates on: each DT is the lag's own, `(jpeak-0.5)*tstep`, not interpolated
+/// (`sync8.f90` has no `peakup`). `ft8b`'s fine sync starts from `nint((xdt+0.5)*200)` and follows, so the host faithful pipeline
+/// takes this one; a search with no fine sync after it (the boards') needs the interpolated DT of [`coarse_sync`].
+pub fn coarse_sync_lag_dt(
+    spec: &Spectrogram,
+    freq_min: f32,
+    freq_max: f32,
+    sync_min: f32,
+    max_cand: usize,
+) -> Vec<SyncCandidate> {
+    let _stage = crate::ft8::stage_timing::scope(crate::ft8::stage_timing::Stage::CoarseSync);
+    coarse_sync_inner(
+        spec,
+        freq_min,
+        freq_max,
+        sync_min,
+        max_cand,
+        None,
+        None,
+        PartialBlock2::Score,
+        true,
     )
 }
 
@@ -109,6 +135,7 @@ pub fn coarse_sync_with_lag(
         None,
         Some(sync_lag_s),
         PartialBlock2::Score,
+        false,
     )
 }
 
@@ -145,6 +172,7 @@ pub fn coarse_sync_with_allsum(
         Some(allsum),
         None,
         PartialBlock2::Score,
+        false,
     )
 }
 
@@ -172,6 +200,7 @@ pub fn coarse_sync_with_allsum_and_lag(
         Some(allsum),
         Some(sync_lag_s),
         PartialBlock2::Score,
+        false,
     )
 }
 
@@ -290,6 +319,7 @@ pub fn coarse_sync_with_allsum_lag_and_rows(
         Some(allsum),
         Some(sync_lag_s),
         PartialBlock2::Gate { valid_rows },
+        false,
     )
 }
 
@@ -318,6 +348,7 @@ pub fn coarse_sync_with_lag_and_partial(
         None,
         Some(sync_lag_s),
         partial,
+        false,
     )
 }
 
@@ -347,6 +378,7 @@ pub fn coarse_sync_with_allsum_lag_and_partial(
         Some(allsum),
         Some(sync_lag_s),
         partial,
+        false,
     )
 }
 
@@ -986,7 +1018,7 @@ fn score_carriers(
         }
 
         // This carrier's peaks: `-MLAG..=MLAG` (primary) and the whole window (secondary), first maximum
-        // wins; then the parabola on each peak's neighbours (`sync8.f90`'s `peakup`).
+        // wins; then the parabola on each peak's neighbours (this crate's; `sync8.f90` has none).
         let mut best_p = f32::NEG_INFINITY;
         let mut lag_p = -primary_half;
         let mut best_s = f32::NEG_INFINITY;
@@ -1062,8 +1094,9 @@ fn select_candidates(
     g: &SyncGrid,
     sync_min: f32,
     max_cand: usize,
+    lag_dt: bool,
 ) -> Vec<SyncCandidate> {
-    select_candidates_with_sync(p, g, sync_min, max_cand)
+    select_candidates_with_sync(p, g, sync_min, max_cand, lag_dt)
         .into_iter()
         .map(|c| c.0)
         .collect()
@@ -1075,6 +1108,7 @@ fn select_candidates_with_sync(
     g: &SyncGrid,
     sync_min: f32,
     max_cand: usize,
+    lag_dt: bool,
 ) -> Vec<(SyncCandidate, u8)> {
     let n_freq = p.red_primary.len();
     let nsync_at = |fi: usize, primary: bool| -> u8 {
@@ -1174,6 +1208,22 @@ fn select_candidates_with_sync(
             continue;
         }
         out_raw.push((c.freq_hz, key_dt));
+        // `lag_dt` (the host faithful pipeline's, `coarse_sync_lag_dt`) reports `sync8.f90`'s DT, `(jpeak-0.5)*tstep`, the
+        // lag's own (the dedupe above compares it already). `ft8b`'s search starts from
+        // `nint((xdt+0.5)*200)`, so the interpolated DT moves that start by a sample, and where the
+        // fine sync is a tie the refined place, and the decode, go the other way (`test_12`
+        // `JO1LVZ PD1PDR JO21`: 2 713.625 Hz from DT 0.74, 2 713.125 Hz from the interpolated 0.744;
+        // #780). `sync8.f90` has no `peakup`: that is `subtractft8.f90`'s. Every other search (the boards': no
+        // fine sync follows, the DT is the final one and a 40 ms lag is too coarse; the gated and cells
+        // searches) keeps the interpolated DT, whatever its list length.
+        let c = if lag_dt {
+            SyncCandidate {
+                dt_sec: raw_dt,
+                ..c
+            }
+        } else {
+            c
+        };
         out.push((c, ns));
         if out.len() >= max_cand {
             break;
@@ -1191,6 +1241,7 @@ fn coarse_sync_inner(
     external_allsum: Option<&[CoarseAcc]>,
     sync_lag_override_s: Option<f32>,
     partial: PartialBlock2,
+    lag_dt: bool,
 ) -> Vec<SyncCandidate> {
     let Some(g) = sync_grid(
         spec.n_time,
@@ -1224,7 +1275,7 @@ fn coarse_sync_inner(
         not(all(target_arch = "wasm32", target_os = "unknown"))
     ))]
     let t_score = std::time::Instant::now();
-    let cands = select_candidates(&peaks, &g, sync_min, max_cand);
+    let cands = select_candidates(&peaks, &g, sync_min, max_cand, lag_dt);
     #[cfg(all(
         feature = "profile-coarse",
         not(all(target_arch = "wasm32", target_os = "unknown"))
@@ -1269,7 +1320,7 @@ pub fn coarse_sync_banded<S: AudioSample>(
         false,
     )
     .map_or_else(Vec::new, |(peaks, g)| {
-        select_candidates(&peaks, &g, sync_min, max_cand)
+        select_candidates(&peaks, &g, sync_min, max_cand, false)
     })
 }
 
@@ -1330,7 +1381,7 @@ pub fn coarse_sync_gated<A: PcmSource>(
     let Some((peaks, g)) = banded_peaks(src, rate, freq_min, freq_max, bands, true) else {
         return Vec::new();
     };
-    let mut pool = select_candidates_with_sync(&peaks, &g, sync_min, HARD_SYNC_POOL);
+    let mut pool = select_candidates_with_sync(&peaks, &g, sync_min, HARD_SYNC_POOL, false);
     // stable: equal counts stay in coarse-score order
     pool.sort_by_key(|c| core::cmp::Reverse(c.1));
     pool.truncate(keep);
@@ -1474,7 +1525,7 @@ pub fn coarse_sync_gated_spec(
         _ => PartialBlock2::Score,
     };
     let peaks = score_carriers(spec, g.ia, g.ib, &g, None, partial, true, rows);
-    let mut pool = select_candidates_with_sync(&peaks, &g, sync_min, HARD_SYNC_POOL);
+    let mut pool = select_candidates_with_sync(&peaks, &g, sync_min, HARD_SYNC_POOL, false);
     pool.sort_by_key(|c| core::cmp::Reverse(c.1));
     pool.truncate(keep);
     pool
@@ -1546,7 +1597,7 @@ pub fn coarse_sync_gated_band(
     ) else {
         return Vec::new();
     };
-    let mut pool = select_candidates_with_sync(&peaks, &g, sync_min, HARD_SYNC_POOL);
+    let mut pool = select_candidates_with_sync(&peaks, &g, sync_min, HARD_SYNC_POOL, false);
     pool.sort_by_key(|c| core::cmp::Reverse(c.1));
     pool.truncate(keep);
     pool
@@ -1619,6 +1670,7 @@ mod tests {
             None,
             Some(2.5),
             PartialBlock2::Score,
+            false,
         );
 
         assert!(candidates.is_empty());

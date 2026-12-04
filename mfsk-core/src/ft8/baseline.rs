@@ -111,7 +111,7 @@ pub fn avg_spectrum(spec: &crate::ft8::decode_block::Spectrogram, out: &mut [f32
 /// spectrum — the `3e6`/`-27dB` calibration in `recompute_snr_xsnr2`
 /// is fit to that specific pipeline pair, and the two mismatches don't
 /// cancel when only one side is corrected (verified 2026-08-10).
-pub fn compute_baseline_spectrum(audio: &[i16]) -> Vec<f32> {
+pub fn compute_baseline_spectrum<S: crate::engine::source::AudioSample>(audio: &[S]) -> Vec<f32> {
     let _stage = crate::ft8::stage_timing::scope(crate::ft8::stage_timing::Stage::Baseline);
     use crate::engine::fft::default_planner;
     use crate::ft8::decode_block::NFFT_SPEC;
@@ -144,7 +144,7 @@ pub fn compute_baseline_spectrum(audio: &[i16]) -> Vec<f32> {
     let mut ia = 0usize;
     while ia + NFFT_SPEC <= n_scan {
         for (k, c) in buf.iter_mut().enumerate() {
-            *c = Complex::new(audio[ia + k] as f32 * window[k], 0.0);
+            *c = Complex::new(audio[ia + k].to_f32() * window[k], 0.0);
         }
         fft.process(&mut buf);
         for i in 0..n_out {

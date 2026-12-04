@@ -616,6 +616,7 @@ pub fn decode_band(
         group,
         depth,
         DEFAULT_BP_MAX_ITER,
+        super::process_candidates::FineMode::Plain,
         |freqs| freqs.iter().map(|&fr| bb.cd0(f, fr)).collect(),
     )
 }

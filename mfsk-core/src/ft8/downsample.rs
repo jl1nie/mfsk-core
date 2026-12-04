@@ -42,7 +42,7 @@ pub fn downsample(
 /// Compute only the forward FFT cache (192 000-point) — expensive, shared
 /// across all subsequent downsample calls for the same audio block.
 #[inline]
-pub fn build_fft_cache(audio: &[i16]) -> Vec<Complex<f32>> {
+pub fn build_fft_cache<S: crate::engine::source::AudioSample>(audio: &[S]) -> Vec<Complex<f32>> {
     let _stage = crate::ft8::stage_timing::scope(crate::ft8::stage_timing::Stage::FftCache);
     g::build_fft_cache(audio, &FT8_CFG)
 }

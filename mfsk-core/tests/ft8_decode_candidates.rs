@@ -15,7 +15,7 @@ use mfsk_core::decoder::{
     ApMode, CandidatesError, DecodeParams, Decoder, Depth, Ft8Candidate, Ft8Extras, Ft8Strategy,
     SlotInput, Sniper,
 };
-use mfsk_core::ft8::decode_block::{coarse_sync, compute_spectrogram};
+use mfsk_core::ft8::decode_block::{coarse_sync_lag_dt, compute_spectrogram};
 
 fn audio(name: &str) -> Vec<i16> {
     common::load_wav_i16(
@@ -54,7 +54,7 @@ fn keys(r: &mfsk_core::decoder::SlotResult<mfsk_core::engine::frame::DecodeResul
 }
 
 fn search(a: &[i16]) -> Vec<Ft8Candidate> {
-    coarse_sync(&compute_spectrogram(a, 3000.0), 200.0, 3000.0, 1.3, 1000)
+    coarse_sync_lag_dt(&compute_spectrogram(a, 3000.0), 200.0, 3000.0, 1.3, 1000)
         .iter()
         .map(|c| Ft8Candidate::new(c.freq_hz, c.dt_sec).score(c.score))
         .collect()

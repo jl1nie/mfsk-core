@@ -303,7 +303,10 @@ fn fill_symbol_spectra_via_cd0<S: AudioSample>(
     // 81% of 2M random samples (scratch oracle, 2026-10-09).
     const CS_DIV: f32 = 1000.0;
 
-    let np2 = cd0.len() as i32;
+    // `ft8b.f90`'s `NP2=2812`, not the 3200 samples of `cd0`: a symbol whose window reaches index
+    // 2812 is zero (`i1+31.le.NP2-1`), so the last symbols of a signal that starts after about
+    // 0.9 s are not read, as in `jt9` (#780).
+    let np2 = crate::ft8::refine_fine::NP2_WSJTX;
     for sym in 0..NN {
         if !sym_in_mask(sym, mask) {
             continue;

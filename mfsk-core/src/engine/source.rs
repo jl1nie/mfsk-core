@@ -53,6 +53,18 @@ impl AudioSample for i16 {
     }
 }
 
+impl AudioSample for f32 {
+    #[inline]
+    fn to_f32(self) -> f32 {
+        self
+    }
+    #[inline]
+    fn to_i16(self) -> i16 {
+        // rounded half away from zero, without `f32::round` (not in `core`); the cast saturates
+        (self + 0.5f32.copysign(self)) as i16
+    }
+}
+
 impl AudioSample for i8 {
     #[inline]
     fn to_f32(self) -> f32 {

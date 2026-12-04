@@ -289,6 +289,7 @@ pub(super) fn fill_from_cd0(
     cd0: &Cd0,
     dt_sec: f32,
     mask: SymMask,
+    np2: Option<i64>,
 ) {
     let i0 = ((TX_START_OFFSET_S + dt_sec) * 200.0).round() as i64;
     for sym in 0..NN {
@@ -296,6 +297,15 @@ pub(super) fn fill_from_cd0(
             continue;
         }
         let base = i0 + (SYM * sym) as i64;
+        // `ft8b.f90`: `if(i1.ge.0 .and. i1+31.le.NP2-1) csymb=cd0(i1:i1+31)`, else the symbol is zero (the experiment's `FineMode::Np2`).
+        if let Some(n) = np2
+            && (base < 0 || base + SYM as i64 - 1 > n - 1)
+        {
+            for k in 0..8 {
+                out[sym][k] = Cmplx { re: 0.0, im: 0.0 };
+            }
+            continue;
+        }
         for (k, row) in f.dft.iter().enumerate() {
             let (mut a, mut b) = (0.0f32, 0.0f32);
             for n in 0..SYM {
@@ -367,7 +377,7 @@ mod tests {
             let mut f = [[Cmplx::<f32>::default(); 8]; 79];
             let cd0 = one(&filters, &slot, freq);
             all_symbols(&mut f, &mut |cs, m| {
-                fill_from_cd0(&filters, cs, &cd0, dt, m)
+                fill_from_cd0(&filters, cs, &cd0, dt, m, None)
             });
             for (sym, &tone) in tones.iter().enumerate() {
                 let tone = tone as usize;

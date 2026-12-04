@@ -27,6 +27,10 @@
 //! The caller decides whether to also accept sub-sample dt refinement (parabolic) on the final
 //! score; this module returns integer dt for closer match to WSJT-X.
 
+#[cfg(not(feature = "std"))]
+extern crate alloc;
+#[cfg(not(feature = "std"))]
+use alloc::vec::Vec;
 use num_complex::Complex;
 #[cfg(not(feature = "std"))]
 #[allow(unused_imports)]
@@ -100,12 +104,12 @@ fn fine_sync_power_signed(
     i: i32,
     ref_table: &CostasRefTable,
     tweak: Option<&[Complex<f32>; 32]>,
+    np2: i32,
 ) -> f32 {
     use crate::ft8::params::COSTAS;
     const DS_SPB: i32 = 32;
     let icos7: [u8; 7] = [3, 1, 4, 0, 6, 5, 2];
     debug_assert_eq!(icos7.len(), COSTAS.len());
-    let np2 = cd0.len() as i32;
     let mut total = 0.0_f32;
     // 3 sync blocks at symbol offsets 0, 36, 72 — see sync8.f90:34-37.
     for block_off in [0_i32, 36, 72].iter().copied() {
@@ -141,6 +145,9 @@ fn fine_sync_power_signed(
 
 /// Length of `cd0` produced by the FT8 downsampler (200 Hz × 16 s).
 pub const CD0_LEN: usize = 3200;
+
+/// `ft8b.f90` / `sync8d.f90` `NP2`: the bound the fine sync and the symbol spectra honour inside the 3200-sample `cd0`.
+pub const NP2_WSJTX: i32 = 2812;
 
 /// Downsampled sample rate (Hz).
 pub const DS_RATE: f32 = 200.0;
@@ -211,8 +218,58 @@ fn build_tweak(delf_hz: f32) -> [Complex<f32>; 32] {
 /// follow-up: matches real WSJT-X, ~100x less arithmetic than the
 /// data-shifting approach this replaced).
 pub fn fine_refine_3stage(cd0: &[Complex<f32>], initial_dt_sec: f32) -> FineRefine {
+    refine_3stage(
+        cd0,
+        initial_dt_sec,
+        None::<fn(f32) -> Vec<Complex<f32>>>,
+        false,
+    )
+}
+
+/// [`fine_refine_3stage`] with `sync8d.f90`'s `NP2=2812` (see [`NP2_WSJTX`]) and the old tweaked stage 3: the experiment's middle
+/// form for the boards' `decode_block_low_mem` (`FineMode::Np2`, #780).
+pub fn fine_refine_3stage_np2(cd0: &[Complex<f32>], initial_dt_sec: f32) -> FineRefine {
+    refine_3stage(
+        cd0,
+        initial_dt_sec,
+        None::<fn(f32) -> Vec<Complex<f32>>>,
+        true,
+    )
+}
+
+/// [`fine_refine_3stage`] with `ft8b.f90`'s stage 3 as it is: after the frequency peak-up the
+/// baseband is **taken again at the new frequency** (`call ft8_downsample(dd0,.false.,f1,cd0)`,
+/// `f1=f1+delfbest`) and the +-4 idt search runs on that, with no tweak. `redownsample(delf)` is
+/// that: the baseband at the candidate's frequency plus `delf`. [`fine_refine_3stage`] keeps
+/// the old baseband and tweaks the reference instead (the board's cheaper form, one 192k FFT
+/// fewer); the two agree to the filter's edge and differ where the search is a tie: `ZY50Y` of
+/// `ft8_lib_busy/test_06` at 1 002.6 Hz, DT 0.830 against `jt9`'s 0.825 on the same residual (#780).
+pub fn fine_refine_3stage_redownsample(
+    cd0: &[Complex<f32>],
+    initial_dt_sec: f32,
+    redownsample: impl FnOnce(f32) -> Vec<Complex<f32>>,
+) -> FineRefine {
+    refine_3stage(cd0, initial_dt_sec, Some(redownsample), true)
+}
+
+fn refine_3stage<F: FnOnce(f32) -> Vec<Complex<f32>>>(
+    cd0: &[Complex<f32>],
+    initial_dt_sec: f32,
+    redownsample: Option<F>,
+    np2_wsjtx: bool,
+) -> FineRefine {
     let _stage = crate::ft8::stage_timing::scope(crate::ft8::stage_timing::Stage::FineRefine);
     debug_assert_eq!(cd0.len(), CD0_LEN);
+    // `sync8d.f90`'s `NP2=2812`: a Costas block with a sample at index 2812 or later adds nothing
+    // (`i1+31.le.NP2-1`), so a signal starting after about 0.9 s loses its last blocks' symbols
+    // in `jt9`'s search. The 3200-sample `cd0` is the transform's length, not that bound. The
+    // faithful search (`fine_refine_3stage_redownsample`) takes it; [`fine_refine_3stage`], the
+    // boards' form, keeps the buffer's own length (#780).
+    let np2 = if np2_wsjtx || redownsample.is_some() {
+        NP2_WSJTX
+    } else {
+        cd0.len() as i32
+    };
 
     // Process-lifetime cached on std builds, built fresh per call on
     // no_std — see [`costas_ref_table`]'s doc comment.
@@ -227,7 +284,7 @@ pub fn fine_refine_3stage(cd0: &[Complex<f32>], initial_dt_sec: f32) -> FineRefi
     let mut smax_a = f32::MIN;
     for delta in -10..=10_i32 {
         let i = i0 + delta;
-        let s = fine_sync_power_signed(cd0, i, ref_table, None);
+        let s = fine_sync_power_signed(cd0, i, ref_table, None, np2);
         if s > smax_a {
             smax_a = s;
             ibest_a = i;
@@ -236,14 +293,14 @@ pub fn fine_refine_3stage(cd0: &[Complex<f32>], initial_dt_sec: f32) -> FineRefi
 
     // ── Stage B: ±5 ifr × 0.5 Hz freq sweep at ibest_a ────────────────
     let mut delfbest = 0.0_f32;
-    let mut smax_b = fine_sync_power_signed(cd0, ibest_a, ref_table, None);
+    let mut smax_b = fine_sync_power_signed(cd0, ibest_a, ref_table, None, np2);
     for ifr in -5..=5_i32 {
         if ifr == 0 {
             continue;
         }
         let delf = ifr as f32 * 0.5;
         let tweak = build_tweak(delf);
-        let s = fine_sync_power_signed(cd0, ibest_a, ref_table, Some(&tweak));
+        let s = fine_sync_power_signed(cd0, ibest_a, ref_table, Some(&tweak), np2);
         // Strict `>` keeps the smaller-|delf| value when scores tie
         // (favour the original frequency).
         if s > smax_b {
@@ -252,13 +309,24 @@ pub fn fine_refine_3stage(cd0: &[Complex<f32>], initial_dt_sec: f32) -> FineRefi
         }
     }
 
-    // ── Stage C: ±4 idt re-search, tweaked by delfbest ────────────────
-    let tweak_c = (delfbest.abs() > f32::EPSILON).then(|| build_tweak(delfbest));
+    // ── Stage C: ±4 idt re-search, tweaked by delfbest, or on the baseband taken again at
+    // the refined frequency (`ft8b.f90`'s own: see `fine_refine_3stage_redownsample`).
+    let shifted = match redownsample {
+        Some(f) if delfbest.abs() > f32::EPSILON => Some(f(delfbest)),
+        _ => None,
+    };
+    let (cd0_c, tweak_c) = match &shifted {
+        Some(cd) => (cd.as_slice(), None),
+        None => (
+            cd0,
+            (delfbest.abs() > f32::EPSILON).then(|| build_tweak(delfbest)),
+        ),
+    };
     let mut ibest_c = ibest_a;
     let mut smax_c = f32::MIN;
     for delta in -4..=4_i32 {
         let i = ibest_a + delta;
-        let s = fine_sync_power_signed(cd0, i, ref_table, tweak_c.as_ref());
+        let s = fine_sync_power_signed(cd0_c, i, ref_table, tweak_c.as_ref(), np2);
         if s > smax_c {
             smax_c = s;
             ibest_c = i;
@@ -355,7 +423,7 @@ mod tests {
         for (label, cd0) in [("signal", &cd0_signal), ("noise", &cd0_noise)] {
             for i in [-10_i32, -3, 0, 5, 12, 1590, 1605] {
                 let expected = fine_sync_power_signed_reference(cd0, i);
-                let actual = fine_sync_power_signed(cd0, i, &ref_table, None);
+                let actual = fine_sync_power_signed(cd0, i, &ref_table, None, cd0.len() as i32);
                 assert_eq!(
                     expected, actual,
                     "{label} i={i}: table-lookup diverged from per-sample reference"
@@ -422,7 +490,8 @@ mod tests {
             let tweak = build_tweak(delf);
             for i in [-10_i32, -3, 0, 5, 12] {
                 let expected = fine_sync_power_signed_via_data_shift_reference(&cd0, i, delf);
-                let actual = fine_sync_power_signed(&cd0, i, &ref_table, Some(&tweak));
+                let actual =
+                    fine_sync_power_signed(&cd0, i, &ref_table, Some(&tweak), cd0.len() as i32);
                 let denom = expected.max(1.0);
                 let rel_err = (actual - expected).abs() / denom;
                 assert!(

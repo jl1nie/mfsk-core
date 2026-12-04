@@ -753,9 +753,9 @@ fn recompute_snr_xsnr2(freq_hz: f32, xsig: f32, sbase: &[f32], df: f32) -> f32 {
 /// different SNR for the same signal depending on which entry point it
 /// called.
 #[cfg(feature = "fft-rustfft")]
-pub(crate) fn compute_xsig_wsjtx(
+pub(crate) fn compute_xsig_wsjtx<S: crate::engine::source::AudioSample>(
     result: &DecodeResult,
-    audio: &[i16],
+    audio: &[S],
     fft_cache: Option<&[Complex<f32>]>,
 ) -> (f32, u32) {
     let _stage = crate::ft8::stage_timing::scope(crate::ft8::stage_timing::Stage::Xsnr);
@@ -1473,6 +1473,24 @@ pub struct LowMem {
     /// together: the heap of stage 3 is this many times 25.6 KB, and the audio is read
     /// `ceil(max_cand / group)` times.
     pub group: usize,
+    /// The fine sync's form: the boards' ([`FineMode::Plain`], the default) or the experiment's two steps toward `ft8b.f90` (#780).
+    pub fine: FineMode,
+}
+
+/// The fine sync of the low-memory candidate loop: what [`decode_block_low_mem`] does between the coarse search and the LLRs. An experiment
+/// (#780, `docs/notes/FT8_REPLY_TIMELINE.md` section 7.4): `ft8b.f90`'s `NP2=2812` and its stage 3 were ported on the host faithful path; whether they move the boards'
+/// `decode_block_low_mem` (`old-s3-flow`, deprecated) is measured with this, the default being what the boards ship.
+#[cfg_attr(not(feature = "internal-testing"), allow(dead_code))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FineMode {
+    /// `fine_refine_3stage` (`NP2` = the buffer's 3200, stage 3 on the old baseband with a tweaked reference) and the symbol fill without a bound.
+    #[default]
+    Plain,
+    /// `NP2=2812` in the fine sync and in the symbol fill (a window reaching sample 2812 is zero); stage 3 as `Plain`.
+    Np2,
+    /// `Np2`, and stage 3 on the baseband built again at the refined frequency (a second read of the audio per refined candidate): `ft8b.f90`.
+    Np2Redown,
 }
 
 #[cfg_attr(not(feature = "internal-testing"), allow(dead_code))]
@@ -1482,7 +1500,14 @@ impl LowMem {
         Self {
             coarse_bands,
             group,
+            fine: FineMode::Plain,
         }
+    }
+
+    /// The same with the fine sync's form `fine`.
+    pub const fn with_fine(mut self, fine: FineMode) -> Self {
+        self.fine = fine;
+        self
     }
 }
 
@@ -1491,6 +1516,7 @@ impl Default for LowMem {
         Self {
             coarse_bands: 4,
             group: 4,
+            fine: FineMode::Plain,
         }
     }
 }
@@ -1556,6 +1582,7 @@ pub fn decode_block_low_mem<A: crate::engine::source::PcmSource>(
         mem.group,
         depth,
         DEFAULT_BP_MAX_ITER,
+        mem.fine,
         |freqs| build_group(&filters, src, freqs),
     )
 }
@@ -1571,13 +1598,16 @@ pub(super) fn decode_from_basebands<B>(
     group: usize,
     depth: DecodeDepth,
     bp_max_iter: u32,
+    fine: FineMode,
     mut build: B,
 ) -> Vec<DecodeResult>
 where
     B: FnMut(&[f32]) -> Vec<super::cd0_fir::Cd0>,
 {
     use super::cd0_fir::fill_from_cd0;
-    use crate::ft8::refine_fine::fine_refine_3stage;
+    use crate::ft8::refine_fine::{
+        NP2_WSJTX, fine_refine_3stage, fine_refine_3stage_np2, fine_refine_3stage_redownsample,
+    };
 
     let mut bp_scratch =
         crate::fec::ldpc::bp::BpScratch::<crate::fec::ldpc::params::Ldpc174_91Params, LlrT>::new();
@@ -1593,7 +1623,33 @@ where
         // then moved to the refined frequency, as a mixer there would have made it
         let mut refined: Vec<SyncCandidate> = Vec::with_capacity(group.len());
         for ((cand, _), cd0) in group.iter().zip(basebands.iter_mut()) {
-            let r = fine_refine_3stage(&cd0.cd0, cand.dt_sec);
+            let r = match fine {
+                FineMode::Plain => fine_refine_3stage(&cd0.cd0, cand.dt_sec),
+                FineMode::Np2 => fine_refine_3stage_np2(&cd0.cd0, cand.dt_sec),
+                FineMode::Np2Redown => {
+                    // stage 3 on the baseband built again at the refined frequency, which then is the one decoded from
+                    let mut rebuilt: Option<super::cd0_fir::Cd0> = None;
+                    let r = fine_refine_3stage_redownsample(&cd0.cd0, cand.dt_sec, |delf| {
+                        let b = build(&[cand.freq_hz + delf])
+                            .into_iter()
+                            .next()
+                            .expect("one baseband");
+                        let v = b.cd0.clone();
+                        rebuilt = Some(b);
+                        v
+                    });
+                    if let Some(b) = rebuilt {
+                        *cd0 = b;
+                        refined.push(SyncCandidate {
+                            freq_hz: cand.freq_hz + r.delf_hz,
+                            dt_sec: r.dt_sec,
+                            score: cand.score,
+                        });
+                        continue;
+                    }
+                    r
+                }
+            };
             cd0.shift_freq(r.delf_hz);
             refined.push(SyncCandidate {
                 freq_hz: cand.freq_hz + r.delf_hz,
@@ -1615,7 +1671,14 @@ where
                     .iter()
                     .position(|c| c.freq_hz == cand.freq_hz && c.dt_sec == cand.dt_sec)
                 {
-                    fill_from_cd0(filters, cs, &basebands[i], cand.dt_sec, mask);
+                    fill_from_cd0(
+                        filters,
+                        cs,
+                        &basebands[i],
+                        cand.dt_sec,
+                        mask,
+                        (fine != FineMode::Plain).then_some(i64::from(NP2_WSJTX)),
+                    );
                 }
             },
             None,

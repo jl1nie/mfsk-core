@@ -124,7 +124,10 @@ impl DownsampleCfg {
 /// [`downsample_cached`] reuse it across all candidate frequencies, which is
 /// the expensive operation amortised by `crate::ft8::decode::process_candidate`.
 #[inline]
-pub fn build_fft_cache(audio: &[i16], cfg: &DownsampleCfg) -> Vec<Complex<f32>> {
+pub fn build_fft_cache<S: crate::engine::source::AudioSample>(
+    audio: &[S],
+    cfg: &DownsampleCfg,
+) -> Vec<Complex<f32>> {
     // The input is real, so the transform is a real-input FFT (half the work), as
     // `ft8_downsample.f90` (`four2a(cx,NFFT1,1,-1,0)`) and its FT4 / FST4 siblings do it; this
     // crate ran a complex FFT of the zero-imaginary signal until #761. The values differ from
@@ -134,7 +137,7 @@ pub fn build_fft_cache(audio: &[i16], cfg: &DownsampleCfg) -> Vec<Complex<f32>> 
     let n = cfg.fft1_size;
     let mut input: Vec<f32> = audio
         .iter()
-        .map(|&s| s as f32)
+        .map(|&s| s.to_f32())
         .chain(iter::repeat(0.0))
         .take(n)
         .collect();

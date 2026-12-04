@@ -452,7 +452,9 @@ pub mod __internal {
     /// `hosttest/embedded-host` and the crate's tests reach it here. No semver.
     #[cfg(all(feature = "ft8", any(feature = "fft-rustfft", feature = "fft-extern")))]
     pub mod ft8_low_mem {
-        pub use crate::ft8::decode_block::process_candidates::{LowMem, decode_block_low_mem};
+        pub use crate::ft8::decode_block::process_candidates::{
+            FineMode, LowMem, decode_block_low_mem,
+        };
     }
     /// `engine::protocol` items reopened for the same tests.
     pub mod protocol {

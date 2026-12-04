@@ -473,3 +473,8 @@ required-features = ["cells-flow"]
 [[example]]
 name              = "ap_busy_cells"
 required-features = ["cells-ap"]
+
+# The boards' low-memory decode against `jt9`, with the fine sync of `ft8b.f90` ported step by step (#780): docs/notes/FT8_REPLY_TIMELINE.md section 7.4.
+[[example]]
+name              = "block_sweep"
+required-features = ["internal-testing"]
