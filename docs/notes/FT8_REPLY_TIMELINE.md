@@ -492,6 +492,52 @@ AP pass included, is done **15.15 s into the period at the latest**: 0.35 s of t
 How to repeat it: `pi3_sic_split [passes] <wavs>` for 8.1; for 8.2 the wavs with the samples after T zeroed, `pi3_sweep cells:p0_late`; for 8.3 `pi3_stream sic=T <wavs>` (`cells-ap` build, as section 6),
 scored against `ft8_lib_jt9_beta6.tsv` as in section 7.
 
+### 8.8 Why the cells flow's SIC gained half of the faithful one's, and two fixes (host and Pi Zero 2 W, 60 slots; measured 2026-12-04)
+
+The 60 slots, `jt9`'s 1 458 messages. The faithful pipeline's first pass finds 1 013 and its SIC brings it to 1 457 (+444); the cells flow's first pass 994 and its SIC (4 passes, OSD)
+1 217 (+223). Taken apart (tools not kept: each pass's residual made one way and decoded another):
+
+- **The 12 -> 8 kHz resampler** (`resample_to_8k`): a low-pass then linear interpolation. At 3 : 2 every other sample is the mean of two neighbours, an image of each signal at
+  `4 000 - f` (-20 dB for one at 2.5 kHz) that no subtraction at 8 kHz removes. A windowed sinc in its place took the first pass 994 -> 1 031. Now a polyphase low-pass (60 dB,
+  the old filter's delay kept: DTs unchanged): `p0_window` 978 -> 1 012, 2 passes with the OSD 1 203 -> 1 239, 4 passes 1 217 -> 1 255; `pi3_stream` on the Pi 1 219 -> 1 253 (twice).
+  **48 kHz audio taken to 8 kHz (6 : 1) never had the images**: the same slots raised to 48 kHz by a windowed sinc and brought down through the library give 1 009 / 1 240
+  (`LinearResamplerI16To8k` from 48 kHz: 1 003 / 1 233). So the 8 kHz flow measured on 12 kHz WAVs was 3 % under itself; a 48 kHz card is not affected. **The CoreS3 is**: it takes
+  the IC-705's 12 kHz UAC stream to 8 kHz with `LinearResamplerI16To8k` (`m5stack-cores3-app/src/cells_pipeline.rs`), which still interpolates (only the batch `resample_to_8k` changed,
+  and only from 12 kHz).
+- **The subtraction** (with the resampler fixed): the residual made the faithful way (12 kHz, `subtractft8`) and decoded by the cells flow reaches 1 310 after three passes; the cells
+  flow's own 1 255. The streamed subtraction fits every signal's amplitude on the input, so signals sharing tones take each other's energy; fitted in turn the second one comes out
+  10 dB deeper (-15.3 -> -25.5 dB, `signals_sharing_tones_come_out_deeper_fitted_in_turn`); the decoder's start is 2-4.6 ms rms off (`ft8sim`, one station at +20 dB:
+  the depth at the true start is 2-8 dB more). The frequency's refinement changed nothing (+-2).
+- **The detection on a residual**: on the same residual (the faithful single pass's 1 016 subtracted the faithful way) the faithful single pass finds 348 more, the cells flow 310 (30
+  or 300 candidates alike); every one the cells flow misses (-27..-12 dB mostly) had a candidate (median rank 8): the decode, not the search. Not pursued.
+- **What `sic_early` adds over plain passes**: the faithful subtraction and decoder iterated give 1 392; `sic_early` 1 457. Not pursued.
+
+**The whole-slot subtraction** (`SicScratch::whole_slot`, `SicOptions::with_whole_slot`; off by default, the board streams): the slot in memory, the signals fitted in turn where
+they are within 200 Hz (farther ones together: a round is one `ResidualSource` over its span, the span from a whole number of half symbols), the residual kept from pass to pass, the
+start of a decode at +10 dB or more refined from the slot's audio (the fitted power at the start and 2.5 ms either side and the parabola's vertex). Host, `p0_window`:
+
+| | 2 passes | 4 passes | extras (`jt9` lacks) |
+|---|---|---|---|
+| streamed | 1 217 | 1 231 | 17 |
+| in turn, every signal | 1 228 | | 20 |
+| in turn, +10 dB refined | 1 246 | 1 274 | 20 |
+| **rounds by 200 Hz, +10 dB refined (shipped)** | **1 242** | **1 264** | 19 |
+
+Overlap width: 60 / 100 / 200 / 400 Hz / every signal in turn 1 236 / 1 236 / 1 242 / 1 243 / 1 246; refinement from +10 / 0 / every decode 1 246 / 1 246 / 1 243. The extras it adds
+are QSOs the neighbouring slots carry (`UA9SIX GM0LIR R-07` answering `GM0LIR UA9SIX -09` a slot before; `R8AU EA3YE JN11`, `JO1LVZ PD1PDR JO21`, `LU5HA UA9TK R-20` repeating). On the
+Pi Zero 2 W (`pi3_stream sic=14.0 osd=inline`, `PI3_INC=1`, one core, twice each, identical):
+
+| | decodes | SIC backlog median / p90 / max | after the slot's end median / max |
+|---|---|---|---|
+| streamed | 1 253 | 419 / 482 / 523 ms | 35.2 / 97.2 ms |
+| in turn, no refinement | 1 270 | 498 / 561 / 646 ms | 35.2 / 97.3 ms |
+| in turn, +10 dB refined | 1 279 | 532 / 589 / 630 ms | 35.2 / 97.4 ms |
+| **rounds by 200 Hz, +10 dB refined** | **1 275** | **467 / 520 / 598 ms** | 35.1 / 97.1 ms |
+
+The SIC starts at 14.0 s; its worst case is done 0.40 s before the slot's end (0.48 s streamed). On ft8_lib's 38 busy recordings (vendored; `cells_whole_slot_busy`, 4 passes): 903 -> 938 of
+`jt9`'s 1 056, one `jt9` decode lost (`test_19` `UY7IV SQ9JJR JO90`), 3 decodes `jt9` lacks that only the whole slot makes, each a QSO the corpus carries elsewhere. `mfsk-serve`'s FT8 `slot_sic` runs it. On `qso3_busy` alone nothing moved (13 of
+`jt9`'s 21 with 2 passes, 14 with 4, before and after both fixes): what it misses is the detection above.
+
 ## 9. Not measured
 
 - **E**, the encode time on the Pi. **L**, the output chain: the Pi's USB audio to the IC-705 and its VOX turnaround (no IC-705 was on the Pi).

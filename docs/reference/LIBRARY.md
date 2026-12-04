@@ -3005,7 +3005,8 @@ and differ only in which inner steps they enable:
   and `merge_cells_parts` merges the parts into the list `coarse_sync_gated_cells` returns, **bit for bit for any split** (two cores, half each); `candidate_ready` says whether every row a decode of a candidate
   reads is written (the early / late split of an emit before the slot's tail). **Resampling**: `resample_to_8k` and `LinearResamplerI16To8k` take `src_rate` to 8 kHz with a Kaiser low-pass (pass 3 200 Hz, stop 4 000 Hz, 40 dB;
   about 135 taps at 48 kHz, evaluated once per output); the 12 kHz functions are unchanged to the sample. Measured: the 22 recordings through 12 -> 48 -> 8 kHz decode 225 / 285 of `jt9`'s 402 at
-  15 / 30 candidates (the 12 -> 8 kHz model that preceded it: 226 / 286). These pieces run on the CoreS3 (`embedded-poc/m5stack-cores3-app`) and, as a measurement, on an RP2350 (a Cortex-M33 under QEMU,
+  15 / 30 candidates (the 12 -> 8 kHz model that preceded it: 226 / 286). From 12 kHz, `resample_to_8k` uses a polyphase low-pass (up 2, 60 dB, down 3) instead of the interpolation, which put an image of each
+  signal at `4 000 - f` (since 2026-12-04; `docs/notes/FT8_REPLY_TIMELINE.md` section 8.8); `LinearResamplerI16To8k` still interpolates: from 48 kHz (6 : 1) that reads one sample an output, from 12 kHz (the CoreS3's UAC stream) it keeps the images. These pieces run on the CoreS3 (`embedded-poc/m5stack-cores3-app`) and, as a measurement, on an RP2350 (a Cortex-M33 under QEMU,
   `embedded-poc/rp2350-qemu`).
 * **The presets and the rest of the flow** (`fixed-point` = `cells-flow` + `cells-ap`, `Hz8000`): `CellsOptions::{p0_window(), p0_late()}` (+ `with_max_cand`, `OsdOptions`, `SicOptions`) are the two P0 presets, the **window path**
   (30 candidates, the BP staircase, an OSD deferred and capped at 6) and the **late path** (the same with two subtraction passes), and `decode_block_cells_with(audio, Ft8Rate, &GatedSearch, &options)` runs one over a slot's

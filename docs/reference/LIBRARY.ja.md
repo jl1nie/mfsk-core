@@ -2837,7 +2837,8 @@ FT8 モジュールは共有パイプラインの上に並列のエントリ群�
   `merge_cells_parts` が各部分を `coarse_sync_gated_cells` の返す一覧に統合する。**どんな分割でもビット単位で同一** (2 コアで半分ずつ)。`candidate_ready` は、候補の復号が読む行がすべて書かれているかを返す
   (スロット末尾より前の emit の、早い / 遅いの振り分け)。**リサンプル**: `resample_to_8k` と `LinearResamplerI16To8k` は `src_rate` を 8 kHz にする。Kaiser 低域通過 (通過 3,200 Hz、阻止 4,000 Hz、40 dB。
   48 kHz で約 135 タップ、出力ごとに 1 回評価)。12 kHz の関数はサンプル単位で変わらない。測定: 22 録音を 12 → 48 → 8 kHz に通すと、15 / 30 候補で `jt9` の 402 件中 225 / 285 を復号する
-  (それ以前の 12 → 8 kHz モデルは 226 / 286)。CoreS3 (`embedded-poc/m5stack-cores3-app`) と、測定として RP2350 (QEMU 上の Cortex-M33、`embedded-poc/rp2350-qemu`) で動いている。
+  (それ以前の 12 → 8 kHz モデルは 226 / 286)。12 kHz からの `resample_to_8k` は、補間の代わりにポリフェーズ低域通過 (2 倍に上げ、60 dB、3 分の 1 に下げる) を使う。補間は各信号の像を
+  `4 000 - f` に作っていた (2026-12-04 から。`docs/notes/FT8_REPLY_TIMELINE.md` の 8.8 節)。`LinearResamplerI16To8k` は今も補間する。48 kHz から (6 : 1) なら出力ごとに 1 サンプルを読むだけだが、12 kHz から (CoreS3 の UAC ストリーム) では像が残る。CoreS3 (`embedded-poc/m5stack-cores3-app`) と、測定として RP2350 (QEMU 上の Cortex-M33、`embedded-poc/rp2350-qemu`) で動いている。
 * **プリセットと流れの残り** (`fixed-point` = `cells-flow` + `cells-ap`、`Hz8000`): `CellsOptions::{p0_window(), p0_late()}` (+ `with_max_cand`、`OsdOptions`、`SicOptions`) が 2 つの P0 プリセットで、**window path** (候補 30、BP の段階的な試行、後回しで上限 6 の OSD) と
   **late path** (同じ流れに引き算 2 回) です。`decode_block_cells_with(audio, Ft8Rate, &GatedSearch, &options)` は、スロットの音声に対して 1 回の呼び出しでどちらかを走らせます (ホスト向けの便利関数: 帯域全体のストアを作るので、マイコンのメモリの形ではありません)。
   ファームは部品を直接呼びます: `CellsProducer::{new, advance, finish, restart, store}` が音声の到着に合わせて行を作り、**`advance_window(&window, first)` / `finish_window` / `first_needed()` はスロットのスライディングウィンドウだけを受け取ります** (行のペアは 8 kHz で 3 200 サンプルを読み、

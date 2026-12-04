@@ -23,7 +23,7 @@ const TARGET_PEAK: i32 = 4096;
 /// The most the gain doubles.
 const MAX_SHIFT: u32 = 8;
 
-/// The left shift that brings a slot peak of `peak_abs` to [`TARGET_PEAK`] (at most 8 doublings; none for a louder slot).
+/// The left shift that brings a slot peak of `peak_abs` to `TARGET_PEAK` (at most 8 doublings; none for a louder slot).
 pub fn ft4_gain_shift_for_peak(peak_abs: i32) -> u32 {
     let mut shift = 0;
     while (peak_abs.max(1) << shift) < TARGET_PEAK && shift < MAX_SHIFT {

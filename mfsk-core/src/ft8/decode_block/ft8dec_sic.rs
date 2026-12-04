@@ -395,6 +395,8 @@ pub struct SicScratch<'a> {
     raw: &'a mut [i16],
     gidx: &'a mut [u8],
     st: &'a mut [SigState],
+    /// [`SicScratch::whole_slot`]'s threshold: `None` streams (the board's way).
+    whole: Option<f32>,
 }
 
 /// Signals a flow of `passes` passes with `max_cand` candidates decodes at most (`SicStorage` must hold that many): the first pass's candidates and each later
@@ -436,7 +438,19 @@ impl<'a> SicScratch<'a> {
             raw,
             gidx,
             st,
+            whole: None,
         }
+    }
+
+    /// The subtraction **over the whole slot in memory** instead of streamed (a host's, a Pi's: one more copy of the slot, 240 KB at 8 kHz): each pass subtracts
+    /// the signals **one at a time**, each fitted on what the ones before it left (`subtractft8.f90`'s order; the streamed one fits every signal on the input,
+    /// so overlapping signals bias each other's amplitudes), and a decode at `refine_min_snr_db` or more (`None`: none) gets its frame start refined first from
+    /// the slot's audio (the fitted power at the start and 2.5 ms either side, and the parabola's vertex). Measured on the 60 real slots (`docs/notes/FT8_REPLY_TIMELINE.md` section 8.8; `jt9`'s 1 458):
+    /// `p0_window` with 2 passes 1 217 -> 1 242, with 4 passes 1 231 -> 1 264 (17 -> 19 decodes `jt9` lacks, each a QSO the neighbouring slots carry); on a Pi Zero 2 W in
+    /// the stream (`pi3_stream sic=14.0 osd=inline`, one core) 1 253 -> 1 275, the SIC's backlog +48 ms at the median (419 -> 467 ms), the tail unchanged.
+    pub fn whole_slot(mut self, refine_min_snr_db: Option<f32>) -> Self {
+        self.whole = Some(refine_min_snr_db.unwrap_or(f32::INFINITY));
+        self
     }
 }
 
@@ -461,6 +475,7 @@ impl SicStorage {
             raw: &mut self.raw,
             gidx: &mut self.gidx,
             st: &mut self.st,
+            whole: None,
         }
     }
 }
@@ -606,11 +621,11 @@ const NEAR_CELLS: usize = 18;
 
 /// The FT8 flow of the S3 at 8 kHz from the half-dB cells **with `ft8dec`'s subtraction passes**: pass 0 is [`decode_block_cells`](super::decode_block_cells)'s
 /// (the search of `search`, the first `max_cand` candidates at their grid place, the retry at the estimated place); then, up to `passes` in all, each pass
-/// subtracts every signal decoded so far from the audio **as it is read** ([`ResidualSource`]: no copy of the slot, a ring of 8 192 samples), makes the
+/// subtracts every signal decoded so far from the audio **as it is read** (`ResidualSource`: no copy of the slot, a ring of 8 192 samples), makes the
 /// cells of the residual, and searches and decodes **only the carriers within +-18 cells of the signals the previous pass added** (`ft8dec.c` 984-1010,
 /// `round_` 830-911), at most `max_cand / 2` candidates (8 at least; a divergence from `ft8dec`) with `ft8dec`'s hard-sync minimum of 7 (`PASS_CAND_DIV`, `PASS_MIN_HS`); it stops when a pass adds nothing. `None` unless `rate.coarse_ft8lib()` (`Hz8000`, `fixed-point`). `passes` 1 is pass 0 alone.
 ///
-/// Every decode reports the place of [`View::refine`] (`ft8dec.c` 874-882: the parabola on the energy of its 79 tones, the time through `tcal`), finer than
+/// Every decode reports the place of `View::refine` (`ft8dec.c` 874-882: the parabola on the energy of its 79 tones, the time through `tcal`), finer than
 /// the grid's. **A deliberate divergence from WSJT-X** (the subtraction, the passes) and from `ft8dec` (the staircase after the spectra is the library's, as
 /// in [`decode_block_cells`](super::decode_block_cells)). `snr_db` is [`SnrBaseline`](super::SnrBaseline)'s (against `jt9`'s: mean 0, SD 2.1 dB **in-sample**, OSD off). Peak memory: the cells of one pass (172 KB at 200-3000 Hz), the ring
 /// and the signals' states (about 40 KB), the spectra of one candidate.
@@ -789,6 +804,7 @@ pub fn sic_passes_with_known<A: PcmSource>(
     let mut known = known;
     let mut sigs: Vec<SubSig> = Vec::new();
 
+    let whole = scratch.whole;
     // pass 0
     round(cells, cands, max_cand, &mut known);
     // the noise floor of the slot, from the complete cells of the first pass (the later passes overwrite the store with a residual)
@@ -803,27 +819,51 @@ pub fn sic_passes_with_known<A: PcmSource>(
         nstep,
         fs,
     );
+    if let Some(thr) = whole {
+        refine_places(src, &known, 0, &mut sigs, fs, thr);
+    }
 
     // the slot's gain, from the audio (read only if a later pass needs it): the residual's peak is not above it, and a residual is not read for it
     let gain = (passes > 1).then(|| cell_spectrogram_gain(src));
     let mut new_from = 0usize;
+    // the whole-slot mode's residual, kept from pass to pass: each pass subtracts only the signals added since (`resid_done` of `sigs` are out of it)
+    let (mut resid, mut resid_done): (Vec<i16>, usize) = (Vec::new(), 0);
     for _ in 1..passes {
         if sigs.len() == new_from {
             break; // the last pass added nothing
         }
         let near: Vec<f32> = sigs[new_from..].iter().map(|s| s.f0).collect();
         let before = sigs.len();
-        let mut residual = ResidualSource::new(src, rate, &mut sigs, scratch);
-        let cands = search_near_into(
-            &mut residual,
-            rate,
-            search,
-            gain.expect("passes > 1"),
-            &near,
-            NEAR_CELLS,
-            cells,
-        );
-        residual.finish();
+        let cands = if whole.is_some() {
+            if resid.is_empty() {
+                resid = vec![0i16; src.len()];
+                src.read(0, &mut resid);
+            }
+            subtract_in_turn(&mut resid, rate, &mut sigs[resid_done..], scratch);
+            resid_done = sigs.len();
+            search_near_into(
+                &mut SliceSource(&resid),
+                rate,
+                search,
+                gain.expect("passes > 1"),
+                &near,
+                NEAR_CELLS,
+                cells,
+            )
+        } else {
+            let mut residual = ResidualSource::new(src, rate, &mut sigs, scratch);
+            let cands = search_near_into(
+                &mut residual,
+                rate,
+                search,
+                gain.expect("passes > 1"),
+                &near,
+                NEAR_CELLS,
+                cells,
+            );
+            residual.finish();
+            cands
+        };
         // `ft8dec.c` 857-862: a candidate farther than 9 bins (56.25 Hz) from every new signal is skipped, with the frequencies as corrected by the pass: the
         // mask of `search_near` is made before the correction (under 0.78 Hz) and keeps the +-18 cells inclusive, which can reach 57.8 Hz
         let cands: Vec<_> = cands
@@ -843,12 +883,153 @@ pub fn sic_passes_with_known<A: PcmSource>(
             (max_cand / PASS_CAND_DIV).max(PASS_CAND_MIN).min(max_cand),
             &mut known,
         );
+        let sig_from = sigs.len();
         add_signals(
             &mut known, first_new, &view, &base, &mut sigs, df, nstep, fs,
         );
+        if let Some(thr) = whole {
+            refine_places(src, &known[first_new..], sig_from, &mut sigs, fs, thr);
+        }
         new_from = before;
     }
     known.into_iter().map(|f| f.res).collect()
+}
+
+/// `sigs` subtracted from `audio` in place **in their order where they overlap**: each signal is fitted on what the earlier signals within [`OVERLAP_HZ`] of it
+/// left. Signals farther apart than that do not bias each other's fit (their references are orthogonal over a symbol), so they are taken together: signal `i`
+/// goes in round `1 + ` the latest round of an earlier signal it overlaps (0 if none), and each round is one [`ResidualSource`] over the span its signals
+/// cover, from a whole number of half symbols (the chunks fall where they fall over the whole slot: from elsewhere 5 of the 60 slots' decodes moved). A
+/// round's frequencies are corrected by its source's `finish`, as the streamed pass corrects them all. Rounds in a slot: the depth of the overlap (a few),
+/// not the number of signals.
+fn subtract_in_turn(
+    audio: &mut [i16],
+    rate: Ft8Rate,
+    sigs: &mut [SubSig],
+    scratch: &mut SicScratch<'_>,
+) {
+    const CHUNK: usize = 3072;
+    let nsps = rate.nsps() as i64;
+    let half = nsps / 2;
+    let mut round = vec![0usize; sigs.len()];
+    for i in 0..sigs.len() {
+        round[i] = (0..i)
+            .filter(|&j| (sigs[j].f0 - sigs[i].f0).abs() < OVERLAP_HZ)
+            .map(|j| round[j] + 1)
+            .max()
+            .unwrap_or(0);
+    }
+    let rounds = round.iter().max().map_or(0, |r| r + 1);
+    let mut group: Vec<SubSig> = Vec::new();
+    let mut out = Vec::new();
+    for r in 0..rounds {
+        group.clear();
+        group.extend(
+            sigs.iter()
+                .zip(&round)
+                .filter(|(_, g)| **g == r)
+                .map(|(s, _)| s.clone()),
+        );
+        let first = group.iter().map(|s| s.t0).min().unwrap_or(0);
+        let last = group.iter().map(|s| s.t0).max().unwrap_or(0);
+        let lo = ((first - nsps).div_euclid(half) * half).clamp(0, audio.len() as i64) as usize;
+        let hi = (last + (NN as i64 + 1) * nsps).clamp(0, audio.len() as i64) as usize;
+        if hi <= lo {
+            continue;
+        }
+        for s in group.iter_mut() {
+            s.t0 -= lo as i64;
+        }
+        out.clear();
+        out.resize(hi - lo, 0i16);
+        {
+            let mut inner = SliceSource(&audio[lo..hi]);
+            let mut src = ResidualSource::new(&mut inner, rate, &mut group, scratch);
+            for (k, c) in out.chunks_mut(CHUNK).enumerate() {
+                src.read((k * CHUNK) as i64, c);
+            }
+            src.finish();
+        }
+        audio[lo..hi].copy_from_slice(&out);
+        for (s, g) in sigs
+            .iter_mut()
+            .zip(&round)
+            .filter(|(_, g)| **g == r)
+            .map(|(s, _)| s)
+            .zip(&group)
+        {
+            s.f0 = g.f0;
+        }
+    }
+}
+
+/// Carriers closer than this are fitted one after the other by [`subtract_in_turn`]. Their tones span 50 Hz (8 of 6.25 Hz), but the 60 slots
+/// (2 passes, +10 dB refined) gave 1 236 at 60 Hz, 1 236 at 100, 1 242 at 200, 1 243 at 400 and 1 246 in turn for every signal: 200 Hz.
+const OVERLAP_HZ: f32 = 200.0;
+
+/// The fitted power of a frame whose symbol 0 starts at `x[at]`: the sum over the 79 symbols of `|sum_n x e^{-j w_k n}|^2`, `w_k` the symbol's tone
+/// (no GFSK shaping: the peak, not the depth, is what is wanted).
+fn frame_power(x: &[i16], at: usize, f0: f32, tones: &[u8; NN], fs: f32, nsps: usize) -> f64 {
+    let mut p = 0.0f64;
+    for (k, &t) in tones.iter().enumerate() {
+        // a phasor in f32 over one symbol (1 280 steps at 8 kHz: its length drifts by under 1e-4)
+        let w = core::f32::consts::TAU * (f0 + TONE_HZ * f32::from(t)) / fs;
+        let (cr, ci) = (crate::engine::trig::cosf(w), -crate::engine::trig::sinf(w));
+        let (mut zr, mut zi, mut ar, mut ai) = (1.0f32, 0.0f32, 0.0f32, 0.0f32);
+        for &v in x.iter().skip(at + k * nsps).take(nsps) {
+            let v = f32::from(v);
+            ar += v * zr;
+            ai += v * zi;
+            let nr = zr * cr - zi * ci;
+            zi = zr * ci + zi * cr;
+            zr = nr;
+        }
+        p += f64::from(ar * ar + ai * ai);
+    }
+    p
+}
+
+/// `sigs[sig_from + i]` refined ([`refine_one`]) for each `known[i]` at `thr` dB or more.
+fn refine_places<A: PcmSource>(
+    src: &mut A,
+    known: &[Found],
+    sig_from: usize,
+    sigs: &mut [SubSig],
+    fs: f32,
+    thr: f32,
+) {
+    for (i, f) in known.iter().enumerate() {
+        if f.res.snr_db >= thr {
+            refine_one(src, &mut sigs[sig_from + i], fs);
+        }
+    }
+}
+
+/// A signal's frame start from the slot's audio: [`frame_power`] at the decode's place and 2.5 ms either side, and at the vertex of the parabola through the
+/// three (within 7.5 ms); the best of the four. The place `View::refine` gives is 2-4.6 ms rms off on one station a slot (`ft8sim`, +20 dB, AWGN to CCIR poor),
+/// which leaves the subtraction 2-8 dB shallower than at the true place.
+fn refine_one<A: PcmSource>(src: &mut A, sg: &mut SubSig, fs: f32) {
+    let nsps = (fs * 0.16) as usize;
+    let h = (fs * 0.0025) as i64;
+    let mut buf = vec![0i16; NN * nsps + 6 * h as usize];
+    src.read(sg.t0 - 3 * h, &mut buf);
+    let pw = |d: i64| frame_power(&buf, (3 * h + d) as usize, sg.f0, &sg.tones, fs, nsps);
+    let (em, e0, ep) = (pw(-h), pw(0), pw(h));
+    let mut best = [(-h, em), (0, e0), (h, ep)]
+        .into_iter()
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap_or((0, e0));
+    let curv = em - 2.0 * e0 + ep;
+    if curv < 0.0 {
+        let v = ((0.5 * (em - ep) / curv) * h as f64).round() as i64;
+        let v = v.clamp(-3 * h, 3 * h);
+        if v != -h && v != 0 && v != h {
+            let ev = pw(v);
+            if ev > best.1 {
+                best = (v, ev);
+            }
+        }
+    }
+    sg.t0 += best.0;
 }
 
 /// For each decode from `from` on: its place by [`View::refine`] (the decode reports it) and a [`SubSig`] for the next pass's subtraction.
@@ -1195,6 +1376,50 @@ mod tests {
         // and with no signals the audio is served as it is
         let same = residual(&a, &[], 1000);
         assert_eq!(same, a);
+    }
+
+    /// Two signals sharing tones (12.5 Hz apart, overlapping in time, the second 12 dB under the first), both at their true places: fitted together on the input
+    /// (the streamed pass) each signal's amplitude takes some of the other's energy; fitted in turn ([`subtract_in_turn`]: the second on what the first left)
+    /// they come out deeper. **Fails if** the in-turn residual is not 6 dB under the joint one, or a round is not subtracted (the second signal alone left).
+    #[test]
+    fn signals_sharing_tones_come_out_deeper_fitted_in_turn() {
+        let (a, sigs) = slot(&[
+            ("CQ", "K1ABC", "FN42", 1500.0, 0.3, 8000),
+            ("K1ABC", "W9XYZ", "-12", 1512.5, 0.42, 2000),
+        ]);
+        let joint = residual(&a, &sigs, 3072);
+        let mut turn = a.clone();
+        let mut s2 = sigs.clone();
+        let mut storage = SicStorage::new(Ft8Rate::Hz8000, 2);
+        subtract_in_turn(&mut turn, Ft8Rate::Hz8000, &mut s2, &mut storage.scratch());
+        let (lj, lt) = (
+            left_db(&a, &joint, sigs[0].t0),
+            left_db(&a, &turn, sigs[0].t0),
+        );
+        std::println!("joint {lj:.1} dB, in turn {lt:.1} dB");
+        assert!(lt < lj - 6.0, "in turn {lt:.1} dB, joint {lj:.1} dB");
+        // the two are in different rounds (12.5 Hz apart), and both are out
+        assert!(lt < -25.0, "in turn {lt:.1} dB");
+    }
+
+    /// [`refine_one`] brings a start given 2.5 ms (20 samples) early or 3.75 ms late back to within 4 samples (0.5 ms) of the true one, on a clean signal
+    /// and beside a neighbour sharing its tones. **Fails if** the fitted power or the parabola's vertex is wrong (a sign: the start would move away).
+    #[test]
+    fn refine_one_finds_the_start() {
+        let (a, sigs) = slot(&[
+            ("CQ", "K1ABC", "FN42", 1500.0, 0.3, 8000),
+            ("K1ABC", "W9XYZ", "-12", 1512.5, 0.42, 4000),
+        ]);
+        for off in [-20i64, 30] {
+            let mut sg = sigs[0].clone();
+            sg.t0 += off;
+            refine_one(&mut SliceSource(&a), &mut sg, FS as f32);
+            assert!(
+                (sg.t0 - sigs[0].t0).abs() <= 4,
+                "given {off} samples off: {} off",
+                sg.t0 - sigs[0].t0
+            );
+        }
     }
 
     /// The residual does not depend on how it is read: chunks of 100, 777 and 3 072 samples give the same samples. **Fails if** a sample is served

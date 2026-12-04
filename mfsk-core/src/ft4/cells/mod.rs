@@ -8,7 +8,7 @@
 //! carrier and the start come from a 2-D search over the cells (the four Costas blocks scored on 0.5 dB rows, a row every half
 //! symbol), are refined by a direct DFT of the 16 sync symbols, and the 103 symbols' spectra are a direct DFT of the audio at
 //! the refined start and carrier, with the baseband path's phase reference. What it does after that is the decoder's
-//! ([`decode_cs_ladder`](crate::engine::pipeline::decode_cs_ladder): LLR staircase, BP, OSD), unchanged. It exists because on
+//! (`engine::pipeline::decode_cs_ladder`: LLR staircase, BP, OSD), unchanged. It exists because on
 //! a CoreS3 the DDC and the `Δt` search are 130 of a candidate's 150 ms, and that budget holds about 12 candidates.
 //!
 //! One gate of its own: a candidate goes into the ladder only at `nsync > 11` (the faithful path's is `> 8`): the search returns

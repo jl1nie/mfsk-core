@@ -6,7 +6,7 @@ use embedded_host_hosttest::{resample::resample, wav};
 fn main() {
     let mut a = std::env::args().skip(1);
     let (src, dst) = (a.next().expect("slot.wav"), a.next().expect("out.raw"));
-    // third argument `lib`: the library's `resample_to_8k` (a 40 dB low-pass, then linear interpolation: what `pi3_sweep` feeds the cells flow) instead of this crate's windowed sinc
+    // third argument `lib`: the library's `resample_to_8k` (from 12 kHz a 60 dB polyphase low-pass since 2026-12-04, before it a 40 dB low-pass then linear interpolation: what `pi3_sweep` feeds the cells flow) instead of this crate's windowed sinc
     let lib = a.next().as_deref() == Some("lib");
     let raw = wav::load_i16(&src);
     let x = if lib {

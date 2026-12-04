@@ -52,7 +52,7 @@ pub(super) const RETRY_MIN_SHIFT: f32 = 0.25;
 /// candidate gets `llra` only (at the grid and, if the retry applies, at the retry). Measured over 4 780 slots and the SNR ladders (Issue #765, design note section 27):
 /// **-49 % of the BP passes** over the whole set (-24.5 % on the 60 real slots), **4 of 6 935 decodes lost** (1 of 975 real), no slot of the ladders lost. 21 loses 28, 0 (every candidate) is
 /// the staircase as it was. **A deliberate divergence from WSJT-X** (`ft8b` tries all the variants), like the cells flow itself. [`CellsWorker::new`] keeps the staircase whole
-/// ([`CellsWorker::with_d_min_score`] sets the floor); [`decode_block_cells`] and [`decode_block_cells_sic`] set this one.
+/// ([`CellsWorker::with_d_min_score`] sets the floor); [`decode_block_cells`] and [`decode_block_cells_sic`](super::decode_block_cells_sic) set this one.
 pub const CELLS_D_MIN_SCORE: f32 = 16.0;
 /// Largest half-dB cell: `20 log10 (2^32 - 1)` in 0.5 dB units of power (`spectrogram::half_db`).
 const MAX_CELL: usize = 193;
@@ -60,7 +60,7 @@ const MAX_CELL: usize = 193;
 /// The index of a cell that is not on the slot or the store: no power, as `ft8dec`'s `cellp` returns 0.
 const OUTSIDE: usize = MAX_CELL + 1;
 
-/// `10^(h / 40)` and `10^(h / 20)` for every cell value `h`, and 0 for [`OUTSIDE`].
+/// `10^(h / 40)` and `10^(h / 20)` for every cell value `h`, and 0 for `OUTSIDE` (a cell outside the band).
 /// The 194-entry amplitude and power tables of the cells (`10^(h / 40)`, `10^(h / 20)`, and 0 for a cell outside): made once, read by every fill. 1.5 KB; a firmware
 /// keeps them in a `static` so that they are in internal DRAM.
 pub struct CellTables {
@@ -937,7 +937,7 @@ fn decode_cells_inner<S: AudioSample>(
     Some(known.into_iter().map(|f| f.res).collect())
 }
 
-/// A decode with the grid place of the candidate it came from (the place [`View::refine`] starts from).
+/// A decode with the grid place of the candidate it came from (the place `View::refine` starts from).
 pub struct Found {
     pub res: DecodeResult,
     pub grid: Grid,

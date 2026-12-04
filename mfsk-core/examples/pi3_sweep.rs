@@ -270,10 +270,13 @@ fn cells(name: &str, audio: &[i16]) -> Vec<String> {
             &GatedSearch::new(200.0, 3000.0, 1.3, 30),
             &CellsOptions::p0_window(),
         ),
-        // `o:c<M>,k<K>,p<P>`: `p0_window`'s configuration with M candidates (and search size), the OSD capped at K (0 = off), P passes (1 = no subtraction)
+        // `o:c<M>,k<K>,p<P>[,w[<dB>]]`: `p0_window`'s configuration with M candidates (and search size), the OSD capped at K (0 = off), P passes (1 = no subtraction),
+        // `w` the subtraction over the whole slot a signal at a time (`w10`: and the frame start of a decode at +10 dB or more refined)
         o if o.starts_with("o:") => {
             use mfsk_core::ft8::decode_block::{OsdOptions, OsdSeeds, SicOptions};
             let (mut m, mut k, mut p) = (30usize, 6usize, 1usize);
+            // `w`: the subtraction over the whole slot, a signal at a time; `w<dB>`: and the frame start refined from that SNR up
+            let mut whole: Option<Option<f32>> = None;
             for t in o[2..].split(',') {
                 if let Some(v) = t.strip_prefix('c') {
                     m = v.parse().expect("c");
@@ -281,6 +284,8 @@ fn cells(name: &str, audio: &[i16]) -> Vec<String> {
                     k = v.parse().expect("k");
                 } else if let Some(v) = t.strip_prefix('p') {
                     p = v.parse().expect("p");
+                } else if let Some(v) = t.strip_prefix('w') {
+                    whole = Some((!v.is_empty()).then(|| v.parse().expect("w<dB>")));
                 }
             }
             let opts = CellsOptions::p0_window()
@@ -293,7 +298,10 @@ fn cells(name: &str, audio: &[i16]) -> Vec<String> {
                         k,
                     }
                 })
-                .with_sic((p > 1).then(|| SicOptions::new(p)));
+                .with_sic((p > 1).then(|| match whole {
+                    Some(thr) => SicOptions::new(p).with_whole_slot(thr),
+                    None => SicOptions::new(p),
+                }));
             decode_block_cells_with(
                 &a,
                 Ft8Rate::Hz8000,

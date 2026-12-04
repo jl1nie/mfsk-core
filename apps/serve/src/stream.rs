@@ -332,7 +332,9 @@ fn step(
                 &list_round,
                 &mut copy,
                 tables,
-                &mut storage.scratch(),
+                // the slot is in memory here: the subtraction over the whole slot, signals fitted in turn where they overlap, the start of a decode at +10 dB or
+                // more refined (`SicScratch::whole_slot`; a Pi Zero 2 W, the 60 real slots: 1 253 -> 1 275 decodes, the SIC +48 ms, `FT8_REPLY_TIMELINE.md` 8.8)
+                &mut storage.scratch().whole_slot(Some(10.0)),
                 known0,
                 |cells, cands, max_cand, known| {
                     let _ = cw.decode_round(cells, cands, max_cand, depth, 0.25, known);

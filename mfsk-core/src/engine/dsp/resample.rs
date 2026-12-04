@@ -130,10 +130,71 @@ fn interp_to(target: u32, len: usize, src_rate: u32, x: impl Fn(usize) -> f64) -
     out
 }
 
+/// Up by `L`, low-pass, down by `M` (`target / src_rate = L / M` in lowest terms, `L` 2..=4): the polyphase form, so only the taps that meet a
+/// source sample are summed. The low-pass is designed at `src_rate x L` to the target's specification (`antialias_taps`'s pass and stop, **60 dB**); the output keeps
+/// the delay of `antialias_taps`' causal filter (DTs unchanged, `twelve_to_eight_khz_keeps_the_delay`; measured with the delay moved by 0.7 ms either way, the
+/// FT4 8 kHz golden decodes 9, 10 or 11 of 14: a slot that close to the grid is not evidence either way). Used where the linear interpolation is wrong: from 12 kHz to 8 kHz (`L / M = 2 / 3`) half of the interpolated samples are the mean of two
+/// neighbours, a gain of `cos(pi f / 12 000)` on every other sample, which puts an image of each signal at `4 000 - f` (-20 dB for a station at 2.5 kHz)
+/// that no subtraction of that signal at 8 kHz removes. Measured on the 60 slots of the FT8 cells flow (2026-12-04, against `jt9`'s 1 458; `FT8_REPLY_TIMELINE.md` section 8.8):
+/// `p0_window` 978 -> 1 012, two passes of subtraction with the OSD 1 203 -> 1 239, on a Pi Zero 2 W in the stream 1 219 -> 1 253; 48 kHz audio taken to 8 kHz
+/// (6 : 1, no interpolation) gives 1 009 / 1 240 and never had the images. The cost: 166 ms a 15 s slot on a Pi Zero 2 W (one core) against 99.
+/// **Only from 12 kHz** (`to_rate`): the other rates this form would take (20, 22, 36, 44 kHz ...) are not measured. The streaming
+/// [`LinearResamplerI16To8k`] still interpolates, and from 12 kHz (the CoreS3's UAC stream) it still has the images.
+fn rational_to(
+    l: usize,
+    m: usize,
+    target: u32,
+    len: usize,
+    src_rate: u32,
+    raw: impl Fn(usize) -> f64,
+) -> Vec<f64> {
+    let fs_up = f64::from(src_rate) * l as f64;
+    let (pass, stop) = match target {
+        8_000 => (3_200.0, 4_000.0),
+        _ => (4_500.0, 6_000.0),
+    };
+    let (ntaps, beta) = super::fir_decimate::kaiser_order(60.0, (stop - pass) / fs_up);
+    let h = super::fir_decimate::design_lowpass_kaiser(ntaps, (pass + stop) / 2.0 / fs_up, beta);
+    let half = (ntaps - 1) as i64 / 2;
+    // the output lags as `antialias_taps`' causal low-pass made it lag ((its taps - 1) / 2 source samples, 1.42 ms from 12 kHz), so a decode's DT is what it was;
+    // its length is `kaiser_order`'s at `antialias_taps`' specification (40 dB at the source rate), not designed again
+    let fs = f64::from(src_rate);
+    let old_taps = super::fir_decimate::kaiser_order(40.0, (stop - pass) / fs).0;
+    let lag = (old_taps as i64 - 1) / 2 * l as i64;
+    let out_len = (len * l).div_ceil(m);
+    let mut out = Vec::with_capacity(out_len);
+    for i in 0..out_len {
+        // output `i` is upsampled sample `i m`; tap `k` reads upsampled sample `i m + half - k`, a source sample when it is a multiple of `l`
+        let c = (i * m) as i64 + half - lag;
+        let first = c.rem_euclid(l as i64);
+        let mut acc = 0.0;
+        let mut k = first;
+        while k < ntaps as i64 {
+            let j = (c - k) / l as i64;
+            if j >= 0 && (j as usize) < len {
+                acc += f64::from(h[k as usize]) * raw(j as usize);
+            }
+            k += l as i64;
+        }
+        out.push(acc * l as f64);
+    }
+    out
+}
+
+const fn gcd(a: u32, b: u32) -> u32 {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
+
 /// `interp_to` over `raw`, through the anti-alias low-pass when
 /// `src_rate` needs one. The filter is evaluated only at the source
-/// samples the interpolation reads.
+/// samples the interpolation reads. 12 kHz to 8 kHz goes through [`rational_to`] instead.
 fn to_rate(target: u32, len: usize, src_rate: u32, raw: impl Fn(usize) -> f64) -> Vec<f64> {
+    let g = gcd(target, src_rate);
+    let (l, m) = ((target / g) as usize, (src_rate / g) as usize);
+    // only 12 kHz to 8 kHz: the other ratios this form would take (16 -> 12, 44 -> 8 kHz ...) are not measured
+    if target == 8_000 && src_rate == 12_000 {
+        return rational_to(l, m, target, len, src_rate, raw);
+    }
     match antialias_taps(src_rate, target) {
         None => interp_to(target, len, src_rate, raw),
         Some(h) => interp_to(target, len, src_rate, |n| {
@@ -481,7 +542,9 @@ impl LinearResamplerI16To8k {
     }
 }
 
-/// Resample `samples` from `src_rate` Hz to 8 000 Hz: the anti-alias low-pass above 8 kHz (pass 3 200 Hz, stop 4 000 Hz, 40 dB), then linear interpolation.
+/// Resample `samples` from `src_rate` Hz to 8 000 Hz: the anti-alias low-pass above 8 kHz (pass 3 200 Hz, stop 4 000 Hz, 40 dB), then linear interpolation; from
+/// 12 kHz a polyphase low-pass instead (up 2, 60 dB, down 3; the same delay), which puts no image of a signal at `4 000 - f` as the interpolation did (since
+/// 2026-12-04; [`LinearResamplerI16To8k`] still interpolates).
 pub fn resample_to_8k(samples: &[i16], src_rate: u32) -> Vec<i16> {
     to_rate(8_000, samples.len(), src_rate, |n| samples[n] as f64)
         .into_iter()
@@ -575,6 +638,70 @@ mod tests {
         let tail = &y[1_000..y.len() - 10];
         let p_out = tail.iter().map(|&v| (v as f64).powi(2)).sum::<f64>() / tail.len() as f64;
         10.0 * (p_out / (amp * amp / 2.0)).log10()
+    }
+
+    /// 12 kHz to 8 kHz leaves no image: a tone at `f` comes out at `f` with its level, and nothing at `4 000 - f` (the linear interpolation put one there,
+    /// -20 dB under a tone at 2.5 kHz). **Fails if** the level moves by more than 0.5 dB at 500-3 000 Hz, or the image is not 55 dB down. The DFT bin of each,
+    /// over 1 s past the filter's edge.
+    #[test]
+    fn twelve_to_eight_khz_keeps_the_tone_and_puts_no_image() {
+        let bin = |y: &[i16], f: f64| -> f64 {
+            let (mut re, mut im) = (0.0, 0.0);
+            for (i, &v) in y.iter().enumerate() {
+                let p = core::f64::consts::TAU * f * i as f64 / 8_000.0;
+                re += f64::from(v) * p.cos();
+                im += f64::from(v) * p.sin();
+            }
+            2.0 * (re * re + im * im).sqrt() / y.len() as f64
+        };
+        let amp = 10_000.0;
+        // not 2 000 Hz, whose image is itself
+        for f in [500.0, 1_000.0, 1_500.0, 2_500.0, 3_000.0] {
+            let x: Vec<i16> = (0..36_000)
+                .map(|i| {
+                    (amp * (core::f64::consts::TAU * f * i as f64 / 12_000.0).sin()).round() as i16
+                })
+                .collect();
+            let y = resample_to_8k(&x, 12_000);
+            let y = &y[4_000..12_000];
+            let level = 20.0 * (bin(y, f) / amp).log10();
+            let image = 20.0 * (bin(y, 4_000.0 - f) / amp).log10();
+            assert!(level.abs() < 0.5, "{f} Hz: {level:.2} dB");
+            assert!(
+                image < -55.0,
+                "{f} Hz: the image at {} Hz is {image:.1} dB",
+                4_000.0 - f
+            );
+        }
+    }
+
+    /// 12 kHz to 8 kHz keeps the old path's delay (17 source samples, `antialias_taps`' causal filter of 35 taps): a tone's phase at the output is the input's
+    /// 17 / 12 000 s earlier, so a decode's DT does not move. **Fails if** the phase is more than 0.02 turn off at 500-3 000 Hz (a sign error in the lag shifts
+    /// it by 2.8 ms: 1.4 turns at 500 Hz).
+    #[test]
+    fn twelve_to_eight_khz_keeps_the_delay() {
+        for f in [500.0, 1_000.0, 2_500.0, 3_000.0] {
+            let x: Vec<i16> = (0..36_000)
+                .map(|i| {
+                    (10_000.0 * (core::f64::consts::TAU * f * i as f64 / 12_000.0).sin()).round()
+                        as i16
+                })
+                .collect();
+            let y = resample_to_8k(&x, 12_000);
+            // the output against the input delayed by 17 / 12 000 s, as a complex correlation: its phase is the delay's error
+            let (mut re, mut im) = (0.0, 0.0);
+            for (i, &v) in y.iter().enumerate().take(12_000).skip(4_000) {
+                let t = i as f64 / 8_000.0 - 17.0 / 12_000.0;
+                let p = core::f64::consts::TAU * f * t;
+                re += f64::from(v) * p.sin();
+                im += f64::from(v) * p.cos();
+            }
+            let turns = im.atan2(re) / core::f64::consts::TAU;
+            assert!(
+                turns.abs() < 0.02,
+                "{f} Hz: {turns:.3} turn off the old delay"
+            );
+        }
     }
 
     /// #576: above 12 kHz the input must not fold into the band. A tone at

@@ -62,7 +62,7 @@ impl GfskPulse {
     }
 }
 
-/// Subtract the decode `r` from `audio` (sample 0 = the slot's start) in place: [`ft4::subtract::subtract_signal`]'s fit with the
+/// Subtract the decode `r` from `audio` (sample 0 = the slot's start) in place: [`subtract_signal`](crate::ft4::subtract::subtract_signal)'s fit with the
 /// reference of this module (one complex amplitude for the whole frame).
 pub fn subtract_cheap(audio: &mut [i16], r: &DecodeResult, pulse: &mut GfskPulse) {
     subtract_cheap_blocks(audio, r, pulse, usize::MAX);

@@ -90,7 +90,10 @@ fn search() -> GatedSearch {
     GatedSearch::new(200.0, 3000.0, 1.3, 30)
 }
 
-/// The plain flow, 15 and 30 candidates, OSD off (as the board ships): 9 / 5 / 5 decodes, every one in ft8dec's list; the subtraction passes
+/// The plain flow, 15 and 30 candidates, OSD off (as the board ships): 9 / 4 / 5 decodes (qso3_busy / qso1 / qso2), every one in ft8dec's list
+/// (qso1 was 5 before `resample_to_8k` took 12 kHz to 8 kHz by a polyphase low-pass instead of linear interpolation, 2026-12-04: `TK4LS YC1MRF 73` is lost there,
+/// while the 60 real slots of `FT8_REPLY_TIMELINE.md` section 8.8 gain 33; an exact count on a short recording sits on a knife edge: the resampler's delay, now
+/// pinned by `twelve_to_eight_khz_keeps_the_delay`, moved it by one before that was fixed); the subtraction passes
 /// lose nothing and decode nothing that the retry-free rule would call a duplicate. **Fails if** a candidate decodes to text ft8dec does not
 /// have on a recording (precision), or the counts fall (recall).
 #[test]
@@ -99,6 +102,7 @@ fn cells_flow_matches_ft8dec_on_the_vendored_recordings() {
         let a8 = audio8k(name);
         let want = match name {
             "qso3_busy" => 9,
+            "qso1" => 4,
             _ => 5,
         };
         for max_cand in [15usize, 30] {
@@ -140,6 +144,58 @@ fn cells_flow_matches_ft8dec_on_the_vendored_recordings() {
                 assert!(sic.contains(t), "{name} sic{passes} lost {t:?}");
             }
             assert!(sic.len() >= plain.len(), "{name} sic{passes}");
+        }
+    }
+}
+
+/// The subtraction over the whole slot (`SicOptions::with_whole_slot`: signals fitted in turn where they overlap, the frame start of a decode at +10 dB or more
+/// refined), through `p0_window` with 2 and 4 passes: every decode in ft8dec's list or, for qso3_busy, `jt9`'s (`tests/fixtures/qso3_busy_jt9_beta6.tsv`: 21
+/// messages, ft8dec's 16; `p0_window`'s OSD decodes `K1BZM EA3GP -09`, which only `jt9` has), nothing the streamed passes decode lost. Measured 2026-12-04: the
+/// same sets as the streamed passes on these three (the gain is on the 60 real slots, 1 217 -> 1 242 of `jt9`'s 1 458 with 2 passes). **Fails if** it
+/// decodes text neither reference has, or loses a streamed-pass decode.
+#[test]
+fn the_whole_slot_subtraction_decodes_nothing_ft8dec_lacks() {
+    use mfsk_core::ft8::decode_block::{CellsOptions, SicOptions, decode_block_cells_with};
+    let jt9_qso3: Vec<String> = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/qso3_busy_jt9_beta6.tsv"
+    ))
+    .expect("the vendored jt9 reference")
+    .lines()
+    .filter(|l| !l.starts_with('#'))
+    .filter_map(|l| l.split('\t').nth(4).map(str::to_string))
+    .collect();
+    for (name, reference) in FT8DEC {
+        let a8 = audio8k(name);
+        for passes in [2usize, 4] {
+            let run = |sic: SicOptions| {
+                texts(
+                    &decode_block_cells_with(
+                        &a8,
+                        Ft8Rate::Hz8000,
+                        &search(),
+                        &CellsOptions::p0_window().with_sic(Some(sic)),
+                    )
+                    .unwrap(),
+                )
+            };
+            let streamed = run(SicOptions::new(passes));
+            let whole = run(SicOptions::new(passes).with_whole_slot(Some(10.0)));
+            eprintln!(
+                "{name} p{passes}: streamed {}, whole slot {}",
+                streamed.len(),
+                whole.len()
+            );
+            for t in &whole {
+                assert!(
+                    reference.contains(&t.as_str())
+                        || (name == "qso3_busy" && jt9_qso3.contains(t)),
+                    "{name} p{passes} whole slot: {t:?} is in neither reference"
+                );
+            }
+            for t in &streamed {
+                assert!(whole.contains(t), "{name} p{passes} whole slot lost {t:?}");
+            }
         }
     }
 }

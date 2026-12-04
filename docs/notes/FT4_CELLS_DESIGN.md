@@ -553,7 +553,9 @@ and the filter are 464 / 463 of 552 against pass 1's 383, and the rest is below 
 -20..-11 dB (pass 1 + 1 SIC pass leave 47 + 34 of the 64 + 159 stations in those bins).
 
 **At 8 kHz** (the Pi's rate; the same slots resampled with `resample_to_8k`): pass 1 284 / 252, blocks of four 377 / 337, held per symbol 408 / 351, **linear 416 / 360**;
-**passes** 2 / 3 / 4: 416 / 441 / 445 (AWGN), 360 / 377 / 381 (faded). The 8 kHz first pass is 14 / 17 below the 12 kHz one's; that is the 8 kHz flow's (`ICAP_FIT.md`), not the subtraction's.
+**passes** 2 / 3 / 4: 416 / 441 / 445 (AWGN), 360 / 377 / 381 (faded). The 8 kHz first pass is 14 / 17 below the 12 kHz one's; that is the 8 kHz flow's (`ICAP_FIT.md`), not the subtraction's. **Corrected 2026-12-04**: part of it was the resampler,
+not the flow: `resample_to_8k` interpolated 12 kHz linearly to 8 kHz, which leaves an image of each signal at `4 000 - f`; with the polyphase low-pass that replaced it the first pass
+is 286 / 363 on the pairs / `--strong` AWGN corpora (271 / 360 before) and the WSJT-X sample 11 of `jt9`'s 14 (10). A 48 kHz card's 6 : 1 never had it (`FT8_REPLY_TIMELINE.md` 8.8).
 
 **What is in the code.** `ft4::cells::subtract_symbols_linear` (the cells flow's phasor reference, one `[a, b]` a symbol from the least-squares sums, the amplitude a line from the
 previous symbol's centre through this one's to the next's; a missing neighbour is the symbol itself), `GfskPulse::at(Ft4Rate)` (the pulse and ramp at 8 kHz; `new()` is 12 kHz), tier A

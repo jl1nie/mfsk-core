@@ -97,7 +97,7 @@ fn score_at(cells: &Ft4Cells, b: usize, r0: i64) -> i32 {
 /// neighbourhood scores high around its peak and is suppressed, so more positions than candidates are needed.
 const KEEP_FACTOR: usize = 12;
 
-/// The best `n` positions of the filled rows, best first, each at least [`SUPPRESS_BINS`] bins or [`SUPPRESS_ROWS`] rows from a
+/// The best `n` positions of the filled rows, best first, each at least `SUPPRESS_BINS` bins or `SUPPRESS_ROWS` rows from a
 /// better one. Rows not yet filled are left out of a score (a store still growing gives the score so far).
 ///
 /// Ordered by score, then by the scan's order (carrier, then row). Only the best `KEEP_FACTOR x n` positions are held (8.6 kB for 30,

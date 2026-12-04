@@ -338,7 +338,12 @@ fn run_slot(
                 if staged { &list_round } else { &list },
                 &mut copy,
                 tables,
-                &mut storage.scratch(),
+                &mut match std::env::var("PI3_WHOLE") {
+                    // `PI3_WHOLE=<dB>` / `PI3_WHOLE=none`: the subtraction over the whole slot a signal at a time, the frame start of a decode at that SNR or
+                    // more refined (`SicScratch::whole_slot`)
+                    Ok(v) => storage.scratch().whole_slot(v.parse().ok()),
+                    Err(_) => storage.scratch(),
+                },
                 known0,
                 |cells, cands, max_cand, known| {
                     if matches!(options.osd, OsdOptions::Inline { .. }) {

@@ -44,6 +44,9 @@ pub enum OsdOptions {
 pub struct SicOptions {
     /// Passes in all (the first is the plain one; 2 is one subtraction pass after it).
     pub passes: usize,
+    /// The subtraction over the whole slot in memory, a signal at a time, with the frame start of a decode at this SNR or more refined
+    /// ([`SicScratch::whole_slot`](super::SicScratch::whole_slot)); `f32::INFINITY` refines none; `None`: streamed, as the board does it.
+    pub whole_slot: Option<f32>,
 }
 
 /// A cells-flow configuration. See the module doc.
@@ -66,7 +69,20 @@ pub struct CellsOptions {
 impl SicOptions {
     /// `passes` in all (the first is the plain one).
     pub const fn new(passes: usize) -> Self {
-        Self { passes }
+        Self {
+            passes,
+            whole_slot: None,
+        }
+    }
+
+    /// These passes with the subtraction over the whole slot ([`SicScratch::whole_slot`](super::SicScratch::whole_slot)): a signal at a time, the frame
+    /// start of a decode at `refine_min_snr_db` or more refined (`None`: none refined).
+    pub const fn with_whole_slot(mut self, refine_min_snr_db: Option<f32>) -> Self {
+        self.whole_slot = Some(match refine_min_snr_db {
+            Some(db) => db,
+            None => f32::INFINITY,
+        });
+        self
     }
 }
 
@@ -231,7 +247,7 @@ pub fn decode_block_cells_with<S: AudioSample>(
                     &mut cells,
                     &tables,
                     &mut worker,
-                    &mut storage.scratch(),
+                    &mut scratch_for(&mut storage, sic),
                     k,
                 ),
                 _ => sic_passes(
@@ -245,10 +261,18 @@ pub fn decode_block_cells_with<S: AudioSample>(
                     &mut cells,
                     &tables,
                     &mut worker,
-                    &mut storage.scratch(),
+                    &mut scratch_for(&mut storage, sic),
                 ),
             }
         }
     };
     Some(results)
+}
+
+/// `storage` lent with `sic`'s subtraction mode.
+fn scratch_for(storage: &mut SicStorage, sic: SicOptions) -> super::SicScratch<'_> {
+    match sic.whole_slot {
+        Some(db) => storage.scratch().whole_slot(Some(db)),
+        None => storage.scratch(),
+    }
 }
