@@ -113,16 +113,16 @@ panic の後は状態が分からないためです。
 
 | op | リクエスト | 応答 |
 |---|---|---|
-| `slot_open` | `peak`（i16 の値。cells のゲインシフト） | `done` |
+| `slot_open` | `peak`（i16 の値。cells のゲインシフト）、`mode` | `done` |
 | `slot_feed` | `samples`（8 kHz モノ s16le、base64） | `done`（`filled_rows`） |
 | `slot_emit` | | `row`（`"where":"emit"`）、`done`。174 行が揃う前は error |
 | `slot_sic` | `staged`（既定 true: emit のデコードから始める） | `row`（`"sic"`）、`done` |
 | `slot_finish` | | `row`（`"tail"`）、`done` |
-| `tx_open` | `text`、`f0_hz`、`amplitude`、`rate`（既定 48000） | `tx`（`samples`） |
+| `tx_open` | `text`、`mode`、`f0_hz`、`amplitude`、`rate`（既定 48000） | `tx`（`samples`、`open_ms`、`streamed`） |
 | `tx_read` | `n` サンプル | `audio`（`data` は base64 s16le、`remaining`） |
 | `resample` | `wav`（12 kHz）、`out`（8 kHz s16le の raw） | `resampled`（`samples`、`peak`） |
 
-FT8 のみ。スロットの時計は呼び出し側が持ちます。ドライバ: `apps/serve/examples/slot_driver.py`、`tx_stream_test.py`。
+`slot_open` と `tx_open` の `mode`（`FT8`（既定）または `FT4`）。FT4: 7.5 s のスロット、8 kHz の cells フロー。`slot_emit` は行が揃った候補をデコードし、`slot_sic` は error（このフローに SIC はありません）、`slot_finish` が残りをデコードします。返信の波形は FT8 と形式が違うので、`tx_open` で一括して作り（Pi Zero 2 W で 24 ms）、`tx_read` はそこから切り出します。波形を少しずつ生成するのは FT8 だけです。スロットの時計は呼び出し側が持ちます。ドライバ: `apps/serve/examples/slot_driver.py`、`tx_stream_test.py`。
 
 ## 5. ボードで測る
 

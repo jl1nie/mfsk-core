@@ -614,3 +614,66 @@ fn a_transmit_read_is_answered_while_a_decode_runs() {
         "the lane's order"
     );
 }
+
+/// FT4 over the slot steps: a frame from `tx_open` (mode FT4, 8 kHz, so the transmit stream is the slot's audio too) placed 0.5 s into a 7.5 s slot, with a fixed-seed noise, is fed in 100 ms chunks;
+/// the message comes back once, from the emit or the tail, with the rows' `mode` FT4; `slot_sic` is an error. **Fails if** FT4's steps lose the message, repeat it, or a SIC is accepted.
+#[test]
+fn the_ft4_slot_steps_decode_a_frame_from_the_transmit_stream() {
+    use mfsk_serve::{base64_decode, base64_encode};
+    let mut server = Server::new();
+    let text = "CQ JL1NIE PM95";
+    let open = ask(
+        &mut server,
+        json!({"op": "tx_open", "mode": "FT4", "text": text, "rate": 8000, "f0_hz": 1200.0, "amplitude": 3000}),
+    );
+    let total = open.last().unwrap()["samples"].as_u64().unwrap() as usize;
+    let l = ask(&mut server, json!({"op": "tx_read", "n": total}));
+    let bytes = base64_decode(l.last().unwrap()["data"].as_str().unwrap()).unwrap();
+    let frame: Vec<i16> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| i16::from_le_bytes(*b))
+        .collect();
+    let mut audio = vec![0i16; 60_000];
+    let mut seed = 0x1234_5678u32;
+    for (i, a) in audio.iter_mut().enumerate() {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let noise = ((seed >> 16) as i32 % 200) - 100;
+        let s = frame.get(i.wrapping_sub(4_000)).copied().unwrap_or(0) as i32;
+        *a = (s + noise).clamp(-32768, 32767) as i16;
+    }
+    let peak = audio.iter().map(|&x| i32::from(x).abs()).max().unwrap();
+    ask(
+        &mut server,
+        json!({"op": "slot_open", "mode": "FT4", "peak": peak}),
+    );
+    let mut seen: Vec<(String, String)> = Vec::new();
+    let mut take = |lines: Vec<Value>| {
+        for l in lines.iter().filter(|l| l["type"] == "row") {
+            seen.push((
+                l["text"].as_str().unwrap().to_string(),
+                l["mode"].as_str().unwrap().to_string(),
+            ));
+        }
+    };
+    for (i, c) in audio.chunks(800).enumerate() {
+        let bytes: Vec<u8> = c.iter().flat_map(|x| x.to_le_bytes()).collect();
+        let l = ask(
+            &mut server,
+            json!({"op": "slot_feed", "samples": base64_encode(&bytes)}),
+        );
+        assert_eq!(l.last().unwrap()["type"], "done");
+        if i == 60 {
+            take(ask(&mut server, json!({"op": "slot_emit"})));
+        }
+    }
+    let sic = ask(&mut server, json!({"op": "slot_sic"}));
+    assert_eq!(sic.last().unwrap()["type"], "error", "FT4 has no SIC");
+    take(ask(&mut server, json!({"op": "slot_finish"})));
+    assert_eq!(
+        seen,
+        [(text.to_string(), "FT4".to_string())],
+        "once, as FT4"
+    );
+}

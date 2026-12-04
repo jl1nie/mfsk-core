@@ -12,8 +12,13 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
+use mfsk_core::engine::ft4_coarse::Ft4SnrProfile;
 use mfsk_core::engine::source::SliceSource;
 use mfsk_core::engine::sync::SyncCandidate;
+use mfsk_core::ft4::cells::{
+    Ft4CellsCand, Ft4CellsOptions, Ft4CellsProducer, Ft4CellsWorker, Ft4Rate,
+    ft4_gain_shift_for_peak, search as ft4_search, snr_profile_at,
+};
 use mfsk_core::ft8::decode_block::{
     CellTables, CellsOptions, CellsPart, CellsProducer, CellsWorker, Found, Ft8BpScratch, Ft8Rate,
     GatedSearch, HalfDbCells, OsdOptions, OsdSeeds, SicStorage, SnrBaseline, candidate_ready,
@@ -43,7 +48,7 @@ pub struct Step {
 }
 
 enum Cmd {
-    Open { peak: i32 },
+    Open { peak: i32, ft4: bool },
     Feed(Vec<i16>),
     Emit,
     Sic { staged: bool },
@@ -87,8 +92,8 @@ impl Stream {
     }
 
     /// Begin a slot. `peak` is the audio's peak (the gain shift of the cells; a live caller passes the previous slot's, or a fixed level).
-    pub fn open(&mut self, peak: i32) -> Reply {
-        self.call(Cmd::Open { peak })
+    pub fn open(&mut self, peak: i32, ft4: bool) -> Reply {
+        self.call(Cmd::Open { peak, ft4 })
     }
 
     /// The next chunk of 8 kHz audio.
@@ -172,6 +177,7 @@ fn worker(cmd_rx: Receiver<Cmd>, reply_tx: Sender<Reply>) {
     let mut cw = CellsWorker::new(&mut cs, &mut bp, &tables).with_options(&options);
     cw.reserve_osd_work();
     let mut slot: Option<Slot> = None;
+    let mut slot4: Option<Ft4Slot> = None;
     let mut store_after: Option<HalfDbCells> = None;
     let _ = &mut store_after;
 
@@ -179,7 +185,17 @@ fn worker(cmd_rx: Receiver<Cmd>, reply_tx: Sender<Reply>) {
         let t = Instant::now();
         let reply: Reply = match cmd {
             Cmd::Quit => break,
-            Cmd::Open { peak } => {
+            Cmd::Open { peak, ft4: true } => {
+                slot = None;
+                slot4 = Some(Ft4Slot::new(peak));
+                Ok(Step {
+                    rows: Vec::new(),
+                    elapsed_ms: 0.0,
+                    filled_rows: 0,
+                })
+            }
+            Cmd::Open { peak, ft4: false } => {
+                slot4 = None;
                 match CellsProducer::new(rate, &search, gain_shift_for_peak(peak)) {
                     Some(producer) => {
                         slot = Some(Slot {
@@ -202,6 +218,7 @@ fn worker(cmd_rx: Receiver<Cmd>, reply_tx: Sender<Reply>) {
                     None => Err("the cells flow is not available at 8 kHz in this build".into()),
                 }
             }
+            _ if slot4.is_some() => step4(slot4.as_mut().expect("checked"), cmd),
             _ => match slot.as_mut() {
                 None => Err("no slot is open: send slot_open first".into()),
                 Some(s) => step(s, cmd, &mut cw, &options, &search, &tables, depth, passes),
@@ -374,6 +391,111 @@ fn step(
                 }
             }
             // a fresh producer is left behind: the next slot is opened anew
+        }
+        Cmd::Open { .. } | Cmd::Quit => unreachable!("handled by the caller"),
+    }
+    Ok(Step {
+        rows,
+        elapsed_ms: 0.0,
+        filled_rows: s.producer.store().filled_rows(),
+    })
+}
+
+/// FT4's slot: 7.5 s at 8 kHz, the cells flow of `ft4::cells` (no SIC: the flow has none in its preset).
+struct Ft4Slot {
+    producer: Ft4CellsProducer,
+    audio: Vec<i16>,
+    worker: Ft4CellsWorker,
+    opts: Ft4CellsOptions,
+    /// the candidates the emit tried
+    tried: Vec<Ft4CellsCand>,
+    told: std::collections::HashSet<String>,
+}
+
+/// Samples of an FT4 slot (7.5 s) at 8 kHz.
+const FT4_SLOT_SAMPLES: usize = 60_000;
+
+impl Ft4Slot {
+    fn new(peak: i32) -> Self {
+        let rate = Ft4Rate::Hz8000;
+        let opts = Ft4CellsOptions::p0_for(rate);
+        Self {
+            producer: Ft4CellsProducer::new_at(
+                rate,
+                FT4_SLOT_SAMPLES,
+                ft4_gain_shift_for_peak(peak),
+            ),
+            audio: Vec::with_capacity(FT4_SLOT_SAMPLES),
+            worker: Ft4CellsWorker::new(&opts),
+            opts,
+            tried: Vec::new(),
+            told: Default::default(),
+        }
+    }
+
+    /// The slot's SNR profile from the audio so far, zero-padded to the slot's length (what the end of the slot reads).
+    fn snr(&self) -> Option<Ft4SnrProfile> {
+        let mut a = self.audio.clone();
+        a.resize(FT4_SLOT_SAMPLES, 0);
+        snr_profile_at(&a, Ft4Rate::Hz8000)
+    }
+
+    /// Decode `cands` (skipping a message already returned) into rows.
+    fn decode(&mut self, cands: &[Ft4CellsCand], place: &'static str, rows: &mut Vec<Row>) {
+        let snr = self.snr();
+        let mut a = self.audio.clone();
+        a.resize(FT4_SLOT_SAMPLES, 0);
+        for c in cands {
+            if let Some(r) = self.worker.decode_candidate(&a, c, snr.as_ref()) {
+                let msg = unpack77(r.message77())
+                    .map(|m| m.split_whitespace().collect::<Vec<_>>().join(" "))
+                    .unwrap_or_default();
+                if self.told.insert(msg.clone()) {
+                    rows.push(Row {
+                        text: msg,
+                        freq_hz: r.freq_hz,
+                        dt_sec: r.dt_sec,
+                        snr_db: r.snr_db,
+                        place,
+                    });
+                }
+            }
+        }
+    }
+}
+
+fn step4(s: &mut Ft4Slot, cmd: Cmd) -> Reply {
+    let mut rows = Vec::new();
+    match cmd {
+        Cmd::Feed(chunk) => {
+            s.audio.extend_from_slice(&chunk);
+            let n = s.audio.len();
+            s.producer.advance(&s.audio, n);
+        }
+        Cmd::Emit => {
+            // the candidates whose rows are all in, decoded now (the audio their symbols are in has arrived)
+            let cands: Vec<Ft4CellsCand> = ft4_search(s.producer.store(), s.opts.max_cand)
+                .into_iter()
+                .filter(|c| c.ready(s.producer.store().filled_rows()))
+                .collect();
+            s.decode(&cands, "emit", &mut rows);
+            s.tried = cands;
+        }
+        Cmd::Sic { .. } => return Err("FT4 has no SIC step: its cells flow has none".into()),
+        Cmd::Finish => {
+            let mut a = s.audio.clone();
+            a.resize(FT4_SLOT_SAMPLES, 0);
+            s.producer.finish(&a);
+            let tried = std::mem::take(&mut s.tried);
+            let cands: Vec<Ft4CellsCand> = ft4_search(s.producer.store(), s.opts.max_cand)
+                .into_iter()
+                .filter(|c| {
+                    !tried
+                        .iter()
+                        .any(|t| t.carrier_bin == c.carrier_bin && (t.row0 - c.row0).abs() <= 2)
+                })
+                .collect();
+            s.decode(&cands, "tail", &mut rows);
         }
         Cmd::Open { .. } | Cmd::Quit => unreachable!("handled by the caller"),
     }

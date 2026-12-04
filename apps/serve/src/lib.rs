@@ -80,6 +80,8 @@ struct SlotOpenReq {
     id: Option<Value>,
     /// The audio's peak in i16 counts (the cells' gain shift): the previous slot's, or a fixed level.
     peak: i32,
+    /// `FT8` (the default) or `FT4`: FT4 is a 7.5 s slot, `slot_emit` decodes the candidates whose rows are in, `slot_sic` is an error.
+    mode: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -102,6 +104,8 @@ struct SlotSicReq {
 #[serde(deny_unknown_fields)]
 struct TxOpenReq {
     id: Option<Value>,
+    /// `FT8` (the default) or `FT4`.
+    mode: Option<String>,
     text: String,
     f0_hz: Option<f32>,
     amplitude: Option<i16>,
@@ -173,7 +177,41 @@ struct EncodeReq {
 pub struct Server {
     decoders: HashMap<Mode, AnyDecoder>,
     stream: Option<stream::Stream>,
-    tx: Option<mfsk_core::engine::dsp::gfsk::GfskI16Stream>,
+    /// the open slot is FT4's (the rows' `mode`)
+    ft4_slot: bool,
+    tx: Option<TxSource>,
+}
+
+/// A reply's waveform: FT8's is generated a chunk at a time (`GfskI16Stream`); FT4's (a different form: a ramp symbol each side) is made whole at `tx_open` and read out of the buffer.
+enum TxSource {
+    Stream(mfsk_core::engine::dsp::gfsk::GfskI16Stream),
+    Buffer { samples: Vec<i16>, at: usize },
+}
+
+impl TxSource {
+    fn len(&self) -> usize {
+        match self {
+            Self::Stream(s) => s.len(),
+            Self::Buffer { samples, .. } => samples.len(),
+        }
+    }
+    fn remaining(&self) -> usize {
+        match self {
+            Self::Stream(s) => s.remaining(),
+            Self::Buffer { samples, at } => samples.len() - at,
+        }
+    }
+    fn fill(&mut self, out: &mut [i16]) -> usize {
+        match self {
+            Self::Stream(s) => s.fill(out),
+            Self::Buffer { samples, at } => {
+                let n = out.len().min(samples.len() - *at);
+                out[..n].copy_from_slice(&samples[*at..*at + n]);
+                *at += n;
+                n
+            }
+        }
+    }
 }
 
 enum Samples {
@@ -329,36 +367,48 @@ impl Server {
 
     /// The slot steps and the transmit stream.
     fn slot_op(&mut self, request: Request) -> Result<Vec<Value>, String> {
-        let step_lines = |id: &Option<Value>, kind: &str, st: stream::Step| -> Vec<Value> {
-            let mut lines: Vec<Value> = st
-                .rows
-                .iter()
-                .map(|r| {
-                    with_id(
-                        id,
-                        json!({
-                            "type": "row", "mode": "FT8", "text": r.text, "freq_hz": r.freq_hz,
-                            "dt_sec": r.dt_sec, "snr_db": r.snr_db, "where": r.place,
-                        }),
-                    )
-                })
-                .collect();
-            lines.push(with_id(
-                id,
-                json!({
-                    "type": "done", "step": kind, "rows": st.rows.len(),
-                    "elapsed_ms": st.elapsed_ms, "filled_rows": st.filled_rows,
-                }),
-            ));
-            lines
-        };
+        let step_lines =
+            |id: &Option<Value>, kind: &str, mode: &str, st: stream::Step| -> Vec<Value> {
+                let mut lines: Vec<Value> = st
+                    .rows
+                    .iter()
+                    .map(|r| {
+                        with_id(
+                            id,
+                            json!({
+                                "type": "row", "mode": mode, "text": r.text, "freq_hz": r.freq_hz,
+                                "dt_sec": r.dt_sec, "snr_db": r.snr_db, "where": r.place,
+                            }),
+                        )
+                    })
+                    .collect();
+                lines.push(with_id(
+                    id,
+                    json!({
+                        "type": "done", "step": kind, "rows": st.rows.len(),
+                        "elapsed_ms": st.elapsed_ms, "filled_rows": st.filled_rows,
+                    }),
+                ));
+                lines
+            };
         match request {
             Request::SlotOpen(r) => {
+                let ft4 = match r.mode.as_deref().unwrap_or("FT8") {
+                    "FT8" => false,
+                    "FT4" => true,
+                    m => return Err(format!("slot_open: mode {m:?} is FT8 or FT4")),
+                };
                 let st = self
                     .stream
                     .get_or_insert_with(stream::Stream::spawn)
-                    .open(r.peak)?;
-                Ok(step_lines(&r.id, "slot_open", st))
+                    .open(r.peak, ft4)?;
+                self.ft4_slot = ft4;
+                Ok(step_lines(
+                    &r.id,
+                    "slot_open",
+                    if ft4 { "FT4" } else { "FT8" },
+                    st,
+                ))
             }
             Request::SlotFeed(r) => {
                 let bytes = base64_decode(&r.samples)?;
@@ -372,39 +422,84 @@ impl Server {
                     .map(|b| i16::from_le_bytes(*b))
                     .collect();
                 let st = self.open_stream()?.feed(samples)?;
-                Ok(step_lines(&r.id, "slot_feed", st))
+                Ok(step_lines(
+                    &r.id,
+                    "slot_feed",
+                    if self.ft4_slot { "FT4" } else { "FT8" },
+                    st,
+                ))
             }
             Request::SlotEmit(r) => {
                 let st = self.open_stream()?.emit()?;
-                Ok(step_lines(&r.id, "slot_emit", st))
+                Ok(step_lines(
+                    &r.id,
+                    "slot_emit",
+                    if self.ft4_slot { "FT4" } else { "FT8" },
+                    st,
+                ))
             }
             Request::SlotSic(r) => {
                 let st = self.open_stream()?.sic(r.staged.unwrap_or(true))?;
-                Ok(step_lines(&r.id, "slot_sic", st))
+                Ok(step_lines(
+                    &r.id,
+                    "slot_sic",
+                    if self.ft4_slot { "FT4" } else { "FT8" },
+                    st,
+                ))
             }
             Request::SlotFinish(r) => {
                 let st = self.open_stream()?.finish()?;
-                Ok(step_lines(&r.id, "slot_finish", st))
+                Ok(step_lines(
+                    &r.id,
+                    "slot_finish",
+                    if self.ft4_slot { "FT4" } else { "FT8" },
+                    st,
+                ))
             }
             Request::TxOpen(r) => {
-                use mfsk_core::Ft8;
-                let tx = encode(Mode::Ft8, &r.text).map_err(|e| e.to_string())?;
+                use mfsk_core::{Ft4, Ft8};
+                let ft4 = match r.mode.as_deref().unwrap_or("FT8") {
+                    "FT8" => false,
+                    "FT4" => true,
+                    m => return Err(format!("tx_open: mode {m:?} is FT8 or FT4")),
+                };
+                let tx = encode(if ft4 { Mode::Ft4 } else { Mode::Ft8 }, &r.text)
+                    .map_err(|e| e.to_string())?;
                 let rate = r.rate.unwrap_or(48_000);
                 if rate == 0 || rate > MAX_ENCODE_RATE {
                     return Err(format!("rate {rate} is out of range"));
                 }
-                let stream = mfsk_core::engine::tx::synthesize_i16_stream::<Ft8>(
-                    tx.tones(),
-                    rate,
+                let (f0, amp) = (
                     r.f0_hz.unwrap_or(1500.0),
                     r.amplitude.unwrap_or(DEFAULT_AMPLITUDE),
-                )
-                .ok_or("FT8 is GFSK")?;
-                let len = stream.len();
+                );
+                let t = Instant::now();
+                let stream = if ft4 {
+                    TxSource::Buffer {
+                        samples: mfsk_core::engine::tx::synthesize_i16::<Ft4>(
+                            tx.tones(),
+                            rate,
+                            f0,
+                            amp,
+                        ),
+                        at: 0,
+                    }
+                } else {
+                    TxSource::Stream(
+                        mfsk_core::engine::tx::synthesize_i16_stream::<Ft8>(
+                            tx.tones(),
+                            rate,
+                            f0,
+                            amp,
+                        )
+                        .ok_or("FT8 is GFSK")?,
+                    )
+                };
+                let (len, open_ms) = (stream.len(), t.elapsed().as_secs_f64() * 1e3);
                 self.tx = Some(stream);
                 Ok(vec![with_id(
                     &r.id,
-                    json!({ "type": "tx", "text": tx.text(), "rate": rate, "samples": len }),
+                    json!({ "type": "tx", "text": tx.text(), "rate": rate, "samples": len, "open_ms": open_ms, "streamed": !ft4 }),
                 )])
             }
             Request::TxRead(r) => {
