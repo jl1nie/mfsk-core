@@ -108,6 +108,23 @@ FT8) is the caller's. `hashed_calls` are what the message sends as hashes; the p
 A request line that is not JSON has no `id`. A request that panics inside the library is answered with an `error`, and that mode's decoder is dropped
 (built again, empty, on its next request), because its state is unknown after a panic.
 
+### Slot steps, the transmit stream and the lanes
+
+`mfsk-serve` runs three **lanes** at once: `batch` (`decode`, `encode`, `resample`), `slot` and `tx`. A request waits only behind the requests of its own lane; an answer's lines are written together; answers of different lanes arrive in the order they finish, so match them by `id`. (`Server::handle`, used by `mfsk-serve decode`, is the one-lane form.) On a Pi Zero 2 W, one core: a `tx_read` every 20 ms stayed within 10 ms while `slot_emit` (about 270 ms) and `slot_sic` (about 350 ms) ran; in one lane it was up to 549 ms late.
+
+| op | request | answer |
+|---|---|---|
+| `slot_open` | `peak` (i16 counts: the cells' gain shift) | `done` |
+| `slot_feed` | `samples` (8 kHz mono s16le, base64) | `done` (`filled_rows`) |
+| `slot_emit` | | `row`s (`where":"emit"`), `done`; an error before 174 rows are in |
+| `slot_sic` | `staged` (default true: start from the emit's decodes) | `row`s (`"sic"`), `done` |
+| `slot_finish` | | `row`s (`"tail"`), `done` |
+| `tx_open` | `text`, `f0_hz`, `amplitude`, `rate` (default 48000) | `tx` (`samples`) |
+| `tx_read` | `n` samples | `audio` (`data` base64 s16le, `remaining`) |
+| `resample` | `wav` (12 kHz), `out` (raw 8 kHz s16le) | `resampled` (`samples`, `peak`) |
+
+FT8 only. The caller holds the slot's clock. Drivers: `apps/serve/examples/slot_driver.py`, `tx_stream_test.py`.
+
 ## 5. Measuring a board
 
 ```sh

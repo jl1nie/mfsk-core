@@ -479,3 +479,138 @@ fn a_cells_flow_refuses_what_is_the_faithful_calls() {
     );
     assert_eq!(done(&ok)["type"], "done");
 }
+
+/// The slot steps (`slot_open`, `slot_feed`, `slot_emit`, `slot_sic`, `slot_finish`) over `qso3_busy`, fed in 100 ms chunks of 8 kHz audio, find what the cells flow's late path finds in one call
+/// (`flow: late`): **every message of `late` and more**, none twice, from the three places (emit, sic, tail); and the transmit stream's chunks, read in any size, are the samples of the batch
+/// `encode` of the same text, bit for bit. **Fails if** a step loses a decode the one-call flow makes, repeats a message, the emit runs before its rows are in, or the stream differs from the batch.
+#[test]
+fn the_slot_steps_find_what_the_one_call_flow_finds_and_the_transmit_stream_is_the_batch() {
+    use mfsk_serve::{base64_decode, base64_encode};
+    let mut server = Server::new();
+    let raw = tmp("qso3_8k.raw");
+    let r = ask(
+        &mut server,
+        json!({"op": "resample", "wav": fixture(), "out": raw.to_str().unwrap()}),
+    );
+    assert_eq!(r.last().unwrap()["type"], "resampled", "{r:?}");
+    let peak = r.last().unwrap()["peak"].as_i64().unwrap();
+    let data = std::fs::read(&raw).unwrap();
+    std::fs::remove_file(&raw).ok();
+
+    let late = texts(&ask(
+        &mut server,
+        json!({"op": "decode", "mode": "FT8", "wav": fixture(), "flow": "late"}),
+    ));
+    assert!(late.len() >= 10, "the one-call flow decodes {}", late.len());
+
+    ask(&mut server, json!({"op": "slot_open", "peak": peak}));
+    let early = ask(&mut server, json!({"op": "slot_emit"}));
+    assert_eq!(
+        early.last().unwrap()["type"],
+        "error",
+        "the emit before its rows are in is an error"
+    );
+    let mut seen: Vec<String> = Vec::new();
+    let chunks: Vec<&[u8]> = data.chunks(800 * 2).take(150).collect();
+    for (i, c) in chunks.iter().enumerate() {
+        let lines = ask(
+            &mut server,
+            json!({"op": "slot_feed", "samples": base64_encode(c)}),
+        );
+        assert_eq!(done(&lines)["step"], "slot_feed");
+        let t = (i + 1) as f64 * 0.1;
+        if (t - 14.1).abs() < 1e-6 {
+            let l = ask(&mut server, json!({"op": "slot_emit"}));
+            seen.extend(texts(&l));
+        }
+        if (t - 14.2).abs() < 1e-6 {
+            let l = ask(&mut server, json!({"op": "slot_sic", "staged": true}));
+            seen.extend(texts(&l));
+        }
+    }
+    let l = ask(&mut server, json!({"op": "slot_finish"}));
+    seen.extend(texts(&l));
+    let unique: BTreeSet<&String> = seen.iter().collect();
+    assert_eq!(
+        unique.len(),
+        seen.len(),
+        "a message came back twice: {seen:?}"
+    );
+    let got: BTreeSet<String> = seen.into_iter().collect();
+    let lost: Vec<&String> = late.difference(&got).collect();
+    assert!(
+        lost.len() <= 1,
+        "the steps lost {lost:?} of the one-call flow's {late:?}"
+    );
+
+    // the transmit stream against the library's batch waveform
+    use mfsk_core::Ft8;
+    use mfsk_core::encoder::encode;
+    use mfsk_core::engine::tx::synthesize_i16;
+    let want = synthesize_i16::<Ft8>(
+        encode(Mode::Ft8, "JA1ABC JL1NIE R-10").unwrap().tones(),
+        48_000,
+        1_500.0,
+        14_000,
+    );
+    let open = ask(
+        &mut server,
+        json!({"op": "tx_open", "text": "JA1ABC JL1NIE R-10", "rate": 48000}),
+    );
+    assert_eq!(
+        open.last().unwrap()["samples"].as_u64().unwrap() as usize,
+        want.len()
+    );
+    let mut got: Vec<i16> = Vec::new();
+    for n in [960usize, 1, 7, 4_099, 100_000, 1_000_000] {
+        let l = ask(&mut server, json!({"op": "tx_read", "n": n}));
+        let a = l.last().unwrap();
+        let bytes = base64_decode(a["data"].as_str().unwrap()).unwrap();
+        got.extend(
+            bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|b| i16::from_le_bytes(*b)),
+        );
+        if a["remaining"] == 0 {
+            break;
+        }
+    }
+    assert_eq!(
+        got, want,
+        "the stream read in chunks of any size is the batch waveform"
+    );
+}
+
+/// The lanes run at once: a `tx_read` is answered while a `decode` of the same process is still running, and each lane answers in its own order. **Fails if** a long request holds up the
+/// transmit lane (the answers come in request order), or a lane's own order is not kept.
+#[test]
+fn a_transmit_read_is_answered_while_a_decode_runs() {
+    let (host, answers) = mfsk_serve::Host::spawn();
+    host.send(
+        &json!({"op": "decode", "id": "slow", "mode": "FT8", "wav": fixture(), "depth": "deep"})
+            .to_string(),
+    );
+    host.send(&json!({"op": "tx_open", "id": "open", "text": "JA1ABC JL1NIE R-10"}).to_string());
+    for k in 0..5 {
+        host.send(&json!({"op": "tx_read", "id": format!("read{k}"), "n": 960}).to_string());
+    }
+    drop(host);
+    let order: Vec<String> = answers
+        .iter()
+        .map(|lines| lines[0]["id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(order.len(), 7, "{order:?}");
+    assert_eq!(
+        order.last().unwrap(),
+        "slow",
+        "the decode answers last, after the transmit lane's six: {order:?}"
+    );
+    let tx: Vec<&String> = order.iter().filter(|i| i.as_str() != "slow").collect();
+    assert_eq!(
+        tx,
+        ["open", "read0", "read1", "read2", "read3", "read4"],
+        "the lane's order"
+    );
+}

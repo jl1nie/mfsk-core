@@ -9,8 +9,18 @@
 //!
 //! The protocol is JSON lines: one request per line in, one or more response lines out, every
 //! line one JSON object carrying the request's `id` (whatever JSON value it was, or absent).
-//! Requests are served in order, one at a time. A line that cannot be served gets one
-//! `{"type":"error"}` line and the next request is served as usual. See `README.md`.
+//! A line that cannot be served gets one `{"type":"error"}` line and the next request is served
+//! as usual. See `README.md`.
+//!
+//! **Requests are served in order within a *lane*, and the three lanes run at once** ([`Host`]):
+//! `batch` (`decode`, `encode`, `resample`), `slot` (`slot_*`: the cells flow as it runs in a slot) and
+//! `tx` (`tx_open`, `tx_read`: a reply's waveform as a stream). A response's lines are written together, so
+//! they are never interleaved with another's; responses of different lanes arrive in the order they finish, and
+//! `id` says which request one answers. This is what lets a `tx_read` every 20 ms be answered while a
+//! `slot_sic` takes 335 ms (a Raspberry Pi Zero 2 W, one core: 549 ms late in one lane, 4.5 ms in two).
+//! [`Server::handle`] is the one-lane form (every request in order), which tests and `mfsk-serve decode` use.
+
+mod stream;
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -38,6 +48,81 @@ pub const DEFAULT_AMPLITUDE: i16 = 14_000;
 enum Request {
     Decode(DecodeReq),
     Encode(EncodeReq),
+    /// The cells flow as it runs in a slot (FT8, 8 kHz audio): see the `stream` module.
+    #[serde(rename = "slot_open")]
+    SlotOpen(SlotOpenReq),
+    #[serde(rename = "slot_feed")]
+    SlotFeed(SlotFeedReq),
+    #[serde(rename = "slot_emit")]
+    SlotEmit(IdOnly),
+    #[serde(rename = "slot_sic")]
+    SlotSic(SlotSicReq),
+    #[serde(rename = "slot_finish")]
+    SlotFinish(IdOnly),
+    /// A reply's waveform as a stream: 16-bit mono, `tx_read` for the chunks.
+    #[serde(rename = "tx_open")]
+    TxOpen(TxOpenReq),
+    #[serde(rename = "tx_read")]
+    TxRead(TxReadReq),
+    /// A 12 kHz file to the 8 kHz raw the slot steps take.
+    Resample(ResampleReq),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IdOnly {
+    id: Option<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SlotOpenReq {
+    id: Option<Value>,
+    /// The audio's peak in i16 counts (the cells' gain shift): the previous slot's, or a fixed level.
+    peak: i32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SlotFeedReq {
+    id: Option<Value>,
+    /// 8 kHz mono s16le, base64.
+    samples: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SlotSicReq {
+    id: Option<Value>,
+    /// Start from the emit's decodes (the default).
+    staged: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TxOpenReq {
+    id: Option<Value>,
+    text: String,
+    f0_hz: Option<f32>,
+    amplitude: Option<i16>,
+    /// 48000 by default (a USB audio class output's).
+    rate: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TxReadReq {
+    id: Option<Value>,
+    /// Samples wanted.
+    n: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResampleReq {
+    id: Option<Value>,
+    wav: String,
+    out: String,
 }
 
 #[derive(Deserialize)]
@@ -87,6 +172,8 @@ struct EncodeReq {
 #[derive(Default)]
 pub struct Server {
     decoders: HashMap<Mode, AnyDecoder>,
+    stream: Option<stream::Stream>,
+    tx: Option<mfsk_core::engine::dsp::gfsk::GfskI16Stream>,
 }
 
 enum Samples {
@@ -117,6 +204,83 @@ impl Samples {
     }
 }
 
+/// The three lanes of the concurrent host.
+#[derive(Clone, Copy)]
+enum Lane {
+    Batch,
+    Slot,
+    Tx,
+}
+
+fn lane_of(line: &str) -> Lane {
+    let op = serde_json::from_str::<Value>(line)
+        .ok()
+        .and_then(|v| v.get("op").and_then(Value::as_str).map(str::to_owned))
+        .unwrap_or_default();
+    match op.as_str() {
+        "slot_open" | "slot_feed" | "slot_emit" | "slot_sic" | "slot_finish" => Lane::Slot,
+        "tx_open" | "tx_read" => Lane::Tx,
+        _ => Lane::Batch,
+    }
+}
+
+/// Three [`Server`]s, one per lane, each on its own thread: a request goes to its lane by its `op` and waits only behind the requests of that lane. The answers (a request's lines together)
+/// come out of the receiver [`Host::spawn`] returns, in the order they finish.
+pub struct Host {
+    lanes: [Option<std::sync::mpsc::Sender<String>>; 3],
+    joins: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl Host {
+    /// Start the lanes. The answers arrive on the returned receiver; it ends when the host is dropped and every request has been answered.
+    pub fn spawn() -> (Self, std::sync::mpsc::Receiver<Vec<Value>>) {
+        let (out_tx, out_rx) = std::sync::mpsc::channel::<Vec<Value>>();
+        let mut lanes = [None, None, None];
+        let mut joins = Vec::new();
+        for (i, name) in ["batch", "slot", "tx"].into_iter().enumerate() {
+            let (tx, rx) = std::sync::mpsc::channel::<String>();
+            let out = out_tx.clone();
+            joins.push(
+                std::thread::Builder::new()
+                    .name(format!("mfsk-serve-{name}"))
+                    .spawn(move || {
+                        let mut server = Server::new();
+                        for line in rx {
+                            if out.send(server.handle(&line)).is_err() {
+                                break;
+                            }
+                        }
+                    })
+                    .expect("spawn a lane"),
+            );
+            lanes[i] = Some(tx);
+        }
+        (Self { lanes, joins }, out_rx)
+    }
+
+    /// Hand a request line to its lane.
+    pub fn send(&self, line: &str) {
+        let i = match lane_of(line) {
+            Lane::Batch => 0,
+            Lane::Slot => 1,
+            Lane::Tx => 2,
+        };
+        if let Some(tx) = &self.lanes[i] {
+            let _ = tx.send(line.to_string());
+        }
+    }
+}
+
+impl Drop for Host {
+    /// Close the lanes' inputs and wait for each to answer what it holds.
+    fn drop(&mut self) {
+        self.lanes = [None, None, None];
+        for j in self.joins.drain(..) {
+            let _ = j.join();
+        }
+    }
+}
+
 impl Server {
     /// A server with no decoder yet; each is built on its mode's first request.
     pub fn new() -> Self {
@@ -139,6 +303,8 @@ impl Server {
         let mode_name = match &request {
             Request::Decode(r) => r.mode.clone(),
             Request::Encode(r) => r.mode.clone(),
+            // the slot steps are FT8's
+            _ => "FT8".to_string(),
         };
         let Some(mode) = Mode::from_name(&mode_name) else {
             return vec![error(id, format!("unknown mode {mode_name:?}"))];
@@ -146,6 +312,7 @@ impl Server {
         let run = catch_unwind(AssertUnwindSafe(|| match request {
             Request::Decode(r) => self.decode(mode, r),
             Request::Encode(r) => self.encode(mode, r),
+            other => self.slot_op(other),
         }));
         match run {
             Ok(Ok(lines)) => lines,
@@ -158,6 +325,134 @@ impl Server {
                 )]
             }
         }
+    }
+
+    /// The slot steps and the transmit stream.
+    fn slot_op(&mut self, request: Request) -> Result<Vec<Value>, String> {
+        let step_lines = |id: &Option<Value>, kind: &str, st: stream::Step| -> Vec<Value> {
+            let mut lines: Vec<Value> = st
+                .rows
+                .iter()
+                .map(|r| {
+                    with_id(
+                        id,
+                        json!({
+                            "type": "row", "mode": "FT8", "text": r.text, "freq_hz": r.freq_hz,
+                            "dt_sec": r.dt_sec, "snr_db": r.snr_db, "where": r.place,
+                        }),
+                    )
+                })
+                .collect();
+            lines.push(with_id(
+                id,
+                json!({
+                    "type": "done", "step": kind, "rows": st.rows.len(),
+                    "elapsed_ms": st.elapsed_ms, "filled_rows": st.filled_rows,
+                }),
+            ));
+            lines
+        };
+        match request {
+            Request::SlotOpen(r) => {
+                let st = self
+                    .stream
+                    .get_or_insert_with(stream::Stream::spawn)
+                    .open(r.peak)?;
+                Ok(step_lines(&r.id, "slot_open", st))
+            }
+            Request::SlotFeed(r) => {
+                let bytes = base64_decode(&r.samples)?;
+                if bytes.len() % 2 != 0 {
+                    return Err("samples: an odd number of bytes".into());
+                }
+                let samples: Vec<i16> = bytes
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|b| i16::from_le_bytes(*b))
+                    .collect();
+                let st = self.open_stream()?.feed(samples)?;
+                Ok(step_lines(&r.id, "slot_feed", st))
+            }
+            Request::SlotEmit(r) => {
+                let st = self.open_stream()?.emit()?;
+                Ok(step_lines(&r.id, "slot_emit", st))
+            }
+            Request::SlotSic(r) => {
+                let st = self.open_stream()?.sic(r.staged.unwrap_or(true))?;
+                Ok(step_lines(&r.id, "slot_sic", st))
+            }
+            Request::SlotFinish(r) => {
+                let st = self.open_stream()?.finish()?;
+                Ok(step_lines(&r.id, "slot_finish", st))
+            }
+            Request::TxOpen(r) => {
+                use mfsk_core::Ft8;
+                let tx = encode(Mode::Ft8, &r.text).map_err(|e| e.to_string())?;
+                let rate = r.rate.unwrap_or(48_000);
+                if rate == 0 || rate > MAX_ENCODE_RATE {
+                    return Err(format!("rate {rate} is out of range"));
+                }
+                let stream = mfsk_core::engine::tx::synthesize_i16_stream::<Ft8>(
+                    tx.tones(),
+                    rate,
+                    r.f0_hz.unwrap_or(1500.0),
+                    r.amplitude.unwrap_or(DEFAULT_AMPLITUDE),
+                )
+                .ok_or("FT8 is GFSK")?;
+                let len = stream.len();
+                self.tx = Some(stream);
+                Ok(vec![with_id(
+                    &r.id,
+                    json!({ "type": "tx", "text": tx.text(), "rate": rate, "samples": len }),
+                )])
+            }
+            Request::TxRead(r) => {
+                let tx = self
+                    .tx
+                    .as_mut()
+                    .ok_or("no transmit stream: send tx_open first")?;
+                let mut buf = vec![0i16; r.n.min(1 << 20)];
+                let n = tx.fill(&mut buf);
+                let mut bytes = Vec::with_capacity(n * 2);
+                for x in &buf[..n] {
+                    bytes.extend_from_slice(&x.to_le_bytes());
+                }
+                Ok(vec![with_id(
+                    &r.id,
+                    json!({
+                        "type": "audio", "samples": n, "remaining": tx.remaining(),
+                        "data": base64_encode(&bytes),
+                    }),
+                )])
+            }
+            Request::Resample(r) => {
+                use mfsk_core::engine::dsp::resample::resample_to_8k;
+                let samples = read_audio(Path::new(&r.wav))?;
+                let pcm: Vec<i16> = match samples {
+                    Samples::I16(v) => v,
+                    Samples::F32(v) => v
+                        .iter()
+                        .map(|x| (x * 32767.0).round().clamp(-32768.0, 32767.0) as i16)
+                        .collect(),
+                };
+                let out = resample_to_8k(&pcm, DECODE_RATE);
+                let bytes: Vec<u8> = out.iter().flat_map(|x| x.to_le_bytes()).collect();
+                std::fs::write(&r.out, bytes).map_err(|e| format!("{}: {e}", r.out))?;
+                let peak = out.iter().map(|&x| i32::from(x).abs()).max().unwrap_or(0);
+                Ok(vec![with_id(
+                    &r.id,
+                    json!({ "type": "resampled", "samples": out.len(), "peak": peak }),
+                )])
+            }
+            Request::Decode(_) | Request::Encode(_) => unreachable!("handled by the caller"),
+        }
+    }
+
+    fn open_stream(&mut self) -> Result<&mut stream::Stream, String> {
+        self.stream
+            .as_mut()
+            .ok_or_else(|| "no slot is open: send slot_open first".to_string())
     }
 
     fn decoder(&mut self, mode: Mode) -> &mut AnyDecoder {
@@ -362,6 +657,65 @@ fn cells_flow(
         json!({ "type": "done", "flow": flow, "rows": rows, "elapsed_ms": elapsed_ms }),
     ));
     Ok(lines)
+}
+
+const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// Standard base64 (with padding): the audio of the slot steps and of `tx_read` crosses the JSON line as text.
+pub fn base64_encode(b: &[u8]) -> String {
+    let mut out = String::with_capacity(b.len().div_ceil(3) * 4);
+    for c in b.chunks(3) {
+        let n = (u32::from(c[0]) << 16)
+            | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*c.get(2).unwrap_or(&0));
+        out.push(B64[(n >> 18) as usize & 63] as char);
+        out.push(B64[(n >> 12) as usize & 63] as char);
+        out.push(if c.len() > 1 {
+            B64[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if c.len() > 2 {
+            B64[n as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+pub fn base64_decode(s: &str) -> Result<Vec<u8>, String> {
+    let val = |c: u8| -> Result<u32, String> {
+        match c {
+            b'A'..=b'Z' => Ok(u32::from(c - b'A')),
+            b'a'..=b'z' => Ok(u32::from(c - b'a') + 26),
+            b'0'..=b'9' => Ok(u32::from(c - b'0') + 52),
+            b'+' => Ok(62),
+            b'/' => Ok(63),
+            _ => Err(format!("base64: byte {c} is not in the alphabet")),
+        }
+    };
+    let b: Vec<u8> = s.bytes().filter(|c| !c.is_ascii_whitespace()).collect();
+    if !b.len().is_multiple_of(4) {
+        return Err("base64: length is not a multiple of 4".into());
+    }
+    let mut out = Vec::with_capacity(b.len() / 4 * 3);
+    for q in b.chunks(4) {
+        let pad = q.iter().rev().take_while(|&&c| c == b'=').count();
+        let mut n = 0u32;
+        for &c in &q[..4 - pad] {
+            n = (n << 6) | val(c)?;
+        }
+        n <<= 6 * pad as u32;
+        out.push((n >> 16) as u8);
+        if pad < 2 {
+            out.push((n >> 8) as u8);
+        }
+        if pad < 1 {
+            out.push(n as u8);
+        }
+    }
+    Ok(out)
 }
 
 fn with_id(id: &Option<Value>, mut v: Value) -> Value {

@@ -84,19 +84,34 @@ fn main() -> ExitCode {
 }
 
 fn serve() -> ExitCode {
-    let mut server = Server::new();
+    // three lanes (batch, slot, tx) run at once: a long request does not hold up the others'; the writer prints each answer's lines together
+    let (host, answers) = mfsk_serve::Host::spawn();
+    let writer = std::thread::spawn(move || {
+        for lines in answers {
+            if emit(&lines).is_err() {
+                return false; // the reader of stdout is gone
+            }
+        }
+        true
+    });
+    let mut ok = true;
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else {
-            return ExitCode::FAILURE;
+            ok = false;
+            break;
         };
         if line.trim().is_empty() {
             continue;
         }
-        if emit(&server.handle(&line)).is_err() {
-            return ExitCode::FAILURE; // the reader of stdout is gone
-        }
+        host.send(&line);
     }
-    ExitCode::SUCCESS
+    drop(host); // each lane answers what it holds, then the writer's input ends
+    let written = writer.join().unwrap_or(false);
+    if ok && written {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
 }
 
 fn one_shot(args: &[String], bench: bool) -> ExitCode {

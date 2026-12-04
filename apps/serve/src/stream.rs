@@ -1,0 +1,385 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! The cells flow **as it runs in a slot**: audio in 100 ms chunks, the early emit, the SIC that starts from the emit's decodes, the tail, and the reply's waveform as a stream.
+//!
+//! `mfsk-serve`'s `decode` takes a whole slot. A program that drives a receiver in real time (a Raspberry Pi Zero 2 W with an IC-705's USB audio) holds the slot's clock itself and calls
+//! these steps when the clock says so, which is what `mfsk-core/examples/pi3_stream.rs` models in virtual time (`docs/notes/FT8_REPLY_TIMELINE.md` sections 6 and 8). The decoder's pieces borrow
+//! each other (`CellsWorker` holds `&mut` scratch and `&` tables), so they live on **one worker thread**; the request handler sends it commands and waits for the answer.
+//!
+//! One slot at a time: `slot_open`, `slot_feed` (as often as the audio arrives), `slot_emit`, `slot_sic`, `slot_finish`. Audio is 8 kHz mono 16-bit (the cells flow's rate): the resampler of a 12 kHz
+//! source is the caller's, or `resample`'s for a file.
+
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::thread::JoinHandle;
+use std::time::Instant;
+
+use mfsk_core::engine::source::SliceSource;
+use mfsk_core::engine::sync::SyncCandidate;
+use mfsk_core::ft8::decode_block::{
+    CellTables, CellsOptions, CellsPart, CellsProducer, CellsWorker, Found, Ft8BpScratch, Ft8Rate,
+    GatedSearch, HalfDbCells, OsdOptions, OsdSeeds, SicStorage, SnrBaseline, candidate_ready,
+    gain_shift_for_peak, merge_cells_parts, search_cells, search_cells_after,
+    sic_passes_with_known, sic_signal_capacity,
+};
+use mfsk_core::msg::wsjt77::unpack77;
+
+/// The row at which the early emit runs (the board's: row pair 87, about 14.1 s).
+pub const EMIT_ROWS: usize = 174;
+
+/// One decode, as the slot steps return it.
+pub struct Row {
+    pub text: String,
+    pub freq_hz: f32,
+    pub dt_sec: f32,
+    pub snr_db: f32,
+    /// `emit`, `sic` or `tail`.
+    pub place: &'static str,
+}
+
+/// What a step did: the decodes it made (new ones: a message already returned is not returned again) and what it cost.
+pub struct Step {
+    pub rows: Vec<Row>,
+    pub elapsed_ms: f64,
+    pub filled_rows: usize,
+}
+
+enum Cmd {
+    Open { peak: i32 },
+    Feed(Vec<i16>),
+    Emit,
+    Sic { staged: bool },
+    Finish,
+    Quit,
+}
+
+type Reply = Result<Step, String>;
+
+/// The worker thread and its channels.
+pub struct Stream {
+    tx: Sender<Cmd>,
+    rx: Receiver<Reply>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl Stream {
+    /// Start the worker (the decoder's scratch is allocated on its first `Open`).
+    pub fn spawn() -> Self {
+        let (tx, cmd_rx) = channel();
+        let (reply_tx, rx) = channel();
+        let join = std::thread::Builder::new()
+            .name("mfsk-stream".into())
+            .stack_size(8 << 20)
+            .spawn(move || worker(cmd_rx, reply_tx))
+            .expect("spawn the stream worker");
+        Self {
+            tx,
+            rx,
+            join: Some(join),
+        }
+    }
+
+    fn call(&mut self, c: Cmd) -> Reply {
+        self.tx
+            .send(c)
+            .map_err(|_| "the stream worker is gone".to_string())?;
+        self.rx
+            .recv()
+            .map_err(|_| "the stream worker is gone".to_string())?
+    }
+
+    /// Begin a slot. `peak` is the audio's peak (the gain shift of the cells; a live caller passes the previous slot's, or a fixed level).
+    pub fn open(&mut self, peak: i32) -> Reply {
+        self.call(Cmd::Open { peak })
+    }
+
+    /// The next chunk of 8 kHz audio.
+    pub fn feed(&mut self, samples: Vec<i16>) -> Reply {
+        self.call(Cmd::Feed(samples))
+    }
+
+    /// The early emit: the candidates whose rows are all in, decoded now. Fails until the store has [`EMIT_ROWS`] rows.
+    pub fn emit(&mut self) -> Reply {
+        self.call(Cmd::Emit)
+    }
+
+    /// The SIC on a copy of the store as it is, with the audio so far; `staged` starts it from the emit's decodes.
+    pub fn sic(&mut self, staged: bool) -> Reply {
+        self.call(Cmd::Sic { staged })
+    }
+
+    /// The slot's end: the tail (the search made from the SIC's, the candidates not yet tried, the OSD pass).
+    pub fn finish(&mut self) -> Reply {
+        self.call(Cmd::Finish)
+    }
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        let _ = self.tx.send(Cmd::Quit);
+        if let Some(j) = self.join.take() {
+            let _ = j.join();
+        }
+    }
+}
+
+fn text(f: &Found) -> String {
+    unpack77(f.res.message77())
+        .map(|m| m.split_whitespace().collect::<Vec<_>>().join(" "))
+        .unwrap_or_default()
+}
+
+fn row(f: &Found, place: &'static str) -> Row {
+    Row {
+        text: text(f),
+        freq_hz: f.res.freq_hz,
+        dt_sec: f.res.dt_sec,
+        snr_db: f.res.snr_db,
+        place,
+    }
+}
+
+/// Everything a slot holds between its steps.
+struct Slot {
+    producer: CellsProducer,
+    /// the 8 kHz audio of the slot so far
+    audio: Vec<i16>,
+    /// the window the producer reads, and the sample the window starts at
+    win: Vec<i16>,
+    first: usize,
+    found: Vec<Found>,
+    /// the candidates the emit tried; replaced by the SIC's list
+    early_cands: Vec<SyncCandidate>,
+    sic_part: Option<(CellsPart, usize)>,
+    emitted: bool,
+    /// the messages returned so far
+    told: std::collections::HashSet<String>,
+}
+
+fn worker(cmd_rx: Receiver<Cmd>, reply_tx: Sender<Reply>) {
+    let rate = Ft8Rate::Hz8000;
+    // the best configuration measured: the SIC with the OSD at once, 100 candidates searched, 30 decoded
+    let options = CellsOptions::p0_late().with_osd(OsdOptions::Inline {
+        seeds: OsdSeeds::Faithful,
+    });
+    let depth = options.depth();
+    let passes = options.sic.map_or(1, |s| s.passes);
+    let search = GatedSearch::new(200.0, 3000.0, 1.3, 100);
+    let tables = CellTables::new();
+    let mut cs: Box<[[mfsk_core::engine::scalar::Cmplx<f32>; 8]; 79]> =
+        vec![[mfsk_core::engine::scalar::Cmplx::<f32>::default(); 8]; 79]
+            .try_into()
+            .expect("79 x 8");
+    let mut bp = Box::new(Ft8BpScratch::new());
+    let mut cw = CellsWorker::new(&mut cs, &mut bp, &tables).with_options(&options);
+    cw.reserve_osd_work();
+    let mut slot: Option<Slot> = None;
+    let mut store_after: Option<HalfDbCells> = None;
+    let _ = &mut store_after;
+
+    while let Ok(cmd) = cmd_rx.recv() {
+        let t = Instant::now();
+        let reply: Reply = match cmd {
+            Cmd::Quit => break,
+            Cmd::Open { peak } => {
+                match CellsProducer::new(rate, &search, gain_shift_for_peak(peak)) {
+                    Some(producer) => {
+                        slot = Some(Slot {
+                            producer,
+                            audio: Vec::with_capacity(120_000),
+                            win: Vec::with_capacity(3_200 + 2_560 + 800),
+                            first: 0,
+                            found: Vec::new(),
+                            early_cands: Vec::new(),
+                            sic_part: None,
+                            emitted: false,
+                            told: Default::default(),
+                        });
+                        Ok(Step {
+                            rows: Vec::new(),
+                            elapsed_ms: 0.0,
+                            filled_rows: 0,
+                        })
+                    }
+                    None => Err("the cells flow is not available at 8 kHz in this build".into()),
+                }
+            }
+            _ => match slot.as_mut() {
+                None => Err("no slot is open: send slot_open first".into()),
+                Some(s) => step(s, cmd, &mut cw, &options, &search, &tables, depth, passes),
+            },
+        };
+        let reply = reply.map(|mut st| {
+            st.elapsed_ms = t.elapsed().as_secs_f64() * 1e3;
+            st
+        });
+        if reply_tx.send(reply).is_err() {
+            break;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn step(
+    s: &mut Slot,
+    cmd: Cmd,
+    cw: &mut CellsWorker<'_>,
+    options: &CellsOptions,
+    search: &GatedSearch,
+    tables: &CellTables,
+    depth: mfsk_core::ft8::decode::DecodeDepth,
+    passes: usize,
+) -> Reply {
+    let rate = Ft8Rate::Hz8000;
+    let mut rows: Vec<Row> = Vec::new();
+    match cmd {
+        Cmd::Feed(chunk) => {
+            s.audio.extend_from_slice(&chunk);
+            s.win.extend_from_slice(&chunk);
+            s.producer.advance_window(&s.win, s.first);
+            let arrived = s.audio.len();
+            let keep = s.producer.first_needed().clamp(s.first, arrived);
+            if keep - s.first >= 2_560 {
+                s.win.drain(..keep - s.first);
+                s.first = keep;
+            }
+        }
+        Cmd::Emit => {
+            if s.producer.store().filled_rows() < EMIT_ROWS {
+                return Err(format!(
+                    "not ready: {} of {EMIT_ROWS} rows",
+                    s.producer.store().filled_rows()
+                ));
+            }
+            let store = s.producer.store();
+            let part = search_cells(store, search, store.carrier_bins());
+            let list = merge_cells_parts(&[part], search, rate);
+            for (c, hs) in list.iter().take(options.max_cand) {
+                if candidate_ready(store, c) {
+                    s.early_cands.push(c.clone());
+                    if let Some(f) = cw.decode_candidate_hs(store, c, *hs, depth, 0.25) {
+                        if s.told.insert(text(&f)) {
+                            rows.push(row(&f, "emit"));
+                        }
+                        s.found.push(f);
+                    }
+                }
+            }
+            s.emitted = true;
+        }
+        Cmd::Sic { staged } => {
+            let staged = staged && s.emitted;
+            let now = s.producer.store();
+            let part = search_cells(now, search, now.carrier_bins());
+            let list = merge_cells_parts(std::slice::from_ref(&part), search, rate);
+            let emit_cands = std::mem::take(&mut s.early_cands);
+            s.early_cands = list
+                .iter()
+                .take(options.max_cand)
+                .map(|(c, _)| c.clone())
+                .collect();
+            s.sic_part = Some((part, now.filled_rows()));
+            let known0: Vec<Found> = if staged {
+                std::mem::take(&mut s.found)
+            } else {
+                Vec::new()
+            };
+            let mut list_round: Vec<(SyncCandidate, u8)> = if staged {
+                list.iter()
+                    .filter(|(c, _)| {
+                        !emit_cands.iter().any(|e| {
+                            (e.freq_hz - c.freq_hz).abs() <= 3.2
+                                && (e.dt_sec - c.dt_sec).abs() <= 0.12
+                        })
+                    })
+                    .cloned()
+                    .collect()
+            } else {
+                list.clone()
+            };
+            if staged {
+                list_round.truncate(options.max_cand.saturating_sub(emit_cands.len()));
+            }
+            let mut copy = HalfDbCells::new(rate, now.first_bin(), now.n_freq(), now.n_time());
+            copy.copy_from(now);
+            let mut audio = s.audio.clone();
+            audio.resize(180_000 * 8_000 / 12_000, 0);
+            let mut storage = SicStorage::new(
+                rate,
+                sic_signal_capacity(options.max_cand, passes) + known0.len(),
+            );
+            let results = sic_passes_with_known(
+                &mut SliceSource(&audio),
+                rate,
+                search,
+                options.max_cand,
+                passes,
+                &list_round,
+                &mut copy,
+                tables,
+                &mut storage.scratch(),
+                known0,
+                |cells, cands, max_cand, known| {
+                    let _ = cw.decode_round(cells, cands, max_cand, depth, 0.25, known);
+                },
+            );
+            for r in &results {
+                let msg = unpack77(r.message77())
+                    .map(|m| m.split_whitespace().collect::<Vec<_>>().join(" "))
+                    .unwrap_or_default();
+                if s.told.insert(msg.clone()) {
+                    rows.push(Row {
+                        text: msg,
+                        freq_hz: r.freq_hz,
+                        dt_sec: r.dt_sec,
+                        snr_db: r.snr_db,
+                        place: "sic",
+                    });
+                }
+            }
+        }
+        Cmd::Finish => {
+            // the slot is over: the window path's tail on the complete store, its search made from the SIC's if there was one
+            let mut producer = std::mem::replace(
+                &mut s.producer,
+                CellsProducer::new(rate, search, 0).ok_or("8 kHz")?,
+            );
+            producer.finish_window(&s.win, s.first);
+            let store = producer.into_store();
+            let part = match &s.sic_part {
+                Some((p, f)) => search_cells_after(&store, search, store.carrier_bins(), p, *f),
+                None => search_cells(&store, search, store.carrier_bins()),
+            };
+            let list = merge_cells_parts(&[part], search, rate);
+            let before = s.found.len();
+            for (c, hs) in list.iter().take(options.max_cand) {
+                let has = s.early_cands.iter().any(|e| {
+                    (e.freq_hz - c.freq_hz).abs() <= 3.2 && (e.dt_sec - c.dt_sec).abs() <= 0.12
+                });
+                if !has && let Some(f) = cw.decode_candidate_hs(&store, c, *hs, depth, 0.25) {
+                    s.found.push(f);
+                }
+            }
+            let osd_k = match options.osd {
+                OsdOptions::Capped { k, .. } => k,
+                _ => 0,
+            };
+            cw.osd_pass(&store, osd_k, depth, &mut s.found);
+            let _ = cw.take_bp_stats();
+            let base = SnrBaseline::new(&store, tables);
+            for f in s.found[before..].iter_mut() {
+                base.apply(&store, tables, f);
+            }
+            for f in &s.found[before..] {
+                if s.told.insert(text(f)) {
+                    rows.push(row(f, "tail"));
+                }
+            }
+            // a fresh producer is left behind: the next slot is opened anew
+        }
+        Cmd::Open { .. } | Cmd::Quit => unreachable!("handled by the caller"),
+    }
+    Ok(Step {
+        rows,
+        elapsed_ms: 0.0,
+        filled_rows: s.producer.store().filled_rows(),
+    })
+}

@@ -107,6 +107,23 @@ depth、帯域などの設定はこのリクエストのものです。省略し
 JSON でない行には `id` がありません。ライブラリの中で panic したリクエストには `error` が返り、そのモードのデコーダは破棄されます(次のリクエストで空のまま作り直されます)。
 panic の後は状態が分からないためです。
 
+### スロットの各段、送信ストリーム、レーン
+
+`mfsk-serve` は 3 つの**レーン**を同時に動かします。`batch`（`decode`、`encode`、`resample`）、`slot`、`tx` です。リクエストは同じレーンのリクエストの後ろでだけ待ち、1 つの応答の行はまとめて書かれ、別レーンの応答は終わった順に届くので、`id` で対応づけます（`mfsk-serve decode` が使う `Server::handle` は 1 レーン形です）。Pi Zero 2 W（1 コア）で、`slot_emit`（約 270 ms）と `slot_sic`（約 350 ms）の最中も、20 ms ごとの `tx_read` の遅れは 10 ms 以内でした。1 レーンでは最大 549 ms 遅れました。
+
+| op | リクエスト | 応答 |
+|---|---|---|
+| `slot_open` | `peak`（i16 の値。cells のゲインシフト） | `done` |
+| `slot_feed` | `samples`（8 kHz モノ s16le、base64） | `done`（`filled_rows`） |
+| `slot_emit` | | `row`（`"where":"emit"`）、`done`。174 行が揃う前は error |
+| `slot_sic` | `staged`（既定 true: emit のデコードから始める） | `row`（`"sic"`）、`done` |
+| `slot_finish` | | `row`（`"tail"`）、`done` |
+| `tx_open` | `text`、`f0_hz`、`amplitude`、`rate`（既定 48000） | `tx`（`samples`） |
+| `tx_read` | `n` サンプル | `audio`（`data` は base64 s16le、`remaining`） |
+| `resample` | `wav`（12 kHz）、`out`（8 kHz s16le の raw） | `resampled`（`samples`、`peak`） |
+
+FT8 のみ。スロットの時計は呼び出し側が持ちます。ドライバ: `apps/serve/examples/slot_driver.py`、`tx_stream_test.py`。
+
 ## 5. ボードで測る
 
 ```sh
