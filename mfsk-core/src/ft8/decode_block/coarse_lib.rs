@@ -421,13 +421,31 @@ const _: () = assert!(COUNT_RADIX == 128 && 21 * 4 < COUNT_RADIX);
 /// truncating division, the same positions off the slot skipped), by `ft8_sync_score`'s sum **regrouped**: the terms of a symbol do not depend on the position (`symbol_terms`), so they are made
 /// once for every row and symbol of the carrier into `w` (`rows x SYM_STRIDE`), and each position adds up its 21 symbols' entries. A position cost about 1 200 host instructions
 /// with 260 conditional branches before (the CoreS3 spends about 4 000 cycles on it: the scoring is CPU-bound, not memory-bound, measured with narrow and whole ranges).
+#[cfg(test)]
 fn carrier_scores(cells: &CellsRef<'_>, rel_k: usize, w: &mut [i32], out: &mut [i32; NJ]) {
+    carrier_scores_impl(cells, rel_k, w, out, |_| true, 0);
+}
+
+/// [`carrier_scores`] for the positions `jj_from..` only, forming only the rows `need` names (the rows those positions add up): the same entries, to the integer, for the positions it computes;
+/// `out[..jj_from]` is not written. `carrier_scores` is this with every row and every position.
+#[inline(always)]
+fn carrier_scores_impl(
+    cells: &CellsRef<'_>,
+    rel_k: usize,
+    w: &mut [i32],
+    out: &mut [i32; NJ],
+    need: impl Fn(usize) -> bool,
+    jj_from: usize,
+) {
     let (nf, rows) = (cells.n_freq, cells.n_time);
     let d = cells.data;
     debug_assert!(w.len() >= rows * SYM_STRIDE);
     // rows 2 ..= rows - 3 have every neighbour row: one 15-byte window a row (tones 0..=7 are 14 bins) and no per-symbol test
     let interior = 2..rows.saturating_sub(2);
     for r in 0..rows {
+        if !need(r) {
+            continue;
+        }
         if interior.contains(&r) {
             let win = |row: usize| -> &[u8; 15] { d[row * nf + rel_k..][..15].try_into().unwrap() };
             let (cur, back, fwd) = (win(r), win(r - 2), win(r + 2));
@@ -461,7 +479,7 @@ fn carrier_scores(cells: &CellsRef<'_>, rel_k: usize, w: &mut [i32], out: &mut [
         }
     }
     let rows_i = rows as i32;
-    for (jj, o) in out.iter_mut().enumerate() {
+    for (jj, o) in out.iter_mut().enumerate().skip(jj_from) {
         let j0 = J0_MIN + jj as i32;
         let mut acc = 0i32;
         for m in 0..3i32 {
@@ -505,7 +523,29 @@ fn band_best(
     keep_raw: usize,
     allowed: Option<&dyn Fn(usize) -> bool>,
 ) -> Vec<Pos> {
+    band_best_from(cells, lo, k_first, k_last, keep_raw, allowed, None)
+}
+
+/// [`band_best`] over the positions at or after row `j_min` (`None`: every position): the rows those positions read are the only ones formed.
+fn band_best_from(
+    cells: &CellsRef<'_>,
+    lo: usize,
+    k_first: usize,
+    k_last: usize,
+    keep_raw: usize,
+    allowed: Option<&dyn Fn(usize) -> bool>,
+    j_min: Option<i32>,
+) -> Vec<Pos> {
     let n_car = k_last - k_first + 1;
+    let jj_from = j_min.map_or(0, |j| (j - J0_MIN).clamp(0, NJ as i32) as usize);
+    // the rows of the three blocks of positions `j_min..` (a block is 13 rows from the position's row plus 72 a block)
+    let need = |r: usize| match j_min {
+        None => true,
+        Some(jm) => (0..3).any(|m| {
+            let r = r as i32;
+            r >= jm + 72 * m && r <= J0_MIN + NJ as i32 - 1 + 72 * m + 12
+        }),
+    };
     // scores above 127 are clamped to 127 (a tie of very strong signals is broken by carrier and row, not by the peak: none is that
     // strong in the corpora, where the contrasts against the adjacent symbols keep a clean signal near 30-60)
     // a carrier is a `u16` in `Pos`: a store reaching past bin 65 535 (none the search's bands make: 1 920 at 12 kHz) is refused, not truncated
@@ -524,8 +564,8 @@ fn band_best(
             continue;
         }
         let rel_k = k_first + ci - lo;
-        carrier_scores(cells, rel_k, &mut w, &mut carrier);
-        for (jj, &s) in carrier.iter().enumerate() {
+        carrier_scores_impl(cells, rel_k, &mut w, &mut carrier, need, jj_from);
+        for (jj, &s) in carrier.iter().enumerate().skip(jj_from) {
             if s < MIN_SCORE || keep_raw == 0 {
                 continue;
             }
@@ -802,6 +842,38 @@ pub fn search_cells(
         keep_raw,
         None,
     ))
+}
+
+/// [`search_cells`] of a store that has been written since `prev` (a search of its first `filled_then` rows) **made from `prev`**: a position whose reads (its three blocks'
+/// symbols' rows and their neighbours: up to row `j0 + 158`) were all inside the first `filled_then` rows scores as it did, so only the positions from row `filled_then - 158` on are
+/// scored again (about 37 % of them, over the rows they read: half of a carrier's terms), and the best `keep_raw` of the two sets is the best of every position of the slot. **The
+/// same positions, in the same order, as [`search_cells`] of the whole store** (a test pins it for 150 to 183 rows); the one thing that is not exact is a position that `prev`'s heap
+/// dropped for its rank and the full search would keep, because a recomputed one fell below it: none was seen in the 60 slots (the heap holds 3 600).
+pub fn search_cells_after(
+    store: &HalfDbCells,
+    search: &super::coarse_sync::GatedSearch,
+    carriers: core::ops::Range<usize>,
+    prev: &CellsPart,
+    filled_then: usize,
+) -> CellsPart {
+    let range = store.carrier_bins();
+    let (lo, hi) = (carriers.start.max(range.start), carriers.end.min(range.end));
+    if lo >= hi || store.filled == 0 || search.keep == 0 {
+        return CellsPart(Vec::new());
+    }
+    let keep_raw = RAW_FACTOR * POOL.max(search.keep);
+    let j_min = filled_then as i32 - 158;
+    let new = band_best_from(
+        &store.view(),
+        store.first_bin,
+        lo,
+        hi - 1,
+        keep_raw,
+        None,
+        Some(j_min),
+    );
+    let kept: Vec<Pos> = prev.0.iter().filter(|p| p.j() < j_min).copied().collect();
+    CellsPart(merge(&[kept.as_slice(), new.as_slice()], keep_raw).collect())
 }
 
 /// The candidates of the parts of one search, in the search's order (`ft8_lib`'s statistic, the hard-sync order over the best pool, at most `search.keep`): **the list
@@ -1322,6 +1394,49 @@ mod tests {
                 key(&merge_cells_parts(&parts, &gs, Ft8Rate::Hz8000)),
                 key(&list),
                 "{n} parts"
+            );
+        }
+    }
+
+    /// [`search_cells_after`]: a search made from an earlier one (of the first `fill` rows) over the store written since is **the whole search's positions, in its order**, for the
+    /// fills the board's emit and the early SIC use and the rows around them. **Fails if** a position that read a row past the fill is taken from the earlier search, one that did not is
+    /// scored again with another value, or the merge reorders them.
+    #[test]
+    fn a_search_made_from_an_earlier_one_is_the_whole_search() {
+        let signals = [
+            ("CQ", "K1ABC", "FN42", 700.0f32, 0.2f32, 6000i16),
+            ("K1ABC", "W9XYZ", "-12", 1500.3, 1.9, 5000),
+            ("CQ", "JA1ABC", "PM95", 2300.7, 2.4, 5000),
+            ("W9XYZ", "K1ABC", "RR73", 2900.0, 1.1, 8000),
+        ];
+        let s = slot(&signals, 11);
+        let gs = super::super::coarse_sync::GatedSearch::new(200.0, 3000.0, 1.3, 30);
+        let (_, whole) =
+            coarse_sync_gated_cells(&mut SliceSource(&s), Ft8Rate::Hz8000, &gs, 1).unwrap();
+        let full = search_cells(&whole, &gs, whole.carrier_bins());
+        for fill in [120usize, 150, 160, 170, 174, 175, 180, 183, 184] {
+            let mut partial = HalfDbCells::new(
+                Ft8Rate::Hz8000,
+                whole.first_bin(),
+                whole.n_freq(),
+                whole.n_time(),
+            );
+            for row in 0..fill.min(whole.n_time()) {
+                for (c, bin) in partial.row_mut(row).iter_mut().zip(whole.first_bin()..) {
+                    *c = whole.cell(row, bin).unwrap();
+                }
+                partial.mark_filled(row + 1);
+            }
+            let prev = search_cells(&partial, &gs, partial.carrier_bins());
+            let after = search_cells_after(&whole, &gs, whole.carrier_bins(), &prev, fill);
+            assert_eq!(after.0.len(), full.0.len(), "fill {fill}: positions");
+            assert!(
+                after
+                    .0
+                    .iter()
+                    .zip(&full.0)
+                    .all(|(a, b)| (a.k(), a.j(), a.score, a.hs) == (b.k(), b.j(), b.score, b.hs)),
+                "fill {fill}: a position or its order differs"
             );
         }
     }

@@ -394,6 +394,27 @@ ten runs), as WSJT-X does. `pi3_sic_split osd=inline` and `pi3_stream sic=T osd=
 - Predicted before the run: the SIC at 0.45-0.60 s (0.51 s), the 2-core bound at 1.3-1.5 x (1.41 x); the maximum of the work after the end at 14.5 s was predicted within 150 ms and is 177 ms.
 - A second core (the rounds are 58 % now) would give at most 1.41 x; the SIC at 14.0 s already finishes before the slot's end on one core.
 
+### 8.5a The tail's search made from the early SIC's, and a SIC that starts from the emit's decodes (Pi Zero 2 W, one core, 60 slots, 2026-12-04)
+
+Two changes to the time after the slot's end that keep the decodes. Both run on the model of section 8.3-8.5 (`pi3_stream sic=T osd=inline`), the second behind `PI3_STAGED`, the first behind `PI3_INC`.
+
+**1. The tail's search from the SIC's (`search_cells_after`, `PI3_INC=1`).** The cells search scores each position (carrier, row) by `ft8_lib`'s integer statistic, **on that carrier's cells alone**: no normalisation across carriers. A position whose reads (its three Costas blocks' rows and their neighbours: up to row `j0 + 158`) all lay inside the rows written when the early search ran scores as it did, so the tail rescored only the positions from row `filled - 158` on (37 % of them, over the rows they read: half of a carrier's terms) and merges them with the earlier search's. **The same positions in the same order as the whole search** (a unit test at 9 fills from 120 to 184 rows; the candidate list equal on every run of the 60 slots; the one thing not exact is a position the earlier search's 3 600-position heap dropped and the whole search would keep: none seen). Pi: the tail's search + merge **25.2 -> 14.5 ms** (p90 25.5 -> 14.6), the tail 54 -> 43 ms (max 114 -> 103.5), the same 1 219 decodes, two runs within 0.4 ms.
+
+**2. A SIC that starts from the emit (`sic_passes_with_known`, `PI3_STAGED=eq`).** The window path's early emit (row 174, 14.1 s) runs as well; the SIC starts after it with the emit's decodes in `known` (subtracted with the first pass's) and the candidates the emit tried (decoded or not: the same cells give the same answer) left out of the first round, the candidate budget kept (`eq`: the emit's attempts count against the SIC's 30).
+
+| (Pi, 60 slots, `PI3_INC=1`, two runs each) | unstaged, SIC at 14.0 s | **staged, SIC at 14.2 s** |
+|---|---|---|
+| found of `jt9`'s 1 458 | 1 199 (82.2 %) | **1 208 (82.9 %)** |
+| extras | 20 | 20 |
+| the SIC's cost (median / p90 / max) | 533 / 593 / 651 ms | 453 / 496 / 574 ms |
+| the emit's cost (median) | | 105 ms |
+| the SIC done (median / max) | 14.53 / 14.65 s | 14.68 / 14.77 s |
+| **the tail after the slot's end (median / max)** | 43.2 / 103.4 ms | **36.5 / 87.6 ms** |
+
+The work is the same in total (105 + 453 = 558 ms against 533 ms), it is only placed differently, and **0.7 points more are found**. The host agrees (82.2 -> 82.9 %, SIC 29.4 -> 24.1 ms plus 5.3 ms of emit). Why more are found is **not explained**: the same cells give the same answer to a candidate, and the budget is equal; the order in which the candidates are tried (the emit takes the ready ones, the first round the others) is the difference I can name, not a cause. The SIC is done 0.32 s before the slot's end (0.47 s unstaged). Also run on the host with the emit's candidates as an addition (`PI3_STAGED=1`, not `eq`): 82.9 % at 14.5 s with the SIC's cost unchanged, which is what more candidates buys (`PROFILES.md`).
+
+**Not done**: the CoreS3's flow is not changed: its emit and its late path are the board's tasks (`cells_pipeline.rs`), and `sic_passes_with_known` is the library's side only.
+
 ### 8.6 What the AP pass and the SIC each give the partner's reply, in a busy band (`ap_busy_cells`, host x86, 60 recordings; measured 2026-12-04)
 
 The method of `ap_qso busy` (`PI3_JT9_GAP.md` section 23) for the cells flow: a real recording is the background; the reply `K1JT HA0DU RR73` (stage Rogers) or `-15` (Replying) is added at two start times at an SNR on

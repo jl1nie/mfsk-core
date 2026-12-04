@@ -49,12 +49,13 @@ use std::time::Instant;
 use mfsk_core::engine::dsp::resample::resample_to_8k;
 use mfsk_core::engine::scalar::Cmplx;
 use mfsk_core::engine::source::SliceSource;
+use mfsk_core::engine::sync::SyncCandidate;
 use mfsk_core::ft8::decode::DecodeDepth;
 use mfsk_core::ft8::decode_block::{
-    ApContext, ApStage, CellTables, CellsOptions, CellsProducer, CellsWorker, Found, Ft8BpScratch,
-    Ft8Rate, GatedSearch, HalfDbCells, OsdOptions, OsdSeeds, SicStorage, SnrBaseline,
-    candidate_ready, gain_shift_for_peak, merge_cells_parts, search_cells, sic_passes_with,
-    sic_signal_capacity,
+    ApContext, ApStage, CellTables, CellsOptions, CellsPart, CellsProducer, CellsWorker, Found,
+    Ft8BpScratch, Ft8Rate, GatedSearch, HalfDbCells, OsdOptions, OsdSeeds, SicStorage, SnrBaseline,
+    candidate_ready, gain_shift_for_peak, merge_cells_parts, search_cells, search_cells_after,
+    sic_passes_with_known, sic_signal_capacity,
 };
 use mfsk_core::msg::wsjt77::unpack77;
 
@@ -214,6 +215,9 @@ fn run_slot(
     let mut found: Vec<Found> = Vec::new();
     let mut stamped: Vec<Stamped> = Vec::new();
     let mut early_cands = Vec::new();
+    let mut sic_part: Option<(CellsPart, usize)> = None;
+    // `PI3_STAGED=1` (with `sic=T`): the window path's early emit runs as well, and the SIC starts from what it decoded (`sic_passes_with_known`): the emit's candidates are not decoded again in the first round
+    let staged = early_sic.is_some() && std::env::var_os("PI3_STAGED").is_some();
     let (mut core_free, mut backlog_max, mut chunk_max) = (0.0f64, 0.0f64, 0.0f64);
     let (mut emit_start, mut emit_cost, mut emit_found) = (f64::NAN, 0.0f64, 0usize);
     let mut emitted = false;
@@ -245,7 +249,10 @@ fn run_slot(
         chunk_max = chunk_max.max(cost);
         core_free = start + cost;
 
-        if early_sic.is_none() && !emitted && producer.store().filled_rows() >= emit_rows {
+        if (early_sic.is_none() || staged)
+            && !emitted
+            && producer.store().filled_rows() >= emit_rows
+        {
             emitted = true;
             emit_start = core_free;
             let t1 = Instant::now();
@@ -280,11 +287,25 @@ fn run_slot(
         {
             sic_done = true;
             sic_start = core_free;
-            let mut storage = SicStorage::new(rate, sic_signal_capacity(options.max_cand, passes));
+            let known0: Vec<Found> = if staged {
+                std::mem::take(&mut found)
+            } else {
+                Vec::new()
+            };
+            let emit_cands = if staged {
+                std::mem::take(&mut early_cands)
+            } else {
+                Vec::new()
+            };
+            let mut storage = SicStorage::new(
+                rate,
+                sic_signal_capacity(options.max_cand, passes) + known0.len(),
+            );
             let t1 = Instant::now();
             let now = producer.store();
             let part = search_cells(now, search, now.carrier_bins());
-            let list = merge_cells_parts(&[part], search, rate);
+            let list = merge_cells_parts(std::slice::from_ref(&part), search, rate);
+            sic_part = Some((part, now.filled_rows()));
             early_cands = list
                 .iter()
                 .take(options.max_cand)
@@ -294,16 +315,31 @@ fn run_slot(
             copy.copy_from(now);
             let mut audio = a[..arrived].to_vec();
             audio.resize(a.len(), 0);
-            let results = sic_passes_with(
+            // staged: the candidates the emit tried (decoded or not: the same cells give the same answer) are not the first round's
+            let mut list_round: Vec<(SyncCandidate, u8)> = list
+                .iter()
+                .filter(|(c, _)| {
+                    !emit_cands.iter().any(|e| {
+                        (e.freq_hz - c.freq_hz).abs() <= 3.2 && (e.dt_sec - c.dt_sec).abs() <= 0.12
+                    })
+                })
+                .cloned()
+                .collect();
+            // `PI3_STAGED=eq`: the same candidate budget as the unstaged SIC (the emit's attempts count against it); any other value: the emit's candidates are extra
+            if std::env::var("PI3_STAGED").as_deref() == Ok("eq") {
+                list_round.truncate(options.max_cand.saturating_sub(emit_cands.len()));
+            }
+            let results = sic_passes_with_known(
                 &mut SliceSource(&audio),
                 rate,
                 search,
                 options.max_cand,
                 passes,
-                &list,
+                if staged { &list_round } else { &list },
                 &mut copy,
                 tables,
                 &mut storage.scratch(),
+                known0,
                 |cells, cands, max_cand, known| {
                     if matches!(options.osd, OsdOptions::Inline { .. }) {
                         // the OSD at once, inside the staircase (`sic_passes`' round)
@@ -355,7 +391,12 @@ fn run_slot(
     producer.finish_window(&win, first);
     let store = producer.into_store();
     let t_finish = t2.elapsed().as_secs_f64();
-    let part = search_cells(&store, search, store.carrier_bins());
+    // `PI3_INC=1`: the tail's search made from the early SIC's (`search_cells_after`: only the positions that read a row written since); `PI3_INC=check` also compares its list with the whole search's, outside the timing
+    let inc = std::env::var("PI3_INC").ok();
+    let part = match (&inc, &sic_part) {
+        (Some(_), Some((p, f))) => search_cells_after(&store, search, store.carrier_bins(), p, *f),
+        _ => search_cells(&store, search, store.carrier_bins()),
+    };
     let list = merge_cells_parts(&[part], search, rate);
     let t_search = t2.elapsed().as_secs_f64() - t_finish;
     for (c, hs) in list.iter().take(options.max_cand) {
@@ -374,6 +415,33 @@ fn run_slot(
         }
     }
     let t_decode = t2.elapsed().as_secs_f64() - t_finish - t_search;
+    if inc.as_deref() == Some("check") {
+        let whole = merge_cells_parts(
+            &[search_cells(&store, search, store.carrier_bins())],
+            search,
+            rate,
+        );
+        let key = |v: &[(SyncCandidate, u8)]| {
+            v.iter()
+                .map(|(c, h)| {
+                    (
+                        c.freq_hz.to_bits(),
+                        c.dt_sec.to_bits(),
+                        c.score.to_bits(),
+                        *h,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        println!(
+            "C {}",
+            if key(&whole) == key(&list) {
+                "same"
+            } else {
+                "DIFFERENT"
+            }
+        );
+    }
     let before = found.len();
     let t_o = Instant::now();
     worker.osd_pass(&store, osd_k, depth, &mut found);

@@ -88,12 +88,12 @@ pub use cells_producer::{CellsProducer, gain_shift_for_peak};
 #[cfg(feature = "cells-flow")]
 pub use coarse_lib::{
     CellsPart, HalfDbCells, candidate_ready, coarse_sync_gated_cells, merge_cells_parts,
-    search_cells,
+    search_cells, search_cells_after,
 };
 #[cfg(feature = "cells-flow")]
 pub use ft8dec_sic::{
     SicScratch, SicStorage, SigState, decode_block_cells_sic, sic_passes, sic_passes_osd,
-    sic_passes_with, sic_signal_capacity,
+    sic_passes_with, sic_passes_with_known, sic_signal_capacity,
 };
 #[cfg(feature = "cells-flow")]
 pub use pre_bp_gate::{BpGate, CELLS_GATE, CELLS_GATE_OSD, CELLS_OSD_RANK, OsdRank};

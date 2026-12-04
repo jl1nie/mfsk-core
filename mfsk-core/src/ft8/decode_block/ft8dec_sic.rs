@@ -743,17 +743,50 @@ pub fn sic_passes_with<A: PcmSource>(
     cells: &mut HalfDbCells,
     tables: &CellTables,
     scratch: &mut SicScratch<'_>,
+    round: impl FnMut(&HalfDbCells, &[(SyncCandidate, u8)], usize, &mut Vec<Found>),
+) -> Vec<DecodeResult> {
+    sic_passes_with_known(
+        src,
+        rate,
+        search,
+        max_cand,
+        passes,
+        cands,
+        cells,
+        tables,
+        scratch,
+        Vec::new(),
+        round,
+    )
+}
+
+/// [`sic_passes_with`] for a slot of which **part is decoded already** (`known`: the decodes of the window path's early emit, from the cells as they were then): they are in `known` before the
+/// first round, so the first round does not push them again and the subtraction of the first pass takes them out of the audio with the rest. **The caller leaves their candidates out of
+/// `cands`**: a round decodes every candidate it is given and drops what is already known, so the saving is the decodes not made. The `SicScratch` must hold `known.len()` signals more
+/// ([`sic_signal_capacity`] is for the flow's own). The results include `known`'s.
+#[allow(clippy::too_many_arguments)]
+pub fn sic_passes_with_known<A: PcmSource>(
+    src: &mut A,
+    rate: Ft8Rate,
+    search: &GatedSearch,
+    max_cand: usize,
+    passes: usize,
+    cands: &[(SyncCandidate, u8)],
+    cells: &mut HalfDbCells,
+    tables: &CellTables,
+    scratch: &mut SicScratch<'_>,
+    known: Vec<Found>,
     mut round: impl FnMut(&HalfDbCells, &[(SyncCandidate, u8)], usize, &mut Vec<Found>),
 ) -> Vec<DecodeResult> {
     assert!(
-        scratch.st.len() >= sic_signal_capacity(max_cand, passes),
+        scratch.st.len() >= sic_signal_capacity(max_cand, passes) + known.len(),
         "the SicScratch holds {} signals, this flow can decode {}",
         scratch.st.len(),
-        sic_signal_capacity(max_cand, passes)
+        sic_signal_capacity(max_cand, passes) + known.len()
     );
     let df = SAMPLE_RATE_HZ / super::types::NFFT_SPEC as f32;
     let (nstep, fs) = (rate.cells_nstep() as i64, rate.hz() as f32);
-    let mut known: Vec<Found> = Vec::new();
+    let mut known = known;
     let mut sigs: Vec<SubSig> = Vec::new();
 
     // pass 0
