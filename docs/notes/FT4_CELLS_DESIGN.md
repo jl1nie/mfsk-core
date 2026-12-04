@@ -345,7 +345,7 @@ as the first's plus 4 608; both reshaped (`FixedTables::pulse_turns` is three al
 candidates again. With a fixed 150 ms reserve the slot ran 1 041-1 060 ms (over the 1 025 ms budget) and the core-1 worker overflowed its
 8 kB stack twice (section 18); with section 18's rule, 1-2 of the 10 near stations go through, the second pass decodes **nothing new**
 (33 slots), and the slot's decodes reach the screen ~0.4 s later. **So SIC is off** (`MFSK_FT4_SIC=1` at build time turns it on), kept
-for a recording of a busy band, where the host's gains are; that recording does not exist yet.
+for a recording of a busy band, where the host's gains are; that recording does not exist yet (section 23 measures a modelled one, and a better subtraction).
 
 ## 18. Stacks and the stop rules (2026-11-30)
 
@@ -504,3 +504,70 @@ are unchanged. The producer's transform is 768 points, the worker's DFT 384 samp
 the same 5.208 Hz bins. The worker reads the slot through `Ft4Audio`, one symbol at a time. At 12 kHz every result is bit for bit as
 before (`ft4_cells_decode_as_recorded`, and `decode_slot_at(.., Hz12000)` against `decode_slot`). Tests: `tests/ft4_cells_8k.rs`,
 `ft4_cells_alloc.rs`'s `ft4_cells_8k_streamed_heap_peak`.
+
+## 23. The SIC that subtracts properly: one amplitude a symbol, linear between the symbols (2026-12-04)
+
+Section 17 kept the SIC off for two reasons: the frame-long amplitude subtracts nothing once the carrier is 0.5 Hz off, and the board's
+blocks of four symbols had been measured on `ft4_mult` (AWGN, every station below -5 dB: +44 of 521) and on one recording; there was no corpus with
+loud stations or with fading. This section builds one and fixes the subtraction.
+
+**The corpus** (`scripts/gen_ft4_faded_mult_wavs.py`, not vendored: it needs `target/ft4sim/ft4sim`, `scripts/build_ft4sim.sh`). `ft4_mult`'s scenes
+(messages, SNRs, carriers), each station with a DT of its own and its own CCIR class (good 0.1 Hz / 0.5 ms, moderate 0.5 / 1.0, poor 1.0 / 2.0), made by
+`ft4sim`'s `watterson` one call a station and mixed with one noise (`ft4sim_mult`'s scaling: unit noise, gain 30). `--strong 0.2` gives a fifth of the stations an
+SNR of 0..+25 dB (`ft4_mult`'s are all below -5, where a residual 26 dB down is under the noise: no subtraction matters there), `--unfaded` the same scene
+with every class AWGN, `--solo SNR` one station a slot. The SNR is the frame's mean, as `ft4sim`'s: `watterson` normalises the rms over the frame.
+
+**Depth** (`tests/ft4_faded_subtract.rs`, `ft4_faded_subtract_depth`, tool: one station a slot at +50 dB, 20 slots a class; the frame's residual power over the
+audio's, mean dB; the decoder's own carrier and DT):
+
+| subtraction | AWGN | good | moderate | poor |
+|---|---|---|---|---|
+| `subtract_signal` (one amplitude) | -10.7 | -9.3 | -3.3 | -1.3 |
+| `subtract_signal_lpf` (WSJT-X's) | -26.8 | -26.0 | -25.5 | -22.6 |
+| blocks of 4 symbols (the board's) | -20.2 | -17.5 | -15.8 | -11.5 |
+| one amplitude a symbol, held | -30.7 | -28.7 | -27.3 | -23.0 |
+| **one amplitude a symbol, linear between the centres** | **-34.6** | **-32.3** | **-30.5** | **-25.8** |
+| linear + carrier from the phase slope + DT by search (±12 samples) | -46.2 | -40.3 | -33.8 | -28.4 |
+| the same at the **true** carrier and DT | -46.2 | -40.3 | -33.8 | -28.3 |
+
+On AWGN with the true carrier and DT every amplitude model reaches -46 dB (the 16-bit floor of that signal); with the decoder's estimate (0.6 Hz rms off the carrier,
+0.5-1.5 ms off the DT) the frame-long amplitude falls to -11 dB, so **the estimate is the error, not the fading**, and an amplitude that follows the audio absorbs it.
+Under fading the amplitude's own movement limits the depth: knots every 192 samples (16 ms) in a joint fit reach -44 / -41 / -37 dB without noise, and lose in the crowd (below).
+
+**The crowd** (`ft4_faded_crowd_sic`: pass 1 the top 30 candidates, then each pass subtracts the decodes so far from the audio, makes a fresh cells store of the residual and
+decodes its top 30; 30 slots of 20 stations, 552 messages, 20 % loud; 12 kHz):
+
+| | AWGN | faded (good / moderate / poor) |
+|---|---|---|
+| pass 1 only | 298 | 269 (87 / 95 / 87) |
+| blocks of 4 | 403 | 362 |
+| `subtract_signal_lpf` | 452 | 400 (133 / 143 / 124) |
+| one amplitude a symbol, held | 438 | 386 |
+| **linear (`subtract_symbols_linear`)** | **454** | **406** (139 / 142 / 125) |
+| linear + carrier + DT | 459 | 406 |
+| joint hat functions every 576 / 288 / 192 samples | 458 / 436 / 405 | 399 / 386 / 365 |
+
+No extra decode (not in the manifest) in any row. **What matters is the amplitude a symbol and its linear interpolation** (+51 / +44 over the blocks of four); the carrier and DT
+refinement change the crowd by +5 / 0 (noise) while costing 25 more fits, and finer knots fit the noise. Without loud stations (`ft4_mult`'s 552 at -17..-5 dB) the blocks of four
+and the filter are 464 / 463 of 552 against pass 1's 383, and the rest is below the threshold: the depth only matters where a station is loud. What is left unfound is mostly
+-20..-11 dB (pass 1 + 1 SIC pass leave 47 + 34 of the 64 + 159 stations in those bins).
+
+**At 8 kHz** (the Pi's rate; the same slots resampled with `resample_to_8k`): pass 1 284 / 252, blocks of four 377 / 337, held per symbol 408 / 351, **linear 416 / 360**;
+**passes** 2 / 3 / 4: 416 / 441 / 445 (AWGN), 360 / 377 / 381 (faded). The 8 kHz first pass is 14 / 17 below the 12 kHz one's; that is the 8 kHz flow's (`ICAP_FIT.md`), not the subtraction's.
+
+**What is in the code.** `ft4::cells::subtract_symbols_linear` (the cells flow's phasor reference, one `[a, b]` a symbol from the least-squares sums, the amplitude a line from the
+previous symbol's centre through this one's to the next's; a missing neighbour is the symbol itself), `GfskPulse::at(Ft4Rate)` (the pulse and ramp at 8 kHz; `new()` is 12 kHz), tier A
+`tests/ft4_cells_subtract_linear.rs` (a station with a 45 % ripple at 0.7 Hz, decoded then subtracted: -36.7 dB against the blocks of four's -21.3 at 12 kHz, -35.7 / -21.1 at 8 kHz).
+The board's fixed-point subtraction (`subtract_fixed_blocks`) is **not** changed: it is blocks of four, 50 ms a station; the linear amplitude in Q15 is not written, so the board's SIC stays
+off (section 17) until it is, and the loud-station corpus is what to measure it on.
+
+**In `mfsk-serve`** (FT4 `slot_sic`; a slot of 8 kHz audio): pass 2 at `slot_sic` (the emit's decodes subtracted, a fresh store of the residual, the candidates whose audio has arrived),
+pass 3 in `slot_finish` after the tail (what the SIC and the tail found is subtracted too). `ft4_mult` n30, ten slots, a Pi Zero 2 W on one core in real time, 2026-12-04, 43.5 °C, no throttling:
+
+| | messages | emit | `slot_sic` | `slot_finish` | last decode against the slot's end |
+|---|---|---|---|---|---|
+| no SIC steps | 126 | 107 ms (median; max 135) | - | 36 (max 60) | -1 457 ms (the audio ends at 6.0 s) |
+| SIC steps | **196** (the host's 196) | 107 | 173 (max 220) | 192 (max 240) | -1 122 ms (max -1 017) |
+
+`slot_feed`'s worst round trip 1 ms. The test, `the_ft4_sic_steps_find_more_on_crowded_slots_and_nothing_that_is_not_there` (host, same slots: 126 -> 196, no phantom), is in `apps/serve/tests/serve.rs`.
+Not done: the 8 kHz flow's first pass against 12 kHz's; the board; a real busy-band recording (the corpus is a model: Watterson fading and one noise, no AGC, no drift, no other modes).

@@ -12,12 +12,12 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use mfsk_core::engine::ft4_coarse::Ft4SnrProfile;
+use mfsk_core::engine::frame::DecodeResult;
 use mfsk_core::engine::source::SliceSource;
 use mfsk_core::engine::sync::SyncCandidate;
 use mfsk_core::ft4::cells::{
-    Ft4CellsCand, Ft4CellsOptions, Ft4CellsProducer, Ft4CellsWorker, Ft4Rate,
-    ft4_gain_shift_for_peak, search as ft4_search, snr_profile_at,
+    Ft4CellsCand, Ft4CellsOptions, Ft4CellsProducer, Ft4CellsWorker, Ft4Rate, GfskPulse,
+    ft4_gain_shift_for_peak, search as ft4_search, snr_profile_at, subtract_symbols_linear,
 };
 use mfsk_core::ft8::decode_block::{
     CellTables, CellsOptions, CellsPart, CellsProducer, CellsWorker, Found, Ft8BpScratch, Ft8Rate,
@@ -401,7 +401,9 @@ fn step(
     })
 }
 
-/// FT4's slot: 7.5 s at 8 kHz, the cells flow of `ft4::cells` (no SIC: the flow has none in its preset).
+/// FT4's slot: 7.5 s at 8 kHz, the cells flow of `ft4::cells`. Its preset has no SIC; the steps here add the one measured in
+/// `FT4_CELLS_DESIGN.md` section 23: what is decoded so far is subtracted from the audio (one amplitude a symbol, linear between the
+/// symbols' centres: `subtract_symbols_linear`) and the residual is searched again, at `slot_sic` and once more at `slot_finish`.
 struct Ft4Slot {
     producer: Ft4CellsProducer,
     audio: Vec<i16>,
@@ -410,6 +412,12 @@ struct Ft4Slot {
     /// the candidates the emit tried
     tried: Vec<Ft4CellsCand>,
     told: std::collections::HashSet<String>,
+    /// every decode so far, and how many of them `resid` has had subtracted
+    known: Vec<DecodeResult>,
+    subtracted: usize,
+    /// the slot's audio (zero-padded) with the subtractions made; `None` until a SIC step
+    resid: Option<Vec<i16>>,
+    pulse: GfskPulse,
 }
 
 /// Samples of an FT4 slot (7.5 s) at 8 kHz.
@@ -430,23 +438,31 @@ impl Ft4Slot {
             opts,
             tried: Vec::new(),
             told: Default::default(),
+            known: Vec::new(),
+            subtracted: 0,
+            resid: None,
+            pulse: GfskPulse::at(rate),
         }
     }
 
-    /// The slot's SNR profile from the audio so far, zero-padded to the slot's length (what the end of the slot reads).
-    fn snr(&self) -> Option<Ft4SnrProfile> {
+    /// The slot's audio, zero-padded to its length.
+    fn padded(&self) -> Vec<i16> {
         let mut a = self.audio.clone();
         a.resize(FT4_SLOT_SAMPLES, 0);
-        snr_profile_at(&a, Ft4Rate::Hz8000)
+        a
     }
 
-    /// Decode `cands` (skipping a message already returned) into rows.
-    fn decode(&mut self, cands: &[Ft4CellsCand], place: &'static str, rows: &mut Vec<Row>) {
-        let snr = self.snr();
-        let mut a = self.audio.clone();
-        a.resize(FT4_SLOT_SAMPLES, 0);
+    /// Decode `cands` on `a` (skipping a message already returned) into rows.
+    fn decode_on(
+        &mut self,
+        a: &[i16],
+        cands: &[Ft4CellsCand],
+        place: &'static str,
+        rows: &mut Vec<Row>,
+    ) {
+        let snr = snr_profile_at(a, Ft4Rate::Hz8000);
         for c in cands {
-            if let Some(r) = self.worker.decode_candidate(&a, c, snr.as_ref()) {
+            if let Some(r) = self.worker.decode_candidate(a, c, snr.as_ref()) {
                 let msg = unpack77(r.message77())
                     .map(|m| m.split_whitespace().collect::<Vec<_>>().join(" "))
                     .unwrap_or_default();
@@ -458,9 +474,40 @@ impl Ft4Slot {
                         snr_db: r.snr_db,
                         place,
                     });
+                    self.known.push(r);
                 }
             }
         }
+    }
+
+    /// Decode `cands` on the slot's audio.
+    fn decode(&mut self, cands: &[Ft4CellsCand], place: &'static str, rows: &mut Vec<Row>) {
+        let a = self.padded();
+        self.decode_on(&a, cands, place, rows);
+    }
+
+    /// One SIC pass: subtract the decodes the residual has not had subtracted, search it again (a fresh cells store over it) and decode
+    /// the candidates whose audio has arrived (`rows_in`: the slot's own store's filled rows).
+    fn sic_pass(&mut self, place: &'static str, rows: &mut Vec<Row>) {
+        let rows_in = self.producer.store().filled_rows();
+        let mut resid = self.resid.take().unwrap_or_else(|| self.padded());
+        for r in &self.known[self.subtracted..] {
+            subtract_symbols_linear(&mut resid, r, &mut self.pulse);
+        }
+        self.subtracted = self.known.len();
+        let peak = resid.iter().map(|&v| i32::from(v).abs()).max().unwrap_or(1);
+        let mut p = Ft4CellsProducer::new_at(
+            Ft4Rate::Hz8000,
+            FT4_SLOT_SAMPLES,
+            ft4_gain_shift_for_peak(peak),
+        );
+        p.finish(&resid);
+        let cands: Vec<Ft4CellsCand> = ft4_search(p.store(), self.opts.max_cand)
+            .into_iter()
+            .filter(|c| c.ready(rows_in))
+            .collect();
+        self.decode_on(&resid, &cands, place, rows);
+        self.resid = Some(resid);
     }
 }
 
@@ -481,7 +528,8 @@ fn step4(s: &mut Ft4Slot, cmd: Cmd) -> Reply {
             s.decode(&cands, "emit", &mut rows);
             s.tried = cands;
         }
-        Cmd::Sic { .. } => return Err("FT4 has no SIC step: its cells flow has none".into()),
+        // `staged` has no meaning here: the pass is always from the decodes so far
+        Cmd::Sic { .. } => s.sic_pass("sic", &mut rows),
         Cmd::Finish => {
             let mut a = s.audio.clone();
             a.resize(FT4_SLOT_SAMPLES, 0);
@@ -496,6 +544,10 @@ fn step4(s: &mut Ft4Slot, cmd: Cmd) -> Reply {
                 })
                 .collect();
             s.decode(&cands, "tail", &mut rows);
+            // the last pass, after a `slot_sic`: what the SIC and the tail found is subtracted too
+            if s.resid.is_some() {
+                s.sic_pass("tail", &mut rows);
+            }
         }
         Cmd::Open { .. } | Cmd::Quit => unreachable!("handled by the caller"),
     }

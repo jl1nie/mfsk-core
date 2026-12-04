@@ -122,7 +122,7 @@ panic の後は状態が分からないためです。
 | `tx_read` | `n` サンプル | `audio`（`data` は base64 s16le、`remaining`） |
 | `resample` | `wav`（12 kHz）、`out`（8 kHz s16le の raw） | `resampled`（`samples`、`peak`） |
 
-`slot_open` と `tx_open` の `mode`（`FT8`（既定）または `FT4`）。FT4: 7.5 s のスロット、8 kHz の cells フロー。`slot_emit` は行が揃った候補をデコードし、`slot_sic` は error（このフローに SIC はありません）、`slot_finish` が残りをデコードします。返信の波形は FT8 と形式が違いますが、FT8 と同じく少しずつ生成されます。スロットの時計は呼び出し側が持ちます。ドライバ: `apps/serve/examples/slot_driver.py`、`tx_stream_test.py`。
+`slot_open` と `tx_open` の `mode`（`FT8`（既定）または `FT4`）。FT4: 7.5 s のスロット、8 kHz の cells フロー。`slot_emit` は行が揃った候補をデコードします。`slot_sic` はそこまでにデコードした信号を音声から引き（1 シンボルに 1 つの振幅で、シンボルの中心の間は線形に補間します）、残りをもう一度探索します（`staged` は意味を持たず、常にそこまでのデコードから始めます）。`slot_finish` が残りをデコードし、`slot_sic` の後ならもう 1 回同じパスを行います。`ft4_mult` の n30（10 スロット、各 30 局）を Pi Zero 2 W で実時間に流すと、SIC のステップなしで 126 件、**ありで 196 件**で、スロットに無いメッセージはありませんでした。`slot_sic` は 173 ms、`slot_finish` は 192 ms（中央値）で、最後のデコードはスロットの終わりの 1.12 秒前でした（`docs/notes/FT4_CELLS_DESIGN.md` の 23 節）。返信の波形は FT8 と形式が違いますが、FT8 と同じく少しずつ生成されます。スロットの時計は呼び出し側が持ちます。ドライバ: `apps/serve/examples/slot_driver.py`、`tx_stream_test.py`。
 
 ## 5. ボードで測る
 

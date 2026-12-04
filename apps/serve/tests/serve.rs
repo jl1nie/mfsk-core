@@ -616,7 +616,7 @@ fn a_transmit_read_is_answered_while_a_decode_runs() {
 }
 
 /// FT4 over the slot steps: a frame from `tx_open` (mode FT4, 8 kHz, so the transmit stream is the slot's audio too) placed 0.5 s into a 7.5 s slot, with a fixed-seed noise, is fed in 100 ms chunks;
-/// the message comes back once, from the emit or the tail, with the rows' `mode` FT4; `slot_sic` is an error. **Fails if** FT4's steps lose the message, repeat it, or a SIC is accepted.
+/// the message comes back once, from the emit or the tail, with the rows' `mode` FT4; `slot_sic` is accepted and finds nothing more. **Fails if** FT4's steps lose the message or repeat it.
 #[test]
 fn the_ft4_slot_steps_decode_a_frame_from_the_transmit_stream() {
     use mfsk_serve::{base64_decode, base64_encode};
@@ -669,11 +669,79 @@ fn the_ft4_slot_steps_decode_a_frame_from_the_transmit_stream() {
         }
     }
     let sic = ask(&mut server, json!({"op": "slot_sic"}));
-    assert_eq!(sic.last().unwrap()["type"], "error", "FT4 has no SIC");
+    assert_eq!(
+        sic.last().unwrap()["type"],
+        "done",
+        "a SIC step is accepted"
+    );
+    take(sic);
     take(ask(&mut server, json!({"op": "slot_finish"})));
     assert_eq!(
         seen,
         [(text.to_string(), "FT4".to_string())],
         "once, as FT4"
     );
+}
+
+/// FT4's SIC steps on crowded slots: `ft4_mult` n30 (WSJT-X's `ft4sim_mult`, 30 stations a 7.5 s slot, the manifest's messages), resampled to 8 kHz and fed in 100 ms chunks, with and without `slot_sic`
+/// (the emit at 5.9 s, the SIC at 6.0 s, the finish). **Fails if** the SIC finds fewer messages than the flow without it, finds one the slot does not hold (a phantom), or gains nothing on the ten
+/// slots (126 messages without, 196 with, no phantom: 2026-12-04).
+#[test]
+fn the_ft4_sic_steps_find_more_on_crowded_slots_and_nothing_that_is_not_there() {
+    use mfsk_core::engine::dsp::resample::resample_to_8k;
+    use mfsk_serve::base64_encode;
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../embedded-poc/assets/ft4_mult");
+    let manifest = std::fs::read_to_string(dir.join("manifest.tsv")).unwrap();
+    let (mut without, mut with, mut phantoms) = (0usize, 0usize, Vec::new());
+    for n in 1..=10 {
+        let name = format!("ft4_mult_n30_{n:03}.wav");
+        let truth: BTreeSet<String> = manifest
+            .lines()
+            .filter(|l| l.starts_with(&name))
+            .map(|l| l.split('\t').nth(4).unwrap().to_string())
+            .collect();
+        let bytes = std::fs::read(dir.join(&name)).unwrap();
+        let pcm: Vec<i16> = bytes[44..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| i16::from_le_bytes(*b))
+            .collect();
+        let mut audio = resample_to_8k(&pcm, 12_000);
+        audio.resize(60_000, 0);
+        let peak = audio.iter().map(|&x| i32::from(x).abs()).max().unwrap();
+        let mut found = [BTreeSet::new(), BTreeSet::new()];
+        for (k, sic) in [false, true].into_iter().enumerate() {
+            let mut server = Server::new();
+            ask(
+                &mut server,
+                json!({"op": "slot_open", "mode": "FT4", "peak": peak}),
+            );
+            for (i, c) in audio.chunks(800).enumerate() {
+                let b: Vec<u8> = c.iter().flat_map(|x| x.to_le_bytes()).collect();
+                ask(
+                    &mut server,
+                    json!({"op": "slot_feed", "samples": base64_encode(&b)}),
+                );
+                if i == 58 {
+                    found[k].extend(texts(&ask(&mut server, json!({"op": "slot_emit"}))));
+                }
+                if sic && i == 59 {
+                    found[k].extend(texts(&ask(&mut server, json!({"op": "slot_sic"}))));
+                }
+            }
+            found[k].extend(texts(&ask(&mut server, json!({"op": "slot_finish"}))));
+        }
+        assert!(
+            found[0].is_subset(&found[1]),
+            "{name}: the SIC lost {:?}",
+            found[0].difference(&found[1]).collect::<Vec<_>>()
+        );
+        phantoms.extend(found[1].iter().filter(|t| !truth.contains(*t)).cloned());
+        without += found[0].len();
+        with += found[1].len();
+    }
+    eprintln!("ft4_mult n30 slots 1-10: {without} messages without the SIC steps, {with} with");
+    assert!(phantoms.is_empty(), "not in the slots: {phantoms:?}");
+    assert!(with > without, "the SIC gained nothing: {without} / {with}");
 }

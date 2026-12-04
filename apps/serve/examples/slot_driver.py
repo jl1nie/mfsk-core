@@ -2,7 +2,7 @@
 """Drive `mfsk-serve`'s slot steps from a file as a receiver would drive them from a sound card: the audio in 100 ms chunks at the slot's clock, the early emit at 14.1 s, the SIC at 14.2 s, the tail at
 the slot's end, then the reply's waveform as a stream. Standard library only.
 
-    slot_driver.py <mfsk-serve> <slot.wav|.raw (12 kHz mono)> [--mode FT8|FT4] [--realtime] [--unstaged] [--tx "CALL1 CALL2 R-10"]
+    slot_driver.py <mfsk-serve> <slot.wav|.raw (12 kHz mono)> [--mode FT8|FT4] [--realtime] [--unstaged] [--no-sic] [--tx "CALL1 CALL2 R-10"]
 
 Without `--realtime` the slot runs as fast as the process answers (the clock is virtual: a step's wall time still shows what it cost). With it the chunks arrive at their time (15 s a slot), a step that
 takes longer than the next chunk's time makes the chunks wait, as on one core. stdout: one line a step, the decodes with the time they were in hand (seconds from the slot's start, wall clock),
@@ -20,8 +20,9 @@ CHUNK = 800  # 100 ms of 8 kHz
 SLOT_S = 15.0
 EMIT_AT = 14.1
 SIC_AT = 14.2
-# FT4: a 7.5 s slot, its frame ends at 0.5 + 5.04 s plus the partner's DT; no SIC step
-FT4 = dict(slot=7.5, emit=5.9)
+# FT4: a 7.5 s slot, its frame ends at 0.5 + 5.04 s plus the partner's DT; the SIC step 0.1 s after the emit (the decodes so far
+# subtracted, the residual searched again; `slot_finish` does one more pass after it)
+FT4 = dict(slot=7.5, emit=5.9, sic=6.0)
 
 
 class Serve:
@@ -57,6 +58,8 @@ def main():
     mode = args[args.index("--mode") + 1] if "--mode" in args else "FT8"
     slot_s = FT4["slot"] if mode == "FT4" else SLOT_S
     emit_at = FT4["emit"] if mode == "FT4" else EMIT_AT
+    sic_at = FT4["sic"] if mode == "FT4" else SIC_AT
+    no_sic = "--no-sic" in args
     realtime = "--realtime" in args
     staged = "--unstaged" not in args
     tx_text = args[args.index("--tx") + 1] if "--tx" in args else "JA1ABC JL1NIE R-10"
@@ -102,7 +105,7 @@ def main():
         if not emitted and audio_t >= emit_at:
             emitted = True
             run("slot_emit")
-        if mode == "FT8" and emitted and not sicced and audio_t >= SIC_AT:
+        if not no_sic and emitted and not sicced and audio_t >= sic_at:
             sicced = True
             run("slot_sic", staged=staged)
     run("slot_finish")

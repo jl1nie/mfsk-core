@@ -21,11 +21,14 @@ use num_traits::Float;
 use crate::engine::frame::DecodeResult;
 use crate::ft4::Ft4;
 
-use super::{NSPS, SAMPLE_RATE_HZ};
+use super::{Ft4Rate, NSPS, SAMPLE_RATE_HZ};
 
 /// What the subtraction keeps between calls: FT4's GFSK frequency pulse (BT 1.0) over three symbols (`engine::dsp::gfsk`'s), the
 /// frame ramp's first symbol, and one symbol's deviation (the inner loop's input). Made once; `&mut` because of the last.
 pub struct GfskPulse {
+    /// The slot's sample rate, and a symbol's samples at it
+    rate: Ft4Rate,
+    nsps: usize,
     pulse: Vec<f32>,
     /// `(1 - cos(pi i / 576)) / 2`: the lead symbol's ramp; the tail's is `1 - ramp`.
     ramp: Vec<f32>,
@@ -39,13 +42,22 @@ impl Default for GfskPulse {
 }
 
 impl GfskPulse {
+    /// For 12 kHz audio.
     pub fn new() -> Self {
+        Self::at(Ft4Rate::Hz12000)
+    }
+
+    /// For audio at `rate` (a decode's `dt_sec` is read at it, and the pulse is made at it).
+    pub fn at(rate: Ft4Rate) -> Self {
+        let nsps = rate.nsps();
         Self {
-            pulse: crate::engine::dsp::gfsk::pulse_table(1.0, NSPS),
-            ramp: (0..NSPS)
-                .map(|i| (1.0 - trig::cosf(core::f32::consts::PI * i as f32 / NSPS as f32)) / 2.0)
+            rate,
+            nsps,
+            pulse: crate::engine::dsp::gfsk::pulse_table(1.0, nsps),
+            ramp: (0..nsps)
+                .map(|i| (1.0 - trig::cosf(core::f32::consts::PI * i as f32 / nsps as f32)) / 2.0)
                 .collect(),
-            dev: alloc::vec![0.0; NSPS],
+            dev: alloc::vec![0.0; nsps],
         }
     }
 }
@@ -68,11 +80,11 @@ pub fn subtract_cheap_blocks(
 ) {
     let tones = crate::engine::tx::message_to_tones::<Ft4>(r.message77());
     // `FT4_SUBTRACT.frame_start`: the tones from 0.5 s + DT, the lead symbol before them
-    let start = ((0.5 + r.dt_sec) * SAMPLE_RATE_HZ as f32).round() as i64 - NSPS as i64;
+    let start = ((0.5 + r.dt_sec) * pulse.rate.hz() as f32).round() as i64 - pulse.nsps as i64;
     let nfs = tones.len() + 2;
     let bs = block_syms.clamp(1, nfs);
     let mut acc = alloc::vec![[0.0f32; 4]; nfs.div_ceil(bs)];
-    reference_pass::<ACCUMULATE>(audio, &tones, r.freq_hz, pulse, start, bs, &mut acc);
+    reference_pass::<ACCUMULATE>(audio, &tones, r.freq_hz, pulse, start, bs, false, &mut acc);
     for a in acc.iter_mut() {
         let ra = if a[2] > f32::EPSILON {
             a[0] / a[2]
@@ -86,7 +98,37 @@ pub fn subtract_cheap_blocks(
         };
         *a = [ra, rb, 0.0, 0.0];
     }
-    reference_pass::<SUBTRACT>(audio, &tones, r.freq_hz, pulse, start, bs, &mut acc);
+    reference_pass::<SUBTRACT>(audio, &tones, r.freq_hz, pulse, start, bs, false, &mut acc);
+}
+
+/// One complex amplitude a symbol of the frame (the fit of [`subtract_cheap_blocks`] with `block_syms` 1), and the subtraction's
+/// amplitude **linear between the symbols' centres** instead of held for each: the channel's fading (CCIR, 0.1-1 Hz of Doppler
+/// spread) moves the amplitude within a symbol, and a carrier a fraction of a hertz off turns the phase by ~10 degrees in one; the
+/// held value leaves that as a sawtooth residual. Measured on one station a slot at +50 dB (`ft4_faded_subtract_depth`, 20 slots a class,
+/// the decoder's own carrier and DT): the residual of the frame's power, mean of the dB, held per symbol -30.7 / -28.7 / -27.3 / -23.0 on
+/// AWGN / good / moderate / poor, linear -34.6 / -32.3 / -30.5 / -25.8; blocks of four symbols (the board's) -20.2 / -17.5 / -15.8 /
+/// -11.5; `subtract_signal_lpf` -26.8 / -26.0 / -25.5 / -22.6. On the crowd (`FT4_CELLS_DESIGN.md` section 23) it recovers what the
+/// low-pass filter does and 44-51 stations of 552 more than the blocks of four.
+pub fn subtract_symbols_linear(audio: &mut [i16], r: &DecodeResult, pulse: &mut GfskPulse) {
+    let tones = crate::engine::tx::message_to_tones::<Ft4>(r.message77());
+    let start = ((0.5 + r.dt_sec) * pulse.rate.hz() as f32).round() as i64 - pulse.nsps as i64;
+    let nfs = tones.len() + 2;
+    let mut acc = alloc::vec![[0.0f32; 4]; nfs];
+    reference_pass::<ACCUMULATE>(audio, &tones, r.freq_hz, pulse, start, 1, false, &mut acc);
+    for a in acc.iter_mut() {
+        let ra = if a[2] > f32::EPSILON {
+            a[0] / a[2]
+        } else {
+            0.0
+        };
+        let rb = if a[3] > f32::EPSILON {
+            a[1] / a[3]
+        } else {
+            0.0
+        };
+        *a = [ra, rb, 0.0, 0.0];
+    }
+    reference_pass::<SUBTRACT>(audio, &tones, r.freq_hz, pulse, start, 1, true, &mut acc);
 }
 
 const GENERATE: u8 = 0;
@@ -104,12 +146,14 @@ pub fn subtract_stage(
     stage: u8,
 ) -> f32 {
     let tones = crate::engine::tx::message_to_tones::<Ft4>(r.message77());
-    let start = ((0.5 + r.dt_sec) * SAMPLE_RATE_HZ as f32).round() as i64 - NSPS as i64;
+    let start = ((0.5 + r.dt_sec) * pulse.rate.hz() as f32).round() as i64 - pulse.nsps as i64;
     let mut acc = alloc::vec![[0.0f32; 4]; (tones.len() + 2).div_ceil(4)];
     match stage {
-        0 => reference_pass::<GENERATE>(audio, &tones, r.freq_hz, pulse, start, 4, &mut acc),
-        1 => reference_pass::<ACCUMULATE>(audio, &tones, r.freq_hz, pulse, start, 4, &mut acc),
-        _ => reference_pass::<SUBTRACT>(audio, &tones, r.freq_hz, pulse, start, 4, &mut acc),
+        0 => reference_pass::<GENERATE>(audio, &tones, r.freq_hz, pulse, start, 4, false, &mut acc),
+        1 => {
+            reference_pass::<ACCUMULATE>(audio, &tones, r.freq_hz, pulse, start, 4, false, &mut acc)
+        }
+        _ => reference_pass::<SUBTRACT>(audio, &tones, r.freq_hz, pulse, start, 4, false, &mut acc),
     }
     acc[0][0]
 }
@@ -121,9 +165,10 @@ struct Run {
     s: [f32; 4],
 }
 
-/// One frame symbol's samples `i` of `0..dev.len()`: `w = z x g_i` (`g` the ramp, or 1 without one), then `z <- z x c x m(dev_i)`.
+/// One frame symbol's samples `i` of `from..to` (of `0..dev.len()`): `w = z x g_i` (`g` the ramp, or 1 without one), then `z <- z x c x m(dev_i)`.
 /// `seg` holds the audio of samples `lo..lo + seg.len()` (the others are outside the slot: the phasor only turns). `MODE`:
-/// [`GENERATE`] sums `w` only (a profile), [`ACCUMULATE`] the fit's four sums, [`SUBTRACT`] takes `a w.re + b w.im` off the audio.
+/// [`GENERATE`] sums `w` only (a profile), [`ACCUMULATE`] the fit's four sums, [`SUBTRACT`] takes `a w.re + b w.im` off the audio, with
+/// `ab = [a, b, da, db]` the amplitude at sample `from` and its step a sample (`da = db = 0`: held).
 ///
 /// The loop is what the CoreS3 build (`opt-level = 3`) spends a station's 42 ms in (ESP32-S3, 2026-11-29: 96 instructions and 163 cycles a
 /// sample in the first version, with the constants reloaded every sample (`l32r` + `wfr`, 14 instructions) and floats spilled to the
@@ -139,14 +184,17 @@ fn run_symbol<const MODE: u8, const RAMP: u8>(
     c: (f32, f32),
     seg: &mut [i16],
     lo: usize,
-    ab: (f32, f32),
+    ab: [f32; 4],
+    from: usize,
+    to: usize,
 ) {
     let (cr, ci) = c;
-    let (a, b) = ab;
+    let [mut a, mut b, da, db] = ab;
     let (mut zr, mut zi) = (st.zr, st.zi);
     let [mut s0, mut s1, mut s2, mut s3] = st.s;
     let hi = lo + seg.len();
-    for (i, &d) in dev.iter().enumerate() {
+    for i in from..to {
+        let d = dev[i];
         let g = match RAMP {
             0 => 1.0,
             1 => ramp[i],
@@ -172,6 +220,10 @@ fn run_symbol<const MODE: u8, const RAMP: u8>(
                 s3 += wi * wi;
             }
         }
+        if MODE == SUBTRACT {
+            a += da;
+            b += db;
+        }
         // m = exp(j d): cos to second order, sin to third
         let d2 = d * d;
         let mr = 1.0 - 0.5 * d2;
@@ -187,7 +239,9 @@ fn run_symbol<const MODE: u8, const RAMP: u8>(
 
 /// One pass over the frame's reference `w_k = exp(j phi_k) x ramp_k` (lead and tail symbols included), frame sample `k` at audio
 /// sample `start + k`: [`ACCUMULATE`] sums each `bs`-symbol block's least-squares terms into `acc` (`[sum x w.re, sum x w.im, sum
-/// w.re^2, sum w.im^2]`), [`SUBTRACT`] takes `acc[block][0] w.re + acc[block][1] w.im` off the audio.
+/// w.re^2, sum w.im^2]`), [`SUBTRACT`] takes `acc[block][0] w.re + acc[block][1] w.im` off the audio (`lin`, with one symbol a block:
+/// the amplitude linear between the symbols' centres instead of held).
+#[allow(clippy::too_many_arguments)]
 fn reference_pass<const MODE: u8>(
     audio: &mut [i16],
     tones: &[u8],
@@ -195,13 +249,15 @@ fn reference_pass<const MODE: u8>(
     tab: &mut GfskPulse,
     start: i64,
     bs: usize,
+    lin: bool,
     acc: &mut [[f32; 4]],
 ) {
     let nsym = tones.len();
     let nfs = nsym + 2;
-    let w0 = core::f32::consts::TAU * f_hz / SAMPLE_RATE_HZ as f32;
+    let nsps = tab.nsps;
+    let w0 = core::f32::consts::TAU * f_hz / tab.rate.hz() as f32;
     let c = (trig::cosf(w0), trig::sinf(w0));
-    let peak = core::f32::consts::TAU / NSPS as f32;
+    let peak = core::f32::consts::TAU / nsps as f32;
     let tone = |j: isize| -> f32 {
         if j >= 0 && (j as usize) < nsym {
             f32::from(tones[j as usize]) * peak
@@ -223,8 +279,8 @@ fn reference_pass<const MODE: u8>(
             tone(sym as isize - 2),
         );
         {
-            let (p0, rest) = tab.pulse[..3 * NSPS].split_at(NSPS);
-            let (p1, p2) = rest.split_at(NSPS);
+            let (p0, rest) = tab.pulse[..3 * nsps].split_at(nsps);
+            let (p1, p2) = rest.split_at(nsps);
             for (((d, &a0), &a1), &a2) in tab
                 .dev
                 .iter_mut()
@@ -235,9 +291,9 @@ fn reference_pass<const MODE: u8>(
                 *d = a0 * t0 + a1 * t1 + a2 * t2;
             }
         }
-        let base = start + (sym * NSPS) as i64;
-        let lo = (-base).clamp(0, NSPS as i64) as usize;
-        let hi = (len - base).clamp(0, NSPS as i64) as usize;
+        let base = start + (sym * nsps) as i64;
+        let lo = (-base).clamp(0, nsps as i64) as usize;
+        let hi = (len - base).clamp(0, nsps as i64) as usize;
         let seg: &mut [i16] = if hi > lo {
             // `base + lo` is the first audio sample in the slot (`lo` skips those before it when `base < 0`)
             let at = (base + lo as i64) as usize;
@@ -245,15 +301,37 @@ fn reference_pass<const MODE: u8>(
         } else {
             &mut []
         };
-        let ab = (acc[sym / bs][0], acc[sym / bs][1]);
+        let (a, b) = (acc[sym / bs][0], acc[sym / bs][1]);
         st.s = [0.0; 4];
         let (dev, ramp) = (&tab.dev[..], &tab.ramp[..]);
-        if sym == 0 {
-            run_symbol::<MODE, 1>(&mut st, dev, ramp, c, seg, lo, ab);
-        } else if sym == nfs - 1 {
-            run_symbol::<MODE, 2>(&mut st, dev, ramp, c, seg, lo, ab);
+        // the amplitude over the symbol's two halves: held, or the line from the previous symbol's centre through this one's to the
+        // next's (a missing neighbour is the symbol itself); sample `i` is `i + 1/2` into the symbol
+        let n = nsps as f32;
+        let halves: [([f32; 4], usize, usize); 2] = if lin {
+            let (pa, pb) = (acc[sym.saturating_sub(1)][0], acc[sym.saturating_sub(1)][1]);
+            let (na, nb) = (
+                acc[(sym + 1).min(nfs - 1)][0],
+                acc[(sym + 1).min(nfs - 1)][1],
+            );
+            let (s1a, s1b) = ((a - pa) / n, (b - pb) / n);
+            let (s2a, s2b) = ((na - a) / n, (nb - b) / n);
+            let h = nsps / 2;
+            let first = 0.5 + h as f32;
+            [
+                ([pa + s1a * first, pb + s1b * first, s1a, s1b], 0, h),
+                ([a + s2a * 0.5, b + s2b * 0.5, s2a, s2b], h, nsps),
+            ]
         } else {
-            run_symbol::<MODE, 0>(&mut st, dev, ramp, c, seg, lo, ab);
+            [([a, b, 0.0, 0.0], 0, nsps), ([0.0; 4], nsps, nsps)]
+        };
+        for (ab, from, to) in halves {
+            if sym == 0 {
+                run_symbol::<MODE, 1>(&mut st, dev, ramp, c, seg, lo, ab, from, to);
+            } else if sym == nfs - 1 {
+                run_symbol::<MODE, 2>(&mut st, dev, ramp, c, seg, lo, ab, from, to);
+            } else {
+                run_symbol::<MODE, 0>(&mut st, dev, ramp, c, seg, lo, ab, from, to);
+            }
         }
         if MODE != SUBTRACT {
             let blk = &mut acc[sym / bs];

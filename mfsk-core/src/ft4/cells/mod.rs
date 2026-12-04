@@ -33,7 +33,7 @@ pub use search::{Ft4CellsCand, score_every_position, search, search_all_position
 pub use store::Ft4Cells;
 pub use subtract::{
     FixedTables, GfskPulse, subtract_cheap, subtract_cheap_blocks, subtract_fixed_blocks,
-    subtract_fixed_stage, subtract_stage,
+    subtract_fixed_stage, subtract_stage, subtract_symbols_linear,
 };
 pub use worker::{DFT_SCRATCH_F32, DftScratch, Ft4Audio, Ft4CellsWorker, direct_cs, refine};
 
