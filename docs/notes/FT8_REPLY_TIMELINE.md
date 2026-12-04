@@ -143,6 +143,36 @@ How to repeat it:
   with a 44-byte header (audio unchanged) in a copy, or the first 79 samples are header bytes.
 - One configuration, one run (the decodes are bit-defined: a second run only repeats the time).
 
+### E and the tail taken apart, and what was done about E (Pi Zero 2 W, one core, 2026-12-04)
+
+`examples/encode_time.rs` (E) and `pi3_stream`'s `B` lines (the tail's parts; the library's part of the board's `Finalize`, not charged to the model's clock). 60 slots; the window path alone, and the SIC at 14.0 s with the OSD at once.
+
+| the tail after the slot's end (ms) | window path: median / p90 / max | SIC 14.0 s, OSD at once: median / p90 / max |
+|---|---|---|
+| `finish_window` + `into_store` | 0.0 / 0.0 / 0.0 | 0.0 / 0.0 / 0.0 |
+| search + merge | 23.1 / 23.5 / 23.7 | 23.3 / 23.6 / 23.9 |
+| the candidates' decodes | 21.9 / 36.1 / 52.1 | 28.8 / 63.0 / 89.5 |
+| the OSD pass | 14.5 / 15.1 / 15.7 | (the OSD is at once) |
+| **the tail** | **59.5 / 72.3 / 89.9** | **52.0 / 86.1 / 112.3** |
+| `Finalize`, the library's part: `SnrBaseline::new` / `apply` over the decodes | 2.9 / 0.4 | 2.9 / 0.0 |
+
+The search + merge is a fixed 23 ms (it does not depend on the candidates). The library's part of `Finalize` is 3 ms: the board's 100-130 ms is the UI, the list and the storage, outside the library.
+
+**E (encode + the waveform at 48 kHz mono 16-bit, what a USB audio class output takes), before the change:** encode (pack + LDPC) **0.14 ms**, the waveform at 12 kHz 22.2 ms, **at 48 kHz 94.6 ms**: 44 and 34 times the host's (0.50 ms, 2.76 ms; the estimate was 13 times). Not a slow spot: 60 M instructions a call (callgrind: the per-symbol `dphi` array with a bounds check and a branch for every one of the 79 x 3 x `nsps` additions 37 %, the sample loop 35 % (the integer NCO and its degree-9 polynomial: no libm), the `f32` buffer and the second pass to 16 bits 11 %, the pulse table 1 %), at 1.6 ns an instruction, which is `PROFILES.md`'s 1.0-1.5 ns for an A53.
+
+What was done, in order, each **bit for bit** the old samples (the old implementation kept as a reference in `gfsk.rs`'s tests: `f32` and `i16`, six shapes, the edge cases `nsym` = 1 and 2, any chunk size):
+
+| E on the critical path (Pi, median of 20, two runs) | |
+|---|---|
+| before | 94.7 ms |
+| the `dphi` array replaced by a per-symbol row (a plain loop over three slices for the 77 inner symbols) and the 16-bit scale inside the loop (`synth_scaled_i16_into`) | **50.4 ms** (-47 %; host 2.76 -> 1.41 ms, instructions -38 %) |
+| the waveform as a stream (`GfskI16Stream`, `engine::tx::synthesize_i16_stream`): the encode and the first 20 ms chunk (960 samples) lie before the audio; the other 57 ms of work is done while it plays (12.64 s: 0.45 % of the core) | 2.04 ms |
+| the pulse, `dphi_peak * pulse` and the ramps made once per configuration (`SynthTables`, with `std`) | **0.65 ms** (0.80-0.96 ms in the process's first call) |
+
+With E = 0.65 ms the reply's slack is the section 8.5 figure: all work done 15.14 s at the latest, **0.36 s of the 15.5 s audio start left for L** (the output chain, rig-specific, not measured). The streaming form needs the transmitter to ask for the audio in chunks (a USB audio output FIFO every 20 ms); the CoreS3's TX builds the whole buffer (`decode_pipeline.rs`): moving it to the stream is the board's change, **not made**.
+
+**More cores, measured and not taken.** The same six slots, one thread against four, on the host: faithful `deep:off` 2.10 -> 1.89 s (**1.11 x**), `normal:off` 1.25 -> 1.12 s (1.12 x), cells `sic2osd` 0.25 -> 0.25 s (1.00 x); the Pi's 1.17 x and 1.13 x are the same: the faithful SIC subtracts each decode before the next candidate is tried (`ft8b.f90`), so the parallel part is small (Amdahl), and a second thread is not a Pi problem. Using the four cores of a Zero 2 W would also take them from the late path and the system's processes: the plan is the computation and the timing, not the cores.
+
 ## 7. What the cells flow recovers, against the faithful pipeline, and the SIC (measured 2026-12-04)
 
 The 22 recordings of ft8_lib with `jt9` v3.3.0-beta6's output as the reference (`mfsk-core/tests/fixtures/ft8_lib_jt9_beta6.tsv`: 402 decodes). x86 host, one thread, today's

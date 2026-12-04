@@ -52,8 +52,9 @@ use mfsk_core::engine::source::SliceSource;
 use mfsk_core::ft8::decode::DecodeDepth;
 use mfsk_core::ft8::decode_block::{
     ApContext, ApStage, CellTables, CellsOptions, CellsProducer, CellsWorker, Found, Ft8BpScratch,
-    Ft8Rate, GatedSearch, HalfDbCells, OsdOptions, OsdSeeds, SicStorage, candidate_ready,
-    gain_shift_for_peak, merge_cells_parts, search_cells, sic_passes_with, sic_signal_capacity,
+    Ft8Rate, GatedSearch, HalfDbCells, OsdOptions, OsdSeeds, SicStorage, SnrBaseline,
+    candidate_ready, gain_shift_for_peak, merge_cells_parts, search_cells, sic_passes_with,
+    sic_signal_capacity,
 };
 use mfsk_core::msg::wsjt77::unpack77;
 
@@ -174,6 +175,10 @@ struct Run {
     backlog_max: f64,
     chunk_max: f64,
     tail_cost: f64,
+    /// the tail taken apart (s): `finish_window` + `into_store`, the search + merge, the candidates' decodes, the OSD pass
+    tail_parts: [f64; 4],
+    /// the library's part of the board's `Finalize` (s): the SNR baseline of the complete store (`SnrBaseline::new`), and `apply` over every decode
+    finalize_parts: [f64; 2],
     /// the early SIC (`sic=T`): when it started on the model's clock, what it cost, what it decoded
     sic_start: f64,
     sic_cost: f64,
@@ -349,8 +354,10 @@ fn run_slot(
     let t2 = Instant::now();
     producer.finish_window(&win, first);
     let store = producer.into_store();
+    let t_finish = t2.elapsed().as_secs_f64();
     let part = search_cells(&store, search, store.carrier_bins());
     let list = merge_cells_parts(&[part], search, rate);
+    let t_search = t2.elapsed().as_secs_f64() - t_finish;
     for (c, hs) in list.iter().take(options.max_cand) {
         let has = early_cands
             .iter()
@@ -366,9 +373,12 @@ fn run_slot(
             found.push(f);
         }
     }
+    let t_decode = t2.elapsed().as_secs_f64() - t_finish - t_search;
     let before = found.len();
+    let t_o = Instant::now();
     worker.osd_pass(&store, osd_k, depth, &mut found);
     let _ = worker.take_bp_stats();
+    let t_osd = t_o.elapsed().as_secs_f64();
     let tail_cost = t2.elapsed().as_secs_f64();
     let end_window = tail_start + tail_cost;
     for f in &found[before..] {
@@ -380,6 +390,15 @@ fn run_slot(
             place: "osd",
         });
     }
+    // the library's part of `Finalize`: not charged to the model's clock (the board's other parts are not modelled), measured on its own
+    let t_f = Instant::now();
+    let base = SnrBaseline::new(&store, tables);
+    let t_base = t_f.elapsed().as_secs_f64();
+    let t_f = Instant::now();
+    for f in found.iter_mut() {
+        base.apply(&store, tables, f);
+    }
+    let t_apply = t_f.elapsed().as_secs_f64();
     let mut end = end_window;
     if let (Some(p), None) = (partner, &partner_run) {
         // its rows were not all in before the slot's end: the pass runs after the tail
@@ -406,6 +425,8 @@ fn run_slot(
         backlog_max,
         chunk_max,
         tail_cost,
+        tail_parts: [t_finish, t_search, t_decode, t_osd],
+        finalize_parts: [t_base, t_apply],
         sic_start,
         sic_cost,
         sic_found,
@@ -515,6 +536,15 @@ fn main() {
             run.chunk_max * 1e3,
             run.tail_cost * 1e3,
             post
+        );
+        println!(
+            "B {slot} {:.1} {:.1} {:.1} {:.1} {:.1} {:.1}",
+            run.tail_parts[0] * 1e3,
+            run.tail_parts[1] * 1e3,
+            run.tail_parts[2] * 1e3,
+            run.tail_parts[3] * 1e3,
+            run.finalize_parts[0] * 1e3,
+            run.finalize_parts[1] * 1e3
         );
         if early_sic.is_some() {
             println!(

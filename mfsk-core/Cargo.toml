@@ -478,3 +478,9 @@ required-features = ["cells-ap"]
 [[example]]
 name              = "block_sweep"
 required-features = ["internal-testing"]
+
+# E of the reply budget (docs/notes/FT8_REPLY_TIMELINE.md section 4): pack + LDPC + GFSK synthesis, measured.
+[[example]]
+name              = "encode_time"
+required-features = ["internal-testing"]
+

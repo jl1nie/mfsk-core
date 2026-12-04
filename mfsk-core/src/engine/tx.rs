@@ -369,9 +369,21 @@ pub fn synthesize_i16_into<P: FskWaveform>(
         n,
         "synthesize_i16_into: out.len() must equal synth_len"
     );
+    let scale = amplitude_i16 as f32;
+    // GFSK (FT8): the scaled 16-bit samples come straight out of the synthesis, no `f32` buffer and second pass
+    if let Waveform::Gfsk(cfg) = P::WAVEFORM {
+        check_tones::<P>(tones);
+        super::dsp::gfsk::synth_scaled_i16_into(
+            out,
+            tones,
+            f0_hz,
+            scale,
+            &gfsk_at::<P>(&cfg, sample_rate),
+        );
+        return;
+    }
     let mut tmp = vec![0.0f32; n];
     synthesize_into::<P>(&mut tmp, tones, sample_rate, f0_hz, 1.0);
-    let scale = amplitude_i16 as f32;
     for (dst, &src) in out.iter_mut().zip(tmp.iter()) {
         *dst = (src * scale) as i16;
     }
@@ -387,6 +399,26 @@ pub fn synthesize_i16<P: FskWaveform>(
     let mut out = vec![0i16; synth_len::<P>(sample_rate)];
     synthesize_i16_into::<P>(&mut out, tones, sample_rate, f0_hz, amplitude_i16);
     out
+}
+
+/// The 16-bit waveform of a GFSK frame (FT8) as a stream: [`synthesize_i16`]'s samples, a chunk at a time, bit for bit (see [`GfskI16Stream`](super::dsp::gfsk::GfskI16Stream)). `None` for a
+/// protocol that is not GFSK.
+pub fn synthesize_i16_stream<P: FskWaveform>(
+    tones: &[u8],
+    sample_rate: u32,
+    f0_hz: f32,
+    amplitude_i16: i16,
+) -> Option<super::dsp::gfsk::GfskI16Stream> {
+    let Waveform::Gfsk(cfg) = P::WAVEFORM else {
+        return None;
+    };
+    check_tones::<P>(tones);
+    Some(super::dsp::gfsk::GfskI16Stream::new(
+        tones,
+        f0_hz,
+        amplitude_i16 as f32,
+        &gfsk_at::<P>(&cfg, sample_rate),
+    ))
 }
 
 fn check_tones<P: FskWaveform>(tones: &[u8]) {
