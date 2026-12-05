@@ -247,6 +247,88 @@ fn ft8_qso_context_ap_finds_the_weak_reply() {
     assert!(on_hits > off_hits, "AP on {on_hits} vs off {off_hits}");
 }
 
+/// The same reply as a sender up to WSJT-X 3.2 packs it, `RR73` as the grid 32373. The QSO
+/// context's `iaptype` 6 locks the acknowledgment 32403 and does not match it; what can find it
+/// is `iaptype` 3 (both calls, the rest open). With `Ft8Extras::grid_rr73` pass 13 locks all 77
+/// bits of what was sent and a8's list (pass 31) holds it: more hits, pass 13's own among them,
+/// and never anything else.
+#[test]
+fn ft8_qso_context_ap_finds_the_weak_reply_sent_as_the_grid_rr73() {
+    use mfsk_core::Ft8;
+    use mfsk_core::decoder::{ApMode, Ft8Extras, QsoProgress};
+    use mfsk_core::engine::tx::{message_to_tones, synthesize_i16};
+    use mfsk_core::msg::wsjt77::{Pack77Options, pack77_message};
+
+    const MSG: &str = "K1JT HA0DU RR73";
+    let bits = pack77_message(MSG, &Pack77Options::new().grid_rr73(true))
+        .unwrap()
+        .bits;
+    let tones = message_to_tones::<Ft8>(&bits);
+    let amp = 6_000.0f32;
+    let clean = synthesize_i16::<Ft8>(&tones, 12_000, 1_500.0, amp as i16);
+
+    // `(text, pass)` of every row, the QSO context given, with and without the switch.
+    let decodes = |grid_rr73: bool, snr_db: f32, seed: u64| {
+        let mut audio = vec![0f32; 180_000];
+        for (i, &v) in clean.iter().enumerate() {
+            if 6_000 + i < audio.len() {
+                audio[6_000 + i] = f32::from(v);
+            }
+        }
+        // SNR in 2500 Hz: (A^2 / 2) / (sigma^2 * 2500 / 6000).
+        let sigma = ((amp * amp / 2.0) / (10f32.powf(snr_db / 10.0) * 2500.0 / 6000.0)).sqrt();
+        let mut ch = common::channel::AwgnChannel::new(sigma, seed);
+        ch.apply(&mut audio);
+        let pcm: Vec<i16> = audio
+            .iter()
+            .map(|v| v.round().clamp(-32768.0, 32767.0) as i16)
+            .collect();
+        let mut e = Ft8Extras::default();
+        e.tuning.sync_min = Some(1.3);
+        e.tuning.max_cand = Some(50);
+        e.grid_rr73 = grid_rr73;
+        let params = DecodeParams::for_band((200.0, 3000.0))
+            .depth(Depth::Deep)
+            .ap(ApMode::Full)
+            .station("K1JT", "FN20")
+            .qso("HA0DU", "KN07", QsoProgress::Rogers)
+            .rx_freq(1_500.0);
+        let mut d = Decoder::<Ft8>::new(params).with_extras(e);
+        d.decode(&SlotInput::i16(&pcm))
+            .rows
+            .into_iter()
+            .map(|r| (r.decoded.text, r.detail.pass))
+            .collect::<Vec<_>>()
+    };
+    let (mut off_hits, mut on_hits, mut by_pass_13, mut by_a8) = (0, 0, 0, 0);
+    for snr in [-22.0f32, -23.0, -24.0] {
+        for seed in 1..=10u64 {
+            let off = decodes(false, snr, seed);
+            let on = decodes(true, snr, seed);
+            assert!(
+                off.iter().chain(on.iter()).all(|(m, _)| m == MSG),
+                "phantom: {off:?} {on:?}"
+            );
+            assert!(
+                off.iter().all(|(_, pass)| *pass != 13),
+                "pass 13 without the switch: {off:?}"
+            );
+            off_hits += usize::from(!off.is_empty());
+            on_hits += usize::from(!on.is_empty());
+            by_pass_13 += usize::from(on.iter().any(|(_, pass)| *pass == 13));
+            by_a8 += usize::from(on.iter().any(|(_, pass)| *pass == 31));
+        }
+    }
+    eprintln!(
+        "hits of 30: grid_rr73 off {off_hits}, on {on_hits} ({by_pass_13} by pass 13, {by_a8} by a8)"
+    );
+    assert!(
+        on_hits > off_hits,
+        "grid_rr73 on {on_hits} vs off {off_hits}"
+    );
+    assert!(by_pass_13 > 0, "pass 13 found none");
+}
+
 /// Deterministic Gaussian noise (xorshift + Box–Muller), unit variance.
 fn noise(n: usize, seed: u64) -> Vec<f32> {
     let mut s = seed | 1;

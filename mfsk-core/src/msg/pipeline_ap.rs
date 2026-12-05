@@ -72,6 +72,8 @@ where
 /// sniper mode — the `u8` is a pass-id tag for diagnostics.
 ///
 /// - 9/10/11: full 77-bit lock with `RRR` / `RR73` / `73` (QSO in progress).
+/// - 13:      as 10, with `RR73` as the grid square WSJT-X up to 3.2 sends
+///   ([`ApHint::grid_rr73`]; right after 10, and only where 10 is allowed).
 /// - 7:       CQ + DX call (expected "CQ DXCALL GRID").
 /// - 8:       my-call + DX call (directed message).
 /// - 6:       DX call only (partial lock, fallback).
@@ -98,6 +100,17 @@ pub(crate) fn ap_passes(base: &ApHint) -> Vec<(ApHint, u8)> {
     }
     passes.push((base.clone(), 6));
     passes.retain(|(_, pid)| base.allow.allows(*pid));
+    // `ApHint::grid_rr73`: the hypothesis of pass 10 with RR73 in its other code, the grid
+    // square 32373. That is what `iaptype` 6 locks in v3.2.0-rc1: `mrr73` (`ft8b.f90:47`,
+    // `fst4_decode.f90:79`), and in FT4 the `apbits` of a packed `MyCall HisCall RR73`
+    // (`ft4_decode.f90:163-166`, `:402`).
+    if base.grid_rr73
+        && let Some(at) = passes.iter().position(|(_, pid)| *pid == 10)
+    {
+        let mut as_grid = base.clone().with_grid("RR73");
+        as_grid.report = None;
+        passes.insert(at + 1, (as_grid, 13));
+    }
     passes
 }
 
@@ -130,6 +143,65 @@ mod rr73_lock_tests {
             assert_eq!(mask[i], 1, "bit {i} locked");
             assert_eq!(values[i], sent[i], "bit {i} of the RR73 lock vs pack77");
         }
+    }
+
+    /// With [`ApHint::grid_rr73`] the pass after 10 is 13, and it locks, in all 77 bits, the
+    /// message a sender up to WSJT-X 3.2 transmits (`Pack77Options::grid_rr73`, which a test
+    /// holds to rc1's own packer). Without it there is no such pass, nor where pass 10 is
+    /// not allowed.
+    fn assert_pass_13_locks_the_grid_rr73<P: Protocol>()
+    where
+        P::Msg: WsjtApCompatible,
+    {
+        use crate::msg::ap::ApPassMask;
+        use crate::msg::wsjt77::{Pack77Options, pack77_message};
+
+        let ids = |hint: &ApHint| -> Vec<u8> { ap_passes(hint).iter().map(|p| p.1).collect() };
+        let base = ApHint::new().with_call1("K1ABC").with_call2("W9XYZ");
+        assert_eq!(ids(&base), [9, 10, 11, 8, 6]);
+        let hint = base.clone().with_grid_rr73(true);
+        assert_eq!(ids(&hint), [9, 10, 13, 11, 8, 6]);
+        let no_rr73 = hint.clone().with_allow(ApPassMask::only(&[8, 9, 11]));
+        assert_eq!(ids(&no_rr73), [9, 11, 8]);
+        // No partner: nothing to say RR73 to.
+        assert_eq!(
+            ids(&ApHint::new().with_call1("K1ABC").with_grid_rr73(true)),
+            [6]
+        );
+
+        let sent = pack77_message("K1ABC W9XYZ RR73", &Pack77Options::new().grid_rr73(true))
+            .unwrap()
+            .bits;
+        let passes = ap_passes(&hint);
+        let (mask, mut values) = ap_bits_for::<P>(&passes[2].0);
+        if let Some(rvec) = <P as crate::engine::ModulationParams>::INFO_SCRAMBLE_RVEC {
+            for (b, &r) in values.iter_mut().zip(rvec.iter()).take(77) {
+                *b ^= r & 1;
+            }
+        }
+        for i in 0..77 {
+            assert_eq!(mask[i], 1, "bit {i} locked");
+            assert_eq!(values[i], sent[i], "bit {i} of the grid RR73 lock");
+        }
+        assert!(mask[77..].iter().all(|&m| m == 0));
+    }
+
+    #[test]
+    #[cfg(feature = "ft8")]
+    fn ft8_pass_13_locks_the_grid_rr73() {
+        assert_pass_13_locks_the_grid_rr73::<crate::ft8::Ft8>();
+    }
+
+    #[test]
+    #[cfg(feature = "ft4")]
+    fn ft4_pass_13_locks_the_grid_rr73() {
+        assert_pass_13_locks_the_grid_rr73::<crate::ft4::Ft4>();
+    }
+
+    #[test]
+    #[cfg(feature = "fst4")]
+    fn fst4_pass_13_locks_the_grid_rr73() {
+        assert_pass_13_locks_the_grid_rr73::<crate::fst4::Fst4s60>();
     }
 
     #[test]

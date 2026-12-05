@@ -1836,6 +1836,7 @@ fn list_decode_tail<Pol: MessagePolicy>(
         previous: req.previous_cycle,
         a8: a8_inputs(req),
         known: req.known,
+        grid_rr73: req.grid_rr73,
     };
     let new = crate::ft8::list_decode::run(&input, results, |r| {
         if let Some(cb) = req.on_result {
@@ -1861,6 +1862,21 @@ impl<'a, Pol: MessagePolicy> DecodeRequest<'a, Ft8, Pol> {
     /// ([`crate::ft8::list_decode::PASS_ID_A8`]).
     pub fn previous_cycle(mut self, decodes: &'a [DecodeResult]) -> Self {
         self.previous_cycle = decodes;
+        self
+    }
+
+    /// The a7 and a8 lists also hold the pair's `RR73` as WSJT-X up to 3.2 sends it, the
+    /// grid square RR73 (32373), beside the acknowledgment `MAXGRID4 + 3` (32403) of
+    /// WSJT-X 3.3 that list message 3 is here. In rc1 `genft8` packs message 3 of
+    /// `ft8_a7d` (`ft8_a7.f90:292`) and of `getmsg` (`ft8_a7.f90:401`) as the grid, and the
+    /// stations that run that code send it so: without this neither list has the `RR73`
+    /// they send. Off by default. The same for the a-priori hypothesis is
+    /// [`ApHint::grid_rr73`](crate::msg::ap::ApHint::grid_rr73).
+    ///
+    /// **A divergence from WSJT-X**: each version's list holds one of the two codes, its
+    /// own; with this the lists hold both.
+    pub fn grid_rr73(mut self, on: bool) -> Self {
+        self.grid_rr73 = on;
         self
     }
 }
