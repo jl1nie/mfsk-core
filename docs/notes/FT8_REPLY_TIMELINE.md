@@ -604,9 +604,11 @@ DT larger by it); `dt_med` of the decodes was +0.05..+0.20 s.
 
 **Instructions a busy slot** (the 24 slots of 7041 kHz, median): `jt9` v3.3.0-beta6 `-d 3` 27 165 M on x86-64 (callgrind, 24 files in one process, the FFTW planning, 11.9 G once, taken out);
 the faithful `Decoder<Ft8>` at `Depth::Deep` with the CQ AP 9 967 M on x86-64, 10 760 M on aarch64 (QEMU 8.2.2 with `embedded-poc/rp2350-qemu/tools/insncount.c`, the binary the Pi runs);
-`Depth::Normal` 6 541 M; the cells flow with this SIC and the blind CQ AP 4 354 M, without it 2 937 M (aarch64). Of `jt9`'s 612 messages: Deep 612, Normal 606, the cells flow 572 / 570.
-So the faithful Deep makes `jt9`'s list in about 0.37 of its instructions, and the cells flow without the blind AP makes 93 % of it in about a tenth (the aarch64 `jt9` estimated through
-the faithful Deep's aarch64 / x86 ratio, 1.08).
+`Depth::Normal` 6 541 M; the cells flow with this SIC, no blind AP, **1 036 M** (aarch64, `pi3_stream` with `PI3_PARTNERS=0`, 12 of the slots; a run of `pi3_stream` with its
+partner runs decodes the slot about three times: 2 937 M, and 4 354 M with the blind CQ AP, which puts the blind AP's slot at about 1.5 G). Of `jt9`'s 612 messages: Deep 612, Normal 606,
+the cells flow 570 (572 with the blind AP). So the faithful Deep makes `jt9`'s list in about 0.37 of its instructions, and the cells flow without the blind AP makes 93 % of it in about
+1/28 (the aarch64 `jt9`, about 29 300 M, estimated through the faithful Deep's aarch64 / x86 ratio, 1.08). (Corrected 2026-12-05: a first version of this paragraph took the three-run
+counts for one slot.)
 
 ## 9. Not measured
 
