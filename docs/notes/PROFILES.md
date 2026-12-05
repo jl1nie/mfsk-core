@@ -19,6 +19,33 @@ Why P1 dissolves: the cells flow's options are bit-defined, so its window path d
 **Measured 2026-12-01** (details and logs: `embedded-poc/rp2350-qemu/README.md`, `FT8_WINDOW_AND_COARSE_DESIGN.md` section 36h). *RP2350 (Cortex-M33 under QEMU, no board, instructions only):* the window path over 64 real slots is **175 M instructions median (208 M worst), peak heap 295 KB** with the producer fed a sliding window (`CellsProducer::advance_window`), the decodes those of the host's flow; the late path is **488 M median, 624 KB peak**, so it **does not fit 520 KB** and wants PSRAM. At the assumed 0.12-0.17 G instr/s the work after the signals' end is 0.7-1.3 s of the 1.86 s before the slot's boundary; cycles per instruction are not known (the Cortex-M33 TRM has no per-instruction table). *CoreS3 (board, the looped `qso3_busy`):* the decodes reach the QSO logic **230 ms after the slot's end, 396 ms at the start of that day** (the decode log after the hand-off, the SNR baseline summed during the reception, the emit's search and the ready decodes shared with core 1), the same decodes, at the price of 4 of 939 window-path hits (-0.4 %: every range of the search is scored at 174 rows); the late path's subtraction 3.83 -> 3.44 s.
 The recall each board reaches by the boundary and after it, the instruction counts (x86, Apple M5, 32-bit ARM under QEMU) and the estimate that joins them: `P1_P2_DECODER_DESIGN.md` section 0.
 
+**Update 2026-12-05: the RP2350 measured on a Pico 2 W** (150 MHz, code in flash through the 16 KB XIP cache, the slot `qso3_busy` at 8 kHz in flash, fed in 100 ms blocks to `CellsProducer::advance_window`; `p0_window`; TIMER0;
+`embedded-poc/rp2350-pico`, logs in its `logs/`; every configuration run at least twice in one boot, repeats within a few ms):
+
+| | one core | two cores |
+|---|---:|---:|
+| the producer, during the reception | 545 ms in all, at most 6.1 ms per 100 ms block (6 % of a core) | (core 0) |
+| **work after the producer** (search, candidates, OSD pass): window path | **1.02 s** (search 262, BP 589, OSD 169 ms) | **0.67 s** (search 144, BP 411, OSD 111 ms) |
+| the same with the QSO partner pass (`decode_partner`, context only on the pass) | 1.34 s (pass 339 ms) | 0.86 s (the pass on core 0 while core 1 takes candidates) |
+| the same with the QSO context also in the rounds | 1.63 s (BP 870 ms) | not run |
+| peak heap | 221 KB | 227-232 KB |
+
+- **The decodes are the QEMU build's** (12 rows, 11 messages; 13 with the partner `K1JT HA5WA 73` at -19.6 dB), and the same on one core and two (message sets compared run by run).
+- Throughput: QEMU's 197 M instructions in 1.68 s, about **0.12 G instr/s (0.78 instructions a cycle)**: the low end of the assumption above.
+- **The XIP cache is not the limit on one core**: after the producer 0.15 % of the fetches miss (162 000), a miss costs about 350 ns (`EBh` quad read at clkdiv 3, 50 MHz; 376 ns against 28 ns for SRAM, a read per 8-byte line): about 57 ms, under 6 %.
+- **Two cores from flash: 1.55 x, not 2.** Each core is slower when both run (the partner pass 338 -> 461 ms, a candidate about 19 -> 27 ms), with more XIP misses (165 000 -> 218 000-262 000).
+- **The cause is the XIP: with the library's code in SRAM, two cores give 1.87 x.** `PICO_RAMFUNC=1` links mfsk-core's functions and read-only data, microfft and the front end's FFT (139 KB) into SRAM (copied from flash at boot; heap arena 290 KB, core 0's stack about 50 KB). Misses after the producer 2 700-15 000.
+
+  | work after the producer | flash, 1 core | SRAM, 1 core | flash, 2 cores | **SRAM, 2 cores** |
+  |---|---:|---:|---:|---:|
+  | window path | 1.03 s | 0.94 s | 0.67 s | **0.505 s** |
+  | with the QSO partner pass | 1.34 s | 1.25 s | 0.86 s | **0.67 s** |
+
+  One core gains 9 % (BP 589 -> 528 ms, OSD 169 -> 144 ms; the search stays at 269 ms), more than the misses' count times 350 ns predicted (6 %). On two cores the partner pass costs 329 ms against 310 alone (+6 %, against +36 % from flash). The decodes do not change.
+- Against the 1.86 s from the signals' end (13.14 s) to the boundary used in `rp2350-qemu/README.md`: two cores with the code in SRAM leave about 1.35 s (window path) and 1.2 s (with the partner pass) at DT = 0.
+- **The Pico is a QSO terminal, not a skimmer** (owner, 2026-12-05). The band baseband's whole-band SIC (`band_bb`, method C of `MIDRANGE_EMBEDDED_EVAL.md`) was run on the board for the record: the host's 19 decodes, peak heap 338 KB, but **98 s for three passes** (a pass: the 960-point FFT 22 s, done again for each of the 16 coarse bands, 3.7 ms each with the firmware's plain mixed-radix FFT; the subtraction 7.3 s for 14 signals): not a reply-deadline path.
+- **Not measured**: other slots (one recording only), a live audio input (the slot is read from flash), the late path (does not fit 520 KB), a clock above 150 MHz.
+
 **The reply deadline is the slot boundary, not boundary + 0.5 s** (`embedded-poc/embedded-shared/src/dual_core.rs` 448-500, `embedded-poc/m5stack-cores3-app/src/decode_pipeline.rs` 296-317): WSJT-X commits the next message at the boundary, the 0.5 s after it is the transceiver's (PTT, rig turnaround,
 modulator padding), and the CoreS3's 500 ms is its audio pipeline's allowance ("the number to watch once the board transmits is `post_slotend` against 0"). On air the CoreS3's window path ends 0.3-0.5 s **after** the boundary (median 332 ms, 2026-09-19): by this reading it is a decode for the log today, and the board does not transmit.
 Sections 1, 8 and 10 below say "boundary + 0.5 s": read it as the audio pipeline's bound.

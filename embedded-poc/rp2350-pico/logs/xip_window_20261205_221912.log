@@ -1,0 +1,57 @@
+rp2350-pico: sys clock 150000000 Hz, heap arena 360 KB, slot 120000 samples (qso3_busy, 8 kHz), QSO None
+== run 0
+peak scan 108.7 ms | producer 545.3 ms (largest 100 ms block 6.07 ms) | search 260.4 ms | worker setup 1.4 ms
+candidates 30 : BP 589.0 ms | OSD 31 queued, 3 decoded: 169.2 ms | partner 0 : 0.0 ms
+after the producer (search .. end) 1020.1 ms; whole 1674.0 ms; peak heap 221 KB
+XIP cache: producer 159391 misses / 53770764 accesses (0.30 %); after the producer 162166 / 106425187 (0.15 %)
+D   0.2 2572 W1FC F5BZB -08
+D  -0.1 2159 WM3PEN EA6VQ -09
+D   0.1  722 A92EE F5PSR -14
+D   0.3  591 K1JT HA0DU KN07
+D  -0.7 1197 CQ F5RXL IN94
+D   0.3  641 N1JFU EA6EE R-07
+D   0.2 2853 XE2X HA2NP RR73
+D   0.4 2734 W1DIG SV9CVY -14
+D   0.1 1648 K1JT EA3AGB -15
+D  -0.1 2697 K1BZM EA3GP -09
+D   0.1 1647 K1JT EA3AGB -15
+D   0.3  465 N1PJT HB9CQK -10
+T 12 decodes
+== run 1
+peak scan 108.7 ms | producer 545.0 ms (largest 100 ms block 6.09 ms) | search 260.4 ms | worker setup 1.4 ms
+candidates 30 : BP 588.9 ms | OSD 31 queued, 3 decoded: 169.2 ms | partner 0 : 0.0 ms
+after the producer (search .. end) 1020.0 ms; whole 1673.8 ms; peak heap 221 KB
+XIP cache: producer 158971 misses / 53770762 accesses (0.30 %); after the producer 162017 / 106426277 (0.15 %)
+D   0.2 2572 W1FC F5BZB -08
+D  -0.1 2159 WM3PEN EA6VQ -09
+D   0.1  722 A92EE F5PSR -14
+D   0.3  591 K1JT HA0DU KN07
+D  -0.7 1197 CQ F5RXL IN94
+D   0.3  641 N1JFU EA6EE R-07
+D   0.2 2853 XE2X HA2NP RR73
+D   0.4 2734 W1DIG SV9CVY -14
+D   0.1 1648 K1JT EA3AGB -15
+D  -0.1 2697 K1BZM EA3GP -09
+D   0.1 1647 K1JT EA3AGB -15
+D   0.3  465 N1PJT HB9CQK -10
+T 12 decodes
+== run 2
+peak scan 108.7 ms | producer 545.4 ms (largest 100 ms block 6.11 ms) | search 260.4 ms | worker setup 1.4 ms
+candidates 30 : BP 589.1 ms | OSD 31 queued, 3 decoded: 169.3 ms | partner 0 : 0.0 ms
+after the producer (search .. end) 1020.2 ms; whole 1674.4 ms; peak heap 221 KB
+XIP cache: producer 159516 misses / 53770757 accesses (0.30 %); after the producer 162601 / 106425419 (0.15 %)
+D   0.2 2572 W1FC F5BZB -08
+D  -0.1 2159 WM3PEN EA6VQ -09
+D   0.1  722 A92EE F5PSR -14
+D   0.3  591 K1JT HA0DU KN07
+D  -0.7 1197 CQ F5RXL IN94
+D   0.3  641 N1JFU EA6EE R-07
+D   0.2 2853 XE2X HA2NP RR73
+D   0.4 2734 W1DIG SV9CVY -14
+D   0.1 1648 K1JT EA3AGB -15
+D  -0.1 2697 K1BZM EA3GP -09
+D   0.1 1647 K1JT EA3AGB -15
+D   0.3  465 N1PJT HB9CQK -10
+T 12 decodes
+DONE
+

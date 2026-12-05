@@ -1,0 +1,28 @@
+[package]
+name = "rp2350-pico"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+description = "The FT8 cells flow's window path on a real Pico 2 W (RP2350, Cortex-M33 at 150 MHz): time per stage and peak heap, reported over USB CDC. Outside the workspace (embedded-poc)."
+
+[workspace]
+
+[dependencies]
+mfsk-core = { path = "../../mfsk-core", default-features = false, features = ["alloc", "ft8", "fft-extern", "cells-flow", "cells-ap", "osd", "internal-testing"] }
+cortex-m = "0.7"
+cortex-m-rt = "0.7"
+embedded-alloc = "0.7"
+microfft = "0.6"
+num-complex = { version = "0.4", default-features = false }
+rp235x-hal = { version = "0.4.0", features = ["critical-section-impl", "rt", "binary-info"] }
+usb-device = "0.3.3"
+usbd-serial = "0.2.2"
+libm = "0.2.16"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+debug = 1
+panic = "abort"

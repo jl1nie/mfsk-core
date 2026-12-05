@@ -1,0 +1,50 @@
+/* Pico 2 W: 4 MB flash (XIP at 0x10000000), 512 KB of striped SRAM at 0x20000000 (SRAM4/5 left out). The image-definition block the boot ROM looks for
+   is placed right after the vector table (rp235x-hal's `.start_block`). */
+MEMORY
+{
+  FLASH : ORIGIN = 0x10000000, LENGTH = 4096K
+  RAM   : ORIGIN = 0x20000000, LENGTH = 512K
+}
+
+/* `.ramfunc`: code run from SRAM (`PICO_RAMFUNC=1`: build.rs fills RAMFUNC_INPUTS; empty otherwise), loaded in flash right after the start block and copied by
+   `main` before anything calls it. It sits before cortex-m-rt's `.text` in the script so that its patterns take the functions first; `.text` starts after its load image. */
+SECTIONS {
+    .start_block : ALIGN(4)
+    {
+        __start_block_addr = .;
+        KEEP(*(.start_block));
+        KEEP(*(.boot_info));
+    } > FLASH
+    .ramfunc : ALIGN(8)
+    {
+        __sramfunc = .;
+        RAMFUNC_INPUTS
+        . = ALIGN(8);
+        __eramfunc = .;
+    } > RAM AT > FLASH
+    __siramfunc = LOADADDR(.ramfunc);
+} INSERT AFTER .vector_table;
+
+_stext = ALIGN(LOADADDR(.ramfunc) + SIZEOF(.ramfunc), 8);
+
+SECTIONS {
+    .bi_entries : ALIGN(4)
+    {
+        __bi_entries_start = .;
+        KEEP(*(.bi_entries));
+        . = ALIGN(4);
+        __bi_entries_end = .;
+    } > FLASH
+} INSERT AFTER .text;
+
+SECTIONS {
+    .end_block : ALIGN(4)
+    {
+        __end_block_addr = .;
+        KEEP(*(.end_block));
+    } > FLASH
+} INSERT AFTER .uninit;
+
+PROVIDE(start_to_end = __end_block_addr - __start_block_addr);
+PROVIDE(end_to_start = __start_block_addr - __end_block_addr);
+

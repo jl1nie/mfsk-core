@@ -1,0 +1,49 @@
+rp2350-pico: sys clock 150000000 Hz, heap arena 400 KB, slot 120000 samples (qso3_busy, 8 kHz), QSO None
+== run 0 (band_bb, 1 core)
+[band_bb] filters 49.5 ms | baseband 595.7 ms (largest 100 ms block 4.00 ms), 175 KB, peak so far 187 KB
+SIC 3 passes, 16 bands: 97846.5 ms after the baseband, of which subtraction 9963.9 ms; new per pass [14, 4, 1]; peak heap 338 KB
+D   0.3 2571.4 W1FC F5BZB -08
+D  -0.1 2157.2 WM3PEN EA6VQ -09
+D   0.1  723.4 A92EE F5PSR -14
+D  -0.8 1196.9 CQ F5RXL IN94
+D   0.3  589.6 K1JT HA0DU KN07
+D  -0.1 2695.9 K1BZM EA3GP -09
+D   0.3  640.6 N1JFU EA6EE R-07
+D   0.7 1512.5 N1API F2VX 73
+D   0.1 1648.5 K1JT EA3AGB -15
+D   0.3  465.6 N1PJT HB9CQK -10
+D   0.3  399.5 W0RSJ EA3BMU RR73
+D   0.2 2854.8 XE2X HA2NP RR73
+D   0.5  244.8 K1BZM DK8NE -10
+D   0.4 2733.9 W1DIG SV9CVY -14
+D   0.4  472.4 KD2UGC F6GCP R-23
+D   0.3 2238.0 N1API HA6FQ -23
+D   0.2 2522.4 K1BZM EA3CJ JN01
+D   0.1 2039.1 K1JT HA5WA 73
+D   0.1 2279.8 CQ EA2BFM IN83
+T 19 decodes
+== run 1 (band_bb, 1 core)
+[band_bb] filters 49.5 ms | baseband 595.5 ms (largest 100 ms block 4.00 ms), 175 KB, peak so far 181 KB
+SIC 3 passes, 16 bands: 97848.4 ms after the baseband, of which subtraction 9964.0 ms; new per pass [14, 4, 1]; peak heap 331 KB
+D   0.3 2571.4 W1FC F5BZB -08
+D  -0.1 2157.2 WM3PEN EA6VQ -09
+D   0.1  723.4 A92EE F5PSR -14
+D  -0.8 1196.9 CQ F5RXL IN94
+D   0.3  589.6 K1JT HA0DU KN07
+D  -0.1 2695.9 K1BZM EA3GP -09
+D   0.3  640.6 N1JFU EA6EE R-07
+D   0.7 1512.5 N1API F2VX 73
+D   0.1 1648.5 K1JT EA3AGB -15
+D   0.3  465.6 N1PJT HB9CQK -10
+D   0.3  399.5 W0RSJ EA3BMU RR73
+D   0.2 2854.8 XE2X HA2NP RR73
+D   0.5  244.8 K1BZM DK8NE -10
+D   0.4 2733.9 W1DIG SV9CVY -14
+D   0.4  472.4 KD2UGC F6GCP R-23
+D   0.3 2238.0 N1API HA6FQ -23
+D   0.2 2522.4 K1BZM EA3CJ JN01
+D   0.1 2039.1 K1JT HA5WA 73
+D   0.1 2279.8 CQ EA2BFM IN83
+T 19 decodes
+DONE
+

@@ -28,7 +28,8 @@ use mfsk_core::ft8::decode_block::{
     CellTables, CellsOptions, CellsProducer, CellsWorker, Ft8BpScratch, Ft8Rate, GatedSearch,
     gain_shift_for_peak, merge_cells_parts, rank_osd_attempts, search_cells,
 };
-use mfsk_core::ft8::decode_block::{SicStorage, sic_passes_osd, sic_signal_capacity};
+use mfsk_core::engine::source::PcmSource;
+use mfsk_core::ft8::decode_block::{ApContext, ApStage, SicOptions, SicStorage, sic_passes_osd, sic_signal_capacity};
 use mfsk_core::msg::wsjt77::unpack77;
 use num_complex::{Complex, Complex32};
 
@@ -333,6 +334,68 @@ fn bench_kernel(which: &str, n: usize) {
     hprintln!("bench {} 256-pt x {}: check {}", which, n, acc);
 }
 
+/// `RP2350_MULAW=1` (the late path): the slot's audio held as G.711 mu-law, one byte a sample (120 KB at 8 kHz instead of 240 KB), expanded as the SIC
+/// reads it back.
+struct MuLawSource(Vec<u8>);
+
+fn mulaw_encode(x: i16) -> u8 {
+    const BIAS: i32 = 0x84;
+    let mut v = x as i32;
+    let sign = if v < 0 {
+        v = -v;
+        0x80
+    } else {
+        0
+    };
+    v = (v + BIAS).min(32_635 + BIAS);
+    let mut exp = 7;
+    let mut mask = 0x4000;
+    while exp > 0 && v & mask == 0 {
+        exp -= 1;
+        mask >>= 1;
+    }
+    let mant = (v >> (exp + 3)) & 0x0F;
+    !(sign | (exp << 4) as i32 | mant) as u8
+}
+
+fn mulaw_decode(u: u8) -> i16 {
+    let u = !u;
+    let sign = u & 0x80;
+    let exp = ((u >> 4) & 0x07) as i32;
+    let mant = (u & 0x0F) as i32;
+    let v = (((mant << 3) + 0x84) << exp) - 0x84;
+    (if sign != 0 { -v } else { v }) as i16
+}
+
+impl PcmSource for MuLawSource {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+    fn read(&mut self, start: i64, out: &mut [i16]) {
+        for (j, o) in out.iter_mut().enumerate() {
+            let i = start + j as i64;
+            *o = if i >= 0 && (i as usize) < self.0.len() {
+                mulaw_decode(self.0[i as usize])
+            } else {
+                0
+            };
+        }
+    }
+}
+
+/// `RP2350_QSO="MYCALL CALL stage freq_hz dt_sec"` (stage `replying` / `rogers` / `signoff`): the operator's QSO, set on the worker for the rounds, and the
+/// partner pass (`CellsWorker::decode_partner`) run once after the slot's decodes.
+fn qso_context() -> Option<ApContext> {
+    let s = option_env!("RP2350_QSO")?;
+    let f: Vec<&str> = s.split_whitespace().collect();
+    let stage = match f[2] {
+        "replying" => ApStage::Replying,
+        "rogers" => ApStage::Rogers,
+        _ => ApStage::Signoff,
+    };
+    ApContext::new(f[0], f[1], stage, f[3].parse().unwrap(), f[4].parse().unwrap())
+}
+
 #[entry]
 fn main() -> ! {
     unsafe {
@@ -357,7 +420,11 @@ fn main() -> ! {
     // Here: ONE store of half-dB cells (172 224 B) made by a `CellsProducer` from the audio, the search over it, then `CellsWorker` decodes each candidate from it.
     let which = option_env!("RP2350_PRESET").unwrap_or("window");
     let options = if which == "late" {
-        CellsOptions::p0_late()
+        // `RP2350_PASSES=n`: the SIC's passes in all (p0_late's 2 otherwise)
+        match option_env!("RP2350_PASSES") {
+            Some(p) => CellsOptions::p0_late().with_sic(Some(SicOptions::new(p.parse().unwrap()))),
+            None => CellsOptions::p0_late(),
+        }
     } else {
         CellsOptions::p0_window()
     };
@@ -448,7 +515,12 @@ fn main() -> ! {
         .try_into()
         .expect("79 x 8");
     let mut bp = Box::new(Ft8BpScratch::new());
-    let mut worker = CellsWorker::new(&mut cs, &mut bp, &tables).with_options(&options);
+    let qso = qso_context();
+    // `RP2350_QSO_ROUNDS=0`: the context only for the partner pass, not for the rounds
+    let in_rounds = option_env!("RP2350_QSO_ROUNDS") != Some("0");
+    let mut worker = CellsWorker::new(&mut cs, &mut bp, &tables)
+        .with_options(&options)
+        .with_ap_context(qso.filter(|_| in_rounds));
     worker.reserve_osd_work();
     let mark_worker = PEAK.load(Ordering::Relaxed) - base;
     let depth = options.depth();
@@ -462,20 +534,35 @@ fn main() -> ! {
         };
         let mut storage = SicStorage::new(rate, sic_signal_capacity(options.max_cand, passes));
         let mark_storage = PEAK.load(Ordering::Relaxed) - base;
-        out = sic_passes_osd(
-            &mut SliceSource(&audio),
-            rate,
-            &search,
-            options.max_cand,
-            depth,
-            passes,
-            &list,
-            &mut store,
-            &tables,
-            &mut worker,
-            &mut storage.scratch(),
-            osd_k,
-        );
+        // `RP2350_MULAW=1`: the slot's audio held as mu-law (120 KB) instead of i16 (240 KB)
+        let mut mulaw = option_env!("RP2350_MULAW").map(|_| {
+            let m = MuLawSource(audio.iter().map(|&x| mulaw_encode(x)).collect());
+            audio = Vec::new();
+            m
+        });
+        // `sic_passes_osd` takes its source by type: one call for each
+        macro_rules! sic {
+            ($src:expr) => {
+                sic_passes_osd(
+                    $src,
+                    rate,
+                    &search,
+                    options.max_cand,
+                    depth,
+                    passes,
+                    &list,
+                    &mut store,
+                    &tables,
+                    &mut worker,
+                    &mut storage.scratch(),
+                    osd_k,
+                )
+            };
+        }
+        out = match mulaw.as_mut() {
+            Some(m) => sic!(m),
+            None => sic!(&mut SliceSource(&audio)),
+        };
         hprintln!(
             "late path: {} passes, OSD cap {}, SicStorage ready at {} KB, {} decodes",
             passes,
@@ -511,6 +598,17 @@ fn main() -> ! {
             attempts.len(),
             got
         );
+    }
+    if qso.is_some() {
+        worker.set_ap_context(qso);
+        let mut got = Vec::new();
+        let added = worker.decode_partner(&store, depth, 0.25, &mut got);
+        hprintln!("partner pass: {} decoded", added);
+        for f in got {
+            if !out.iter().any(|d| d.message77() == f.res.message77()) {
+                out.push(f.res);
+            }
+        }
     }
     hprintln!(
         "peak heap after the producer {} KB, after the search {} KB, with the worker ready {} KB",
