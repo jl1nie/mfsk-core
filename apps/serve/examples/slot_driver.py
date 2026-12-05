@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
-"""Drive `mfsk-serve`'s slot steps from a file as a receiver would drive them from a sound card: the audio in 100 ms chunks at the slot's clock, the early emit at 14.1 s, the SIC at 14.2 s, the tail at
+"""Drive `mfsk-serve`'s slot steps from a file as a receiver would drive them from a sound card: the audio in 100 ms chunks at the slot's clock, FT8's SIC at 13.4 s (no emit before it), the tail at
 the slot's end, then the reply's waveform as a stream. Standard library only.
 
-    slot_driver.py <mfsk-serve> <slot.wav|.raw (12 kHz mono)> [--mode FT8|FT4] [--realtime] [--unstaged] [--no-sic] [--tx "CALL1 CALL2 R-10"]
+    slot_driver.py <mfsk-serve> <slot.wav|.raw (12 kHz mono)> [--mode FT8|FT4] [--realtime] [--staged] [--no-sic] [--tx "CALL1 CALL2 R-10"]
+
+`--staged` (FT8): the early emit at 14.1 s and the SIC at 14.2 s starting from its decodes, as before 2026-12-05. On the 60 real slots on a Pi Zero 2 W in real time (`docs/notes/FT8_REPLY_TIMELINE.md`
+section 8.9) staged found 1 290 of `jt9`'s 1 458 and the SIC at 13.6 s 1 284, which had the decodes in hand 0.55 s sooner (the last 664 ms before the slot's end at the median, staged 109 ms).
+The default is 13.4 s since 2026-12-05: 1 279 on the same slots (host model), 0.2 s more for the reply (section 8.10).
+FT4 always emits, then runs the SIC from the emit's decodes.
 
 Without `--realtime` the slot runs as fast as the process answers (the clock is virtual: a step's wall time still shows what it cost). With it the chunks arrive at their time (15 s a slot), a step that
 takes longer than the next chunk's time makes the chunks wait, as on one core. stdout: one line a step, the decodes with the time they were in hand (seconds from the slot's start, wall clock),
@@ -18,8 +23,11 @@ import tempfile
 
 CHUNK = 800  # 100 ms of 8 kHz
 SLOT_S = 15.0
-EMIT_AT = 14.1
-SIC_AT = 14.2
+# FT8: the SIC at 13.4 s, no emit (3 passes, the blind CQ AP off: done at worst at 14.30 s on a Pi Zero 2 W, live IQ, 2026-12-05;
+# `docs/notes/FT8_REPLY_TIMELINE.md` 8.10); `--staged`: the emit at 14.1 s, the SIC at 14.2 s from its decodes
+SIC_AT = 13.4
+STAGED_EMIT_AT = 14.1
+STAGED_SIC_AT = 14.2
 # FT4: a 7.5 s slot, its frame ends at 0.5 + 5.04 s plus the partner's DT; the SIC step 0.1 s after the emit (the decodes so far
 # subtracted, the residual searched again; `slot_finish` does one more pass after it)
 FT4 = dict(slot=7.5, emit=5.9, sic=6.0)
@@ -57,11 +65,12 @@ def main():
     exe, wav = args[0], args[1]
     mode = args[args.index("--mode") + 1] if "--mode" in args else "FT8"
     slot_s = FT4["slot"] if mode == "FT4" else SLOT_S
-    emit_at = FT4["emit"] if mode == "FT4" else EMIT_AT
-    sic_at = FT4["sic"] if mode == "FT4" else SIC_AT
+    staged = mode == "FT4" or "--staged" in args
+    # no emit: `None`
+    emit_at = FT4["emit"] if mode == "FT4" else (STAGED_EMIT_AT if staged else None)
+    sic_at = FT4["sic"] if mode == "FT4" else (STAGED_SIC_AT if staged else SIC_AT)
     no_sic = "--no-sic" in args
     realtime = "--realtime" in args
-    staged = "--unstaged" not in args
     tx_text = args[args.index("--tx") + 1] if "--tx" in args else "JA1ABC JL1NIE R-10"
     srv = Serve(exe)
     raw = os.path.join(tempfile.gettempdir(), "slot8k.raw")
@@ -102,10 +111,10 @@ def main():
         behind_max = max(behind_max, (time.monotonic() - t0) - due)
         run("slot_feed", samples=base64.b64encode(c).decode())
         audio_t = (i + 1) * 0.1
-        if not emitted and audio_t >= emit_at:
+        if emit_at is not None and not emitted and audio_t >= emit_at:
             emitted = True
             run("slot_emit")
-        if not no_sic and emitted and not sicced and audio_t >= sic_at:
+        if not no_sic and (emitted or emit_at is None) and not sicced and audio_t >= sic_at:
             sicced = True
             run("slot_sic", staged=staged)
     run("slot_finish")

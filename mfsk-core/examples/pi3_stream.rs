@@ -223,7 +223,11 @@ fn run_slot(
     let mut emitted = false;
     let (mut sic_start, mut sic_cost, mut sic_found) = (f64::NAN, 0.0f64, 0usize);
     let mut sic_done = false;
-    let passes = options.sic.map_or(1, |s| s.passes);
+    // `PI3_PASSES=<n>`: the SIC's passes in all (the preset's otherwise)
+    let passes = std::env::var("PI3_PASSES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(options.sic.map_or(1, |s| s.passes));
     let mut win: Vec<i16> = Vec::with_capacity(3_200 + 2_560 + CHUNK);
     let (mut first, mut arrived) = (0usize, 0usize);
     // the rows the partner pass reads: the candidates within the context's DT window, each a decode's span
@@ -338,11 +342,21 @@ fn run_slot(
                 if staged { &list_round } else { &list },
                 &mut copy,
                 tables,
-                &mut match std::env::var("PI3_WHOLE") {
-                    // `PI3_WHOLE=<dB>` / `PI3_WHOLE=none`: the subtraction over the whole slot a signal at a time, the frame start of a decode at that SNR or
-                    // more refined (`SicScratch::whole_slot`)
-                    Ok(v) => storage.scratch().whole_slot(v.parse().ok()),
-                    Err(_) => storage.scratch(),
+                &mut {
+                    let scratch = match std::env::var("PI3_WHOLE") {
+                        // `PI3_WHOLE=<dB>` / `PI3_WHOLE=none`: the subtraction over the whole slot a signal at a time, the frame start of a decode at that SNR or
+                        // more refined (`SicScratch::whole_slot`)
+                        Ok(v) => storage.scratch().whole_slot(v.parse().ok()),
+                        Err(_) => storage.scratch(),
+                    };
+                    // `PI3_LATER_CAP=<n>`: a pass after the second decodes at most n candidates (`SicScratch::later_cap`)
+                    match std::env::var("PI3_LATER_CAP")
+                        .ok()
+                        .and_then(|v| v.parse().ok())
+                    {
+                        Some(n) => scratch.later_cap(n),
+                        None => scratch,
+                    }
                 },
                 known0,
                 |cells, cands, max_cand, known| {
@@ -685,7 +699,12 @@ fn main() {
         {
             picks.push(("typical", p));
         }
-        for (kind, p) in picks {
+        // `PI3_PARTNERS=n`: at most n partner runs a slot (both by default)
+        let n_partners = std::env::var("PI3_PARTNERS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(2usize);
+        for (kind, p) in picks.into_iter().take(n_partners) {
             let with = run_slot(
                 &a,
                 emit_rows,

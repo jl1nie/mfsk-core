@@ -534,9 +534,79 @@ Pi Zero 2 W (`pi3_stream sic=14.0 osd=inline`, `PI3_INC=1`, one core, twice each
 | in turn, +10 dB refined | 1 279 | 532 / 589 / 630 ms | 35.2 / 97.4 ms |
 | **rounds by 200 Hz, +10 dB refined** | **1 275** | **467 / 520 / 598 ms** | 35.1 / 97.1 ms |
 
-The SIC starts at 14.0 s; its worst case is done 0.40 s before the slot's end (0.48 s streamed). On ft8_lib's 38 busy recordings (vendored; `cells_whole_slot_busy`, 4 passes): 903 -> 938 of
+The SIC starts at 14.0 s; its worst case is done 0.30 s before the slot's end (0.38 s streamed; the backlog above is the wait of the chunk due at 14.1 s, 0.1 s less than the SIC's time from its start: corrected 2026-12-05). On ft8_lib's 38 busy recordings (vendored; `cells_whole_slot_busy`, 4 passes): 903 -> 938 of
 `jt9`'s 1 056, one `jt9` decode lost (`test_19` `UY7IV SQ9JJR JO90`), 3 decodes `jt9` lacks that only the whole slot makes, each a QSO the corpus carries elsewhere. `mfsk-serve`'s FT8 `slot_sic` runs it. On `qso3_busy` alone nothing moved (13 of
 `jt9`'s 21 with 2 passes, 14 with 4, before and after both fixes): what it misses is the detection above.
+
+### 8.9 A third pass, and the SIC at 13.6 s (Pi Zero 2 W, one core, 60 slots; measured 2026-12-04/05)
+
+`pi3_stream sic=T osd=inline`, `PI3_INC=1`, `PI3_WHOLE=10` (section 8.8's shipped subtraction), `PI3_PASSES`, `PI3_LATER_CAP` (`SicScratch::later_cap`: a pass after the second decodes at most that many
+candidates; the second's are 15), unstaged (no emit), two runs each, identical. Found of `jt9`'s 1 458; the SIC's time from its start (the `E` lines: section 8.8's backlog column is the wait of the
+chunk due 0.1 s after the start, 0.1 s less):
+
+| | found | extras | SIC median / p90 / max | SIC done, worst | after the slot's end median / max |
+|---|---|---|---|---|---|
+| 2 passes, 14.0 s (section 8.8) | 1 250 | 25 | 566 / 619 / 698 ms | 14.70 s | 35.1 / 97.1 ms |
+| 3 passes, 14.0 s | 1 281 | 25 | 731 / 847 / 971 ms | 14.97 s | 35.3 / 97.5 ms |
+| 3 passes, the third 8, 14.0 s | 1 281 | 25 | 722 / 815 / 881 ms | 14.88 s | 35.6 / 97.8 ms |
+| 3 passes, 13.6 s | 1 284 | 20 | 718 / 841 / 894 ms | 14.50 s | 51.1 / 98.7 ms |
+| **3 passes, the third 8, 13.6 s (`mfsk-serve`)** | **1 284** | **20** | 717 / 808 / 850 ms | **14.45 s** | 51.3 / 98.7 ms |
+
+- **The third pass finds 31 more** (1 250 -> 1 281) and costs about 160 ms at the median; capped at 8 candidates it finds the same and its worst case is 90 ms less.
+- **Started 0.4 s sooner: 3 more found, 5 extras fewer, the work done 0.25 s sooner** (0.55 s before the slot's end at worst against 0.30 s with 2 passes at 14.0 s). The sets are not nested: against
+  the capped 14.0 s run the 13.6 s run loses 14 of `jt9`'s and finds 17 others (16 of them in the SIC), and the 14.0 s run's 5 extras are among what it does not make. Why so many change is not
+  explained: the SIC reads 0.4 s less audio and the store as it is at 13.6 s, so its candidates and their order differ; the tail decodes what arrived after (its median +16 ms: 1.4 s of audio to
+  search instead of 1.0 s).
+- Host (`pi3_stream`, the same arguments): `PI3_LATER_CAP=8` gives the decodes of an experimental build that capped the pass inline, line for line (1 304). On ft8_lib's 38 busy recordings
+  (`cells_whole_slot_busy`) 3 passes with the third capped find 938 of `jt9`'s 1 056, as 4 passes do, and nothing 4 passes do not.
+- **`mfsk-serve` in real time** (`slot_corpus.py`, the 60 slots one after the other, 15 min, one process on one core; `slot_sic` at 13.6 s with no emit, now `slot_driver.py`'s default; 44 C, no
+  throttling): **1 284 of 1 458 (88.1 %), 20 extras**, the model's figures. `slot_sic` 720 / 813 / 855 ms (median / p90 / max), `slot_finish` 52 / 91 / 103 ms; the last decode in hand 664 ms before
+  the slot's end (median; 7 of 60 slots had one after it, the latest 66 ms after: the tail's); the slot's work done 54 ms after the end (median; max 104 ms). **Staged** on the same build
+  (`slot_corpus.py --staged`: the emit at 14.1 s, the SIC at 14.2 s from its decodes, one run): **1 290, 23 extras**, emit 98 ms, `slot_sic` 673 / 753 / 839 ms, `slot_finish` 36 ms; the last
+  decode in hand **109 ms** before the end (median; 5 slots after it, the latest 44 ms after), the work done 38 ms after (max 91 ms). So staged finds 6 more (and 3 more extras), and the SIC at
+  13.6 s has the decodes in hand 0.55 s sooner: the drivers' default is the SIC at 13.6 s for that margin (a reply's encode and an AP pass after the SIC), `--staged` the other choice.
+  (Section 8.5a's staged run, before the resampler and whole-slot fixes and with 2 passes: 1 208.)
+- Not taken: the faithful ladder's blind CQ AP step on a candidate the staircase fails (`PI3_LADDER_AP=1`, an experimental build): with 2 passes 1 270 and 32 extras, the tail 91 / 408 ms; with 3 passes
+  1 301 and 32 extras, the tail 282 / 727 ms (the slot's work ends up to 0.73 s after its end).
+
+
+### 8.10 Live IQ on the Pi: the slot's clock, the level, the 8 kHz front end and the two APs (Pi Zero 2 W, SpyServer, 7041 / 7074 kHz; measured 2026-12-05)
+
+`apps/serve/examples/live_cells.rs`: a SpyServer's IQ (`sdr-io`), slots cut on UTC as mfsk-skimmer cuts them (`IqReceiver`, the UTC of IQ sample 0 the minimum over 30 s of
+`arrival - samples / rate`), the 8 kHz audio fed to `mfsk-serve`'s slot steps in 100 ms chunks, every time against the Pi's NTP-corrected clock; `--record-iq` / `--replay-iq` run the identical
+IQ again (live and replay decode the same messages, 154 and 579 checked). Live only: the SpyServer's own fixed latency is not visible to the anchor (it makes every boundary late and every
+DT larger by it); `dt_med` of the decodes was +0.05..+0.20 s.
+
+- **The audio's lateness**: a 100 ms chunk was in hand 20-30 ms after its true time (median; the chunks behind a SIC wait for it, up to its length).
+- **The level from the slot of the same parity.** The gain and `peak` of a slot came from the slot before: on 7041 kHz the odd and even slots differed by ~15 dB (a strong station in one
+  period), and three even slots lost 3, 4 and 9 decodes against the same audio replayed with its own level (469 against 488 of `jt9`'s 507). Taken from the slot two before, the same
+  parity, on the next six minutes: 488 against 490 of 509.
+- **The SIC's start** (live, 22-23 slots each, the blind CQ AP on): at 13.6 s the SIC ended at 15.03 s at worst (3 slots past 15.0 s); at 13.2 s at 14.67 s, at 13.4 s at 14.85-14.88 s,
+  none past 15.0 s. The decodes, on the same slots' audio (host model): 13.6 / 13.4 / 13.2 s within +-2 of each other on two sets, -8 at 13.2 s on a third; on the 60 real slots (host
+  model, this SIC, no blind AP) 1 284 / 1 279 / 1 273 of `jt9`'s 1 458. **13.4 s is `slot_driver.py`'s default since**: with the blind AP off the SIC ends at 14.30 s at worst (below).
+- **8 kHz straight from the IQ** (`IqToAudio::with_audio_rate(.., AudioRate::Hz8000)`, `IqReceiver::add_audio_channel_at`) against the receiver's 12 kHz taken down by a second
+  polyphase: front end 3.9 % of a core against 5.7 % (the same 6 minutes of IQ, `live_cells --bench-fe`, one core); decodes 1 099 against 1 102 of `jt9`'s 1 176 (two recordings); in
+  real time on the same IQ the chunks 2 ms sooner, the SIC's end unchanged (14.90 s worst both).
+- **The blind CQ AP step** (`slot_open`'s `ap`, the ladder AP on every candidate the staircase fails), the same IQ replayed, 11 busy slots: the SIC 0.77 -> 1.20 s at the median (0.89 ->
+  1.44 s worst) for 259 -> 260 of `jt9`'s 281. **Off by default since.**
+- **The QSO-context AP** (`slot_open`'s `qso`: the context in every round, `decode_partner` after `slot_sic` and `slot_finish`), `ap_busy_cells` on the 60 real slots with this SIC
+  (`ABC_T=13.4 ABC_PASSES=3 ABC_WHOLE=10 ABC_LATER_CAP=8`), hits in percent at -16 / -18 / -20 / -22 / -24 dB:
+
+  | the reply | where | SIC only | SIC + the QSO AP |
+  |---|---|---|---|
+  | `RR73` | a free frequency (112 trials a cell) | 86 / 76 / 66 / 53 / 33 (50 % at -22.3 dB) | 92 / 90 / 87 / 79 / 62 (50 % below -24 dB) |
+  | `-15` | a free frequency (112) | 87 / 79 / 65 / 48 / 38 (50 % at -21.8 dB) | 88 / 86 / 81 / 69 / 53 (50 % below -24 dB) |
+  | `RR73` | 25 Hz from the strongest station (90) | 6 / 1 / 0 / 0 / 0 | 19 / 13 / 7 / 4 / 0 |
+  | `-15` | 25 Hz from the strongest station (94) | 5 / 4 / 0 / 0 / 0 | 13 / 9 / 4 / 1 / 0 |
+
+  No false accept in 180 slots a stage (`phantoms`). Its cost (aarch64, QEMU): the context in the rounds +0 at the median, +4 % of the SIC at most (12 slots); the `decode_partner` pass
+  0.1 % of the SIC at the median, 14 % at most.
+
+**Instructions a busy slot** (the 24 slots of 7041 kHz, median): `jt9` v3.3.0-beta6 `-d 3` 27 165 M on x86-64 (callgrind, 24 files in one process, the FFTW planning, 11.9 G once, taken out);
+the faithful `Decoder<Ft8>` at `Depth::Deep` with the CQ AP 9 967 M on x86-64, 10 760 M on aarch64 (QEMU 8.2.2 with `embedded-poc/rp2350-qemu/tools/insncount.c`, the binary the Pi runs);
+`Depth::Normal` 6 541 M; the cells flow with this SIC and the blind CQ AP 4 354 M, without it 2 937 M (aarch64). Of `jt9`'s 612 messages: Deep 612, Normal 606, the cells flow 572 / 570.
+So the faithful Deep makes `jt9`'s list in about 0.37 of its instructions, and the cells flow without the blind AP makes 93 % of it in about a ninth (the aarch64 `jt9` estimated through
+the faithful Deep's aarch64 / x86 ratio, 1.08).
 
 ## 9. Not measured
 

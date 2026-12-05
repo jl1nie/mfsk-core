@@ -543,6 +543,34 @@ fn the_slot_steps_find_what_the_one_call_flow_finds_and_the_transmit_stream_is_t
         "the steps lost {lost:?} of the one-call flow's {late:?}"
     );
 
+    // the drivers' default for FT8 (`slot_driver.py`): no emit, the SIC at 13.4 s (`staged` true with no emit before it starts from nothing), the tail
+    ask(&mut server, json!({"op": "slot_open", "peak": peak}));
+    let mut seen: Vec<String> = Vec::new();
+    for (i, c) in chunks.iter().enumerate() {
+        ask(
+            &mut server,
+            json!({"op": "slot_feed", "samples": base64_encode(c)}),
+        );
+        if (((i + 1) as f64 * 0.1) - 13.4).abs() < 1e-6 {
+            let l = ask(&mut server, json!({"op": "slot_sic", "staged": true}));
+            assert_eq!(done(&l)["step"], "slot_sic", "{l:?}");
+            seen.extend(texts(&l));
+        }
+    }
+    seen.extend(texts(&ask(&mut server, json!({"op": "slot_finish"}))));
+    let unique: BTreeSet<&String> = seen.iter().collect();
+    assert_eq!(
+        unique.len(),
+        seen.len(),
+        "with no emit, a message came back twice: {seen:?}"
+    );
+    let got: BTreeSet<String> = seen.into_iter().collect();
+    let lost: Vec<&String> = late.difference(&got).collect();
+    assert!(
+        lost.len() <= 1,
+        "with no emit, the steps lost {lost:?} of the one-call flow's {late:?}"
+    );
+
     // the transmit stream against the library's batch waveform
     use mfsk_core::Ft8;
     use mfsk_core::encoder::encode;
@@ -786,4 +814,104 @@ fn the_ft4_sic_steps_find_more_on_crowded_slots_and_nothing_that_is_not_there() 
     eprintln!("ten crowded slots: {without} messages without the SIC steps, {with} with");
     assert!(phantoms.is_empty(), "not in the slots: {phantoms:?}");
     assert!(with > without, "the SIC gained nothing: {without} / {with}");
+}
+
+/// The QSO context on `slot_open` (`qso`): refused for FT4, for an unknown stage and for a call with no fixed bits; and on `qso3_busy`, with a station of the slot as the
+/// partner (its `TO` the operator, its frequency and DT where it was heard), the steps still return that station's message and nothing the faithful Deep decode of the
+/// slot lacks (a phantom of the AP would be a message with the two calls). **Fails if** `qso` is not passed to the worker (the plumbing errors would not be raised), or
+/// the AP pass returns a message the slot does not hold.
+#[test]
+fn the_qso_context_reaches_the_slot_and_adds_no_phantom() {
+    use mfsk_serve::base64_encode;
+    let mut server = Server::new();
+    let qso = json!({"mycall": "K1JT", "call": "W9XYZ", "stage": "rogers", "freq_hz": 1500.0, "dt_sec": 0.1});
+    let err = |lines: Vec<Value>| lines.last().unwrap()["type"] == "error";
+    assert!(err(ask(
+        &mut server,
+        json!({"op": "slot_open", "peak": 8000, "mode": "FT4", "qso": qso})
+    )));
+    let mut bad = qso.clone();
+    bad["stage"] = json!("calling-cq");
+    assert!(err(ask(
+        &mut server,
+        json!({"op": "slot_open", "peak": 8000, "qso": bad})
+    )));
+    let mut hashed = qso.clone();
+    hashed["call"] = json!("<W9XYZ>");
+    assert!(err(ask(
+        &mut server,
+        json!({"op": "slot_open", "peak": 8000, "qso": hashed})
+    )));
+
+    // a station of the slot as the partner: the faithful Deep decode's first `TO FROM x` with two standard calls
+    let deep_lines = ask(
+        &mut server,
+        json!({"op": "decode", "mode": "FT8", "wav": fixture(), "depth": "deep"}),
+    );
+    let deep = texts(&deep_lines);
+    let partner = deep_lines
+        .iter()
+        .filter(|l| l["type"] == "row")
+        .find_map(|l| {
+            let t: Vec<&str> = l["text"].as_str()?.split_whitespace().collect();
+            let std_call = |c: &str| {
+                c.len() >= 3
+                    && c.chars().all(|ch| ch.is_ascii_alphanumeric())
+                    && c.chars().any(|ch| ch.is_ascii_digit())
+            };
+            if !(t.len() == 3 && t[0] != "CQ" && std_call(t[0]) && std_call(t[1])) {
+                return None;
+            }
+            Some((
+                t[0].to_string(),
+                t[1].to_string(),
+                l["freq_hz"].as_f64()?,
+                l["dt_sec"].as_f64()?,
+                l["text"].as_str()?.to_string(),
+            ))
+        })
+        .expect("a QSO message in qso3_busy");
+    let raw = tmp("qso3_8k_ap.raw");
+    let r = ask(
+        &mut server,
+        json!({"op": "resample", "wav": fixture(), "out": raw.to_str().unwrap()}),
+    );
+    let peak = r.last().unwrap()["peak"].as_i64().unwrap();
+    let data = std::fs::read(&raw).unwrap();
+    std::fs::remove_file(&raw).ok();
+    let open = ask(
+        &mut server,
+        json!({"op": "slot_open", "peak": peak, "qso": {"mycall": partner.0, "call": partner.1, "stage": "replying", "freq_hz": partner.2, "dt_sec": partner.3}}),
+    );
+    assert_eq!(done(&open)["step"], "slot_open", "{open:?}");
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut partner_found = 0;
+    for (i, c) in data.chunks(800 * 2).take(150).enumerate() {
+        ask(
+            &mut server,
+            json!({"op": "slot_feed", "samples": base64_encode(c)}),
+        );
+        if (((i + 1) as f64 * 0.1) - 13.4).abs() < 1e-6 {
+            let l = ask(&mut server, json!({"op": "slot_sic"}));
+            partner_found += done(&l)["partner"].as_u64().expect("a QSO is set");
+            seen.extend(texts(&l));
+        }
+    }
+    let l = ask(&mut server, json!({"op": "slot_finish"}));
+    partner_found += done(&l)["partner"].as_u64().expect("a QSO is set");
+    seen.extend(texts(&l));
+    assert!(
+        partner_found >= 1,
+        "the partner pass decoded nothing: the QSO did not reach the worker"
+    );
+    assert!(
+        seen.contains(&partner.4),
+        "the partner's own message {:?} is lost",
+        partner.4
+    );
+    let beyond: Vec<&String> = seen.difference(&deep).collect();
+    assert!(
+        beyond.is_empty(),
+        "the slot steps with a QSO set decode what the slot does not hold: {beyond:?}"
+    );
 }

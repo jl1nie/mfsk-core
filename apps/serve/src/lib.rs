@@ -17,7 +17,7 @@
 //! `tx` (`tx_open`, `tx_read`: a reply's waveform as a stream). A response's lines are written together, so
 //! they are never interleaved with another's; responses of different lanes arrive in the order they finish, and
 //! `id` says which request one answers. This is what lets a `tx_read` every 20 ms be answered while a
-//! `slot_sic` takes 335 ms (a Raspberry Pi Zero 2 W, one core: 549 ms late in one lane, 4.5 ms in two).
+//! `slot_sic` takes 335 ms (a Raspberry Pi Zero 2 W, one core: 549 ms late in one lane, 4.5 ms in two; measured with 2 passes, the 3 passes of now take 720 ms at the median).
 //! [`Server::handle`] is the one-lane form (every request in order), which tests and `mfsk-serve decode` use.
 
 mod stream;
@@ -82,6 +82,27 @@ struct SlotOpenReq {
     peak: i32,
     /// `FT8` (the default) or `FT4`: FT4 is a 7.5 s slot, `slot_emit` decodes the candidates whose rows are in, `slot_sic` is an error.
     mode: Option<String>,
+    /// FT8: the blind CQ AP step on a candidate the staircase fails (`CellsWorker::with_ladder_ap`), in every step of the slot. Default false: measured 2026-12-05
+    /// on a Pi Zero 2 W (the same IQ, 11 busy slots) it made the SIC 0.77 -> 1.20 s for one decode more (`docs/notes/FT8_REPLY_TIMELINE.md` section 8.10).
+    ap: Option<bool>,
+    /// FT8: the operator's QSO, for the AP of the partner's reply (the slot's rounds near the partner, and a pass on the partner's candidates after `slot_sic` and
+    /// `slot_finish`). None: no QSO.
+    qso: Option<QsoReq>,
+}
+
+/// The operator's QSO as `slot_open` takes it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QsoReq {
+    /// The operator's call.
+    mycall: String,
+    /// The partner's call.
+    call: String,
+    /// What the partner is expected to send next: `replying` (a report or grid), `rogers` (`RRR`, `RR73`, `73`), `signoff`.
+    stage: String,
+    /// Where the partner was last heard: a decode's `freq_hz` and `dt_sec`.
+    freq_hz: f32,
+    dt_sec: f32,
 }
 
 #[derive(Deserialize)]
@@ -355,6 +376,7 @@ impl Server {
                     json!({
                         "type": "done", "step": kind, "rows": st.rows.len(),
                         "elapsed_ms": st.elapsed_ms, "filled_rows": st.filled_rows,
+                        "partner": st.partner,
                     }),
                 ));
                 lines
@@ -366,10 +388,38 @@ impl Server {
                     "FT4" => true,
                     m => return Err(format!("slot_open: mode {m:?} is FT8 or FT4")),
                 };
-                let st = self
-                    .stream
-                    .get_or_insert_with(stream::Stream::spawn)
-                    .open(r.peak, ft4)?;
+                use mfsk_core::ft8::decode_block::{ApContext, ApStage};
+                let qso = match &r.qso {
+                    None => None,
+                    Some(_) if ft4 => return Err("slot_open: qso is FT8's only".into()),
+                    Some(q) => {
+                        let stage = match q.stage.as_str() {
+                            "replying" => ApStage::Replying,
+                            "rogers" => ApStage::Rogers,
+                            "signoff" => ApStage::Signoff,
+                            s => {
+                                return Err(format!(
+                                    "slot_open: qso stage {s:?} is replying, rogers or signoff"
+                                ));
+                            }
+                        };
+                        Some(
+                            ApContext::new(&q.mycall, &q.call, stage, q.freq_hz, q.dt_sec)
+                                .ok_or_else(|| {
+                                    format!(
+                                        "slot_open: qso calls {:?} and {:?} must both be standard calls (a hashed or compound call has no fixed bits to lock)",
+                                        q.mycall, q.call
+                                    )
+                                })?,
+                        )
+                    }
+                };
+                let st = self.stream.get_or_insert_with(stream::Stream::spawn).open(
+                    r.peak,
+                    ft4,
+                    r.ap.unwrap_or(false),
+                    qso,
+                )?;
                 self.ft4_slot = ft4;
                 Ok(step_lines(
                     &r.id,

@@ -397,6 +397,8 @@ pub struct SicScratch<'a> {
     st: &'a mut [SigState],
     /// [`SicScratch::whole_slot`]'s threshold: `None` streams (the board's way).
     whole: Option<f32>,
+    /// [`SicScratch::later_cap`]: the candidates of a pass after the second, if fewer than the default's.
+    later_cap: Option<usize>,
 }
 
 /// Signals a flow of `passes` passes with `max_cand` candidates decodes at most (`SicStorage` must hold that many): the first pass's candidates and each later
@@ -439,6 +441,7 @@ impl<'a> SicScratch<'a> {
             gidx,
             st,
             whole: None,
+            later_cap: None,
         }
     }
 
@@ -450,6 +453,17 @@ impl<'a> SicScratch<'a> {
     /// the stream (`pi3_stream sic=14.0 osd=inline`, one core) 1 253 -> 1 275, the SIC's backlog +48 ms at the median (419 -> 467 ms), the tail unchanged.
     pub fn whole_slot(mut self, refine_min_snr_db: Option<f32>) -> Self {
         self.whole = Some(refine_min_snr_db.unwrap_or(f32::INFINITY));
+        self
+    }
+
+    /// A pass after the second (the third on) decodes at most `cap` candidates, if that is fewer than every later pass's (`max_cand / 2`, 8 at least): the
+    /// third pass of a crowded slot finds what the first subtraction left near its new signals, and its OSD failures are the SIC's cost. **A further divergence
+    /// from `ft8dec`**, which decodes `max_cand` candidates every pass (the default cap's is `PASS_CAND_DIV`'s). Measured on a Pi Zero 2 W in the stream
+    /// (`pi3_stream`, one core, the 60 real slots, `whole_slot(Some(10.0))`; `docs/notes/FT8_REPLY_TIMELINE.md` section 8.9), found of `jt9`'s 1 458: the SIC at
+    /// 14.0 s, 3 passes 1 281 with the third pass's cap 15 or 8, its worst case done at 14.97 s and 14.88 s (2 passes: 1 250, 14.70 s); at 13.6 s 1 284 with
+    /// either cap, done at 14.50 s and 14.45 s.
+    pub fn later_cap(mut self, cap: usize) -> Self {
+        self.later_cap = Some(cap);
         self
     }
 }
@@ -476,6 +490,7 @@ impl SicStorage {
             gidx: &mut self.gidx,
             st: &mut self.st,
             whole: None,
+            later_cap: None,
         }
     }
 }
@@ -804,7 +819,7 @@ pub fn sic_passes_with_known<A: PcmSource>(
     let mut known = known;
     let mut sigs: Vec<SubSig> = Vec::new();
 
-    let whole = scratch.whole;
+    let (whole, later_cap) = (scratch.whole, scratch.later_cap);
     // pass 0
     round(cells, cands, max_cand, &mut known);
     // the noise floor of the slot, from the complete cells of the first pass (the later passes overwrite the store with a residual)
@@ -828,7 +843,7 @@ pub fn sic_passes_with_known<A: PcmSource>(
     let mut new_from = 0usize;
     // the whole-slot mode's residual, kept from pass to pass: each pass subtracts only the signals added since (`resid_done` of `sigs` are out of it)
     let (mut resid, mut resid_done): (Vec<i16>, usize) = (Vec::new(), 0);
-    for _ in 1..passes {
+    for pass in 1..passes {
         if sigs.len() == new_from {
             break; // the last pass added nothing
         }
@@ -880,7 +895,13 @@ pub fn sic_passes_with_known<A: PcmSource>(
         round(
             cells,
             &cands,
-            (max_cand / PASS_CAND_DIV).max(PASS_CAND_MIN).min(max_cand),
+            {
+                let cap = (max_cand / PASS_CAND_DIV).max(PASS_CAND_MIN).min(max_cand);
+                match later_cap {
+                    Some(n) if pass >= 2 => cap.min(n),
+                    _ => cap,
+                }
+            },
             &mut known,
         );
         let sig_from = sigs.len();

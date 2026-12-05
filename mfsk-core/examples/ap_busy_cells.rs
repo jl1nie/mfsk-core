@@ -44,6 +44,19 @@ const PARTNER: &str = "HA0DU";
 const START: usize = 6_000;
 /// When the SIC starts (the audio so far; zero after it).
 const T_SIC_S: f64 = 14.0;
+
+/// The SIC as configured: `ABC_T` (start, s; 14.0), `ABC_PASSES` (2), `ABC_WHOLE` (the whole-slot subtraction with the start of a decode at that SNR or more
+/// refined, `SicScratch::whole_slot`; streamed if unset), `ABC_LATER_CAP` (a pass after the second at most that many candidates, `SicScratch::later_cap`).
+/// The defaults are section 8.6's; `mfsk-serve`'s of 2026-12-05 is `ABC_T=13.4 ABC_PASSES=3 ABC_WHOLE=10 ABC_LATER_CAP=8`.
+fn sic_config() -> (f64, usize, Option<f32>, Option<usize>) {
+    let env = |k: &str| std::env::var(k).ok();
+    (
+        env("ABC_T").map_or(T_SIC_S, |v| v.parse().expect("ABC_T")),
+        env("ABC_PASSES").map_or(2, |v| v.parse().expect("ABC_PASSES")),
+        env("ABC_WHOLE").map(|v| v.parse().expect("ABC_WHOLE")),
+        env("ABC_LATER_CAP").map(|v| v.parse().expect("ABC_LATER_CAP")),
+    )
+}
 const RATE: Ft8Rate = Ft8Rate::Hz8000;
 
 fn load_wav(path: &str) -> Vec<i16> {
@@ -168,10 +181,11 @@ fn window(a: &[i16], ctx: Option<ApContext>) -> Vec<String> {
     texts_of(&known)
 }
 
-/// The late path's flow, the OSD at once, two SIC passes, started at `T_SIC_S`: the SIC's decodes, the AP pass on the original store, the AP pass on the residual store.
+/// The late path's flow, the OSD at once, the SIC of [`sic_config`] (two passes, started at `T_SIC_S`, by default): the SIC's decodes, the AP pass on the original store, the AP pass on the residual store.
 fn sic(a8: &[i16], ctx: Option<ApContext>) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let (t_sic, passes, whole, later) = sic_config();
     let mut a = a8.to_vec();
-    let n = (T_SIC_S * 8_000.0) as usize;
+    let n = (t_sic * 8_000.0) as usize;
     for v in a.iter_mut().skip(n) {
         *v = 0;
     }
@@ -189,17 +203,24 @@ fn sic(a8: &[i16], ctx: Option<ApContext>) -> (Vec<String>, Vec<String>, Vec<Str
     let mut w = CellsWorker::new(&mut parts.cs, &mut parts.bp, tables)
         .with_options(&opts)
         .with_ap_context(ctx);
-    let mut storage = SicStorage::new(RATE, sic_signal_capacity(opts.max_cand, 2));
+    let mut storage = SicStorage::new(RATE, sic_signal_capacity(opts.max_cand, passes));
+    let mut scratch = storage.scratch();
+    if let Some(db) = whole {
+        scratch = scratch.whole_slot(Some(db));
+    }
+    if let Some(n) = later {
+        scratch = scratch.later_cap(n);
+    }
     let results = sic_passes_with(
         &mut SliceSource(&a),
         RATE,
         &search,
         opts.max_cand,
-        2,
+        passes,
         &cands,
         &mut work,
         tables,
-        &mut storage.scratch(),
+        &mut scratch,
         |cells, cands, max_cand, known| {
             let _ = w.decode_round(cells, cands, max_cand, depth, 0.25, known);
         },

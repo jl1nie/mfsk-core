@@ -114,16 +114,20 @@ A request line that is not JSON has no `id`. A request that panics inside the li
 
 | op | request | answer |
 |---|---|---|
-| `slot_open` | `peak` (i16 counts: the cells' gain shift), `mode` | `done` |
+| `slot_open` | `peak` (i16 counts: the cells' gain shift), `mode`, `qso` (FT8: the operator's QSO, below), `ap` (FT8: the blind CQ AP step, default false) | `done` |
 | `slot_feed` | `samples` (8 kHz mono s16le, base64) | `done` (`filled_rows`) |
 | `slot_emit` | | `row`s (`where":"emit"`), `done`; an error before 174 rows are in |
-| `slot_sic` | `staged` (default true: start from the emit's decodes) | `row`s (`"sic"`), `done` |
+| `slot_sic` | `staged` (default true: start from the emit's decodes, if there was an emit) | `row`s (`"sic"`, `"ap"`), `done` (`partner`) |
 | `slot_finish` | | `row`s (`"tail"`), `done` |
 | `tx_open` | `text`, `mode`, `f0_hz`, `amplitude`, `rate` (default 48000) | `tx` (`samples`, `open_ms`) |
 | `tx_read` | `n` samples | `audio` (`data` base64 s16le, `remaining`) |
 | `resample` | `wav` (12 kHz), `out` (raw 8 kHz s16le) | `resampled` (`samples`, `peak`) |
 
 `mode` (`FT8`, the default, or `FT4`) on `slot_open` and `tx_open`. FT4: a 7.5 s slot, the cells flow at 8 kHz; `slot_emit` decodes the candidates whose rows are in; `slot_sic` subtracts what is decoded so far from the audio (one amplitude a symbol, linear between the symbols' centres; for a decode at +10 dB or more the frame's start is refined first, so a weak station under a loud one is found: section 24) and searches the residual again (`staged` has no meaning: it always starts from the decodes so far); `slot_finish` decodes the rest and, after a `slot_sic`, makes one more such pass. On `ft4_mult` n30 (ten slots, 30 stations each) on a Pi Zero 2 W in real time: 126 messages without the SIC steps, **196 with**, none that the slot does not hold; `slot_sic` 173 ms and `slot_finish` 192 ms (medians), the last decode 1.12 s before the slot's end (`docs/notes/FT4_CELLS_DESIGN.md` section 23); the reply's waveform (a different form from FT8's) streams as FT8's does. The caller holds the slot's clock. Drivers: `apps/serve/examples/slot_driver.py`, `tx_stream_test.py`.
+
+FT8's `slot_sic` runs three passes of the subtraction over the whole slot (the third at most 8 candidates). Called with no `slot_emit` before it at 13.4 s (`slot_driver.py`'s default; `--staged`: the emit at 14.1 s and the SIC at 14.2 s): on the 60 real slots 1 279 of `jt9`'s 1 458 (87.7 %, host model), and on live IQ on a Pi Zero 2 W (7041 kHz, busy) `slot_sic` 0.77 s at the median, done at 14.30 s at worst (`docs/notes/FT8_REPLY_TIMELINE.md` section 8.10). At 13.6 s, on the same slots on the Pi in real time: 1 284 (88.1 %), 20 messages beyond it, the last decode 664 ms before the slot's end (median); staged, 1 290 and 23, the last decode 109 ms before the end (section 8.9).
+
+**The AP of the partner's reply (FT8).** `slot_open`'s `qso` is `{"mycall", "call", "stage", "freq_hz", "dt_sec"}`: the operator's and the partner's calls (both standard; a hashed or compound call is refused, it has no fixed bits to lock), what the partner is expected to send (`replying`: a report or grid; `rogers`: `RRR`, `RR73`, `73`; `signoff`), and where it was last heard (a decode's `freq_hz` and `dt_sec`). For that slot the candidates near the partner get the AP passes in every round, and after `slot_sic` and `slot_finish` the partner's own candidates are decoded with it (rows `"ap"`; `done`'s `partner` is how many that pass decoded, returned before or not). On the 60 real slots with a reply added (`ap_busy_cells`, this SIC): `RR73` at -22 dB decoded 53 % without and 79 % with it, `-15` 48 % and 69 %; 25 Hz from the strongest station 0-6 % without, 4-19 % with; no false accept in 180 slots a stage; the pass costs 0.1 % of the SIC at the median (`docs/notes/FT8_REPLY_TIMELINE.md` section 8.10). `ap` (the blind CQ AP step on every candidate the staircase fails) is off by default: on a Pi it made the SIC 0.77 -> 1.20 s for one decode more in eleven busy slots.
 
 ## 5. Measuring a board
 

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Run every `*.wav` of a directory through `mfsk-serve`'s FT8 slot steps in real time, one slot after the other (15 s each), and summarise.
 
-    slot_corpus.py <mfsk-serve> <dir> [--limit N] [--unstaged]
+    slot_corpus.py <mfsk-serve> <dir> [--limit N] [--staged]
+
+The steps as `slot_driver.py` runs them: the SIC at 13.4 s with no emit, or with `--staged` the emit at 14.1 s and the SIC at 14.2 s from its decodes.
 
 A `<name>.ref` next to a wav (one message a line) gives the recall against the messages the corpus's reference decoder found. One process serves all the slots (the callsign hash table and the
 decoder's scratch stay), as a receiver's would. stdout: a line a slot, then the totals: the recall, and for the steps how long they took and when the last decode was in hand against the slot's end.
@@ -15,7 +17,7 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from slot_driver import CHUNK, EMIT_AT, SIC_AT, SLOT_S, Serve  # noqa: E402
+from slot_driver import CHUNK, SIC_AT, SLOT_S, STAGED_EMIT_AT, STAGED_SIC_AT, Serve  # noqa: E402
 
 
 def norm(m):
@@ -28,7 +30,8 @@ def main():
         sys.exit(__doc__)
     exe, d = a[0], a[1]
     limit = int(a[a.index("--limit") + 1]) if "--limit" in a else 10**9
-    staged = "--unstaged" not in a
+    staged = "--staged" in a
+    emit_at, sic_at = (STAGED_EMIT_AT, STAGED_SIC_AT) if staged else (None, SIC_AT)
     wavs = sorted(glob.glob(os.path.join(d, "*.wav")))[:limit]
     srv = Serve(exe)
     raw = os.path.join(tempfile.gettempdir(), "corpus8k.raw")
@@ -61,10 +64,10 @@ def main():
                 time.sleep(wait)
             late = max(late, (time.monotonic() - t0) - due)
             fmax = max(fmax, run("slot_feed", samples=base64.b64encode(c).decode()))
-            if not emitted and due >= EMIT_AT:
+            if emit_at is not None and not emitted and due >= emit_at:
                 emitted = True
                 run("slot_emit")
-            if emitted and not sicced and due >= SIC_AT:
+            if (emitted or emit_at is None) and not sicced and due >= sic_at:
                 sicced = True
                 run("slot_sic", staged=staged)
         run("slot_finish")

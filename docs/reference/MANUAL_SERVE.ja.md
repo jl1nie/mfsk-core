@@ -113,16 +113,20 @@ panic の後は状態が分からないためです。
 
 | op | リクエスト | 応答 |
 |---|---|---|
-| `slot_open` | `peak`（i16 の値。cells のゲインシフト）、`mode` | `done` |
+| `slot_open` | `peak`（i16 の値。cells のゲインシフト）、`mode`、`qso`（FT8: 運用者の QSO、下記）、`ap`（FT8: 盲目 CQ の AP ステップ、既定 false） | `done` |
 | `slot_feed` | `samples`（8 kHz モノ s16le、base64） | `done`（`filled_rows`） |
 | `slot_emit` | | `row`（`"where":"emit"`）、`done`。174 行が揃う前は error |
-| `slot_sic` | `staged`（既定 true: emit のデコードから始める） | `row`（`"sic"`）、`done` |
+| `slot_sic` | `staged`（既定 true: emit があればそのデコードから始める） | `row`（`"sic"`、`"ap"`）、`done`（`partner`） |
 | `slot_finish` | | `row`（`"tail"`）、`done` |
 | `tx_open` | `text`、`mode`、`f0_hz`、`amplitude`、`rate`（既定 48000） | `tx`（`samples`、`open_ms`） |
 | `tx_read` | `n` サンプル | `audio`（`data` は base64 s16le、`remaining`） |
 | `resample` | `wav`（12 kHz）、`out`（8 kHz s16le の raw） | `resampled`（`samples`、`peak`） |
 
 `slot_open` と `tx_open` の `mode`（`FT8`（既定）または `FT4`）。FT4: 7.5 s のスロット、8 kHz の cells フロー。`slot_emit` は行が揃った候補をデコードします。`slot_sic` はそこまでにデコードした信号を音声から引き（1 シンボルに 1 つの振幅で、シンボルの中心の間は線形に補間します。+10 dB 以上のデコードは先にフレームの開始位置を詰めるので、強い局の下にある弱い局が見つかります: 24 節）、残りをもう一度探索します（`staged` は意味を持たず、常にそこまでのデコードから始めます）。`slot_finish` が残りをデコードし、`slot_sic` の後ならもう 1 回同じパスを行います。`ft4_mult` の n30（10 スロット、各 30 局）を Pi Zero 2 W で実時間に流すと、SIC のステップなしで 126 件、**ありで 196 件**で、スロットに無いメッセージはありませんでした。`slot_sic` は 173 ms、`slot_finish` は 192 ms（中央値）で、最後のデコードはスロットの終わりの 1.12 秒前でした（`docs/notes/FT4_CELLS_DESIGN.md` の 23 節）。返信の波形は FT8 と形式が違いますが、FT8 と同じく少しずつ生成されます。スロットの時計は呼び出し側が持ちます。ドライバ: `apps/serve/examples/slot_driver.py`、`tx_stream_test.py`。
+
+FT8 の `slot_sic` は、スロット全体での減算を 3 パス行います（3 パス目は最大 8 候補）。`slot_emit` を呼ばずに 13.4 s で呼ぶと（`slot_driver.py` の既定。`--staged` は 14.1 s に emit、14.2 s に SIC）、実録音 60 スロットで `jt9` の 1 458 件中 1 279 件（87.7 %、ホストのモデル）、Pi Zero 2 W のライブ IQ（7041 kHz、混雑時）では `slot_sic` は中央値 0.77 s、最悪 14.30 s に終わりました（`docs/notes/FT8_REPLY_TIMELINE.md` の 8.10 節）。13.6 s では、同じスロットを Pi で実時間に流して 1 284 件（88.1 %）、それ以外のメッセージは 20 件、最後のデコードはスロットの終わりの 664 ms 前（中央値）でした。staged では 1 290 件と 23 件、最後のデコードは終わりの 109 ms 前でした（8.9 節）。
+
+**相手の応答の AP（FT8）。** `slot_open` の `qso` は `{"mycall", "call", "stage", "freq_hz", "dt_sec"}` です。運用者と相手のコール（どちらも標準のコール。ハッシュや複合のコールは固定するビットが無いので拒否します）、相手が次に送るはずのもの（`replying`: レポートかグリッド、`rogers`: `RRR`、`RR73`、`73`、`signoff`）、相手を最後に聞いた位置（デコードの `freq_hz` と `dt_sec`）です。そのスロットでは、相手の近くの候補が毎ラウンド AP のパスを受け、`slot_sic` と `slot_finish` の後に相手自身の候補を AP つきでデコードします（行は `"ap"`。`done` の `partner` はそのパスがデコードした数で、既に返したものも含みます）。実録音 60 スロットに応答を足したもの（`ap_busy_cells`、この SIC）で、`RR73` は -22 dB で AP なし 53 %、あり 79 %、`-15` は 48 % と 69 %、最も強い局から 25 Hz では AP なし 0〜6 %、あり 4〜19 % でした。誤受理は各段階 180 スロットで 0 件、パスのコストは中央値で SIC の 0.1 % です（`docs/notes/FT8_REPLY_TIMELINE.md` の 8.10 節）。`ap`（階段が失敗したすべての候補への盲目 CQ の AP ステップ）は既定で無効です。Pi では、混んだ 11 スロットで SIC を 0.77 → 1.20 s にして、増えたのは 1 件でした。
 
 ## 5. ボードで測る
 

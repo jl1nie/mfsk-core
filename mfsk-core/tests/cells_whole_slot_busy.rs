@@ -7,6 +7,10 @@
 //! streamed passes had lost (`test_19` `UY7IV SQ9JJR JO90`), 11 decodes `jt9` lacks that the streamed passes make too, and 3 only the whole slot makes, each attested
 //! in [`ATTESTED`]. **Fails if** the whole slot decodes text `jt9` lacks that the streamed passes do not make and [`ATTESTED`] does not name (a phantom of this
 //! strategy), or its hits fall under [`MIN_HITS`].
+//!
+//! **`mfsk-serve`'s FT8 SIC** ([`serve_options`]: the OSD at once, 3 passes, the third at most 8 candidates; measured 2026-12-05): 952 of the 1 056, 18 decodes `jt9`
+//! lacks, 13 of them made by the `p0_window` runs too and 5 attested in [`ATTESTED_SERVE`]. **Fails if** it decodes text `jt9` lacks that neither `p0_window` run
+//! makes and neither list names, or its hits fall under [`MIN_HITS_SERVE`].
 #![cfg(all(
     feature = "cells-flow",
     feature = "internal-testing",
@@ -15,7 +19,7 @@
 
 use mfsk_core::engine::dsp::resample::resample_to_8k;
 use mfsk_core::ft8::decode_block::{
-    CellsOptions, Ft8Rate, GatedSearch, SicOptions, decode_block_cells_with,
+    CellsOptions, Ft8Rate, GatedSearch, OsdOptions, OsdSeeds, SicOptions, decode_block_cells_with,
 };
 use mfsk_core::msg::wsjt77::unpack77;
 use std::collections::BTreeSet;
@@ -24,6 +28,37 @@ const REFERENCE: &str = include_str!("fixtures/ft8_lib_busy_jt9_beta6.tsv");
 
 /// The whole slot's hits, measured (938).
 const MIN_HITS: usize = 938;
+/// `mfsk-serve`'s configuration's hits ([`serve_options`]), measured 2026-12-05 (952).
+const MIN_HITS_SERVE: usize = 952;
+
+/// Decodes `jt9` lacks that [`serve_options`] makes and neither `p0_window` run does, with what says they are real.
+const ATTESTED_SERVE: &[(&str, &str, &str)] = &[
+    (
+        "test_16",
+        "CQ YC6RMT NJ81",
+        "jt9's text in test_34 at 991 Hz",
+    ),
+    (
+        "test_36",
+        "CQ YC6RMT NJ81",
+        "jt9's text in test_34 at 991 Hz",
+    ),
+    (
+        "test_23",
+        "YC6RMT IK3JLT JN65",
+        "jt9's text in test_17 to test_37 (odd slots) at 992 Hz",
+    ),
+    (
+        "test_23",
+        "YC6RMT IZ7NLM -22",
+        "jt9's text in test_17 to test_29 (odd slots) at 990 Hz",
+    ),
+    (
+        "test_38",
+        "<...> ZY50Y 73",
+        "the QSO after jt9's <...> ZY50Y RR73 in test_06 and test_26 (even slots)",
+    ),
+];
 
 /// Decodes `jt9` lacks that only the whole slot makes, with what says they are real (no ground truth exists for these recordings).
 const ATTESTED: &[(&str, &str, &str)] = &[
@@ -63,6 +98,24 @@ fn hash_blind(msg: &str) -> String {
 }
 
 fn run(file: &str, sic: SicOptions) -> BTreeSet<String> {
+    run_with(file, &CellsOptions::p0_window().with_sic(Some(sic)), 30)
+}
+
+/// `mfsk-serve`'s FT8 `slot_sic` configuration (`apps/serve/src/stream.rs`): `p0_late` with the OSD at once (`ft8b.f90`'s seeds), 100 candidates searched, 3 passes of
+/// the whole-slot subtraction, the third at most 8 candidates (`SicOptions::with_later_cap`). On the whole slot (serve runs it at 13.6 s and the tail decodes the rest).
+fn serve_options() -> CellsOptions {
+    CellsOptions::p0_late()
+        .with_osd(OsdOptions::Inline {
+            seeds: OsdSeeds::Faithful,
+        })
+        .with_sic(Some(
+            SicOptions::new(3)
+                .with_whole_slot(Some(10.0))
+                .with_later_cap(8),
+        ))
+}
+
+fn run_with(file: &str, options: &CellsOptions, keep: usize) -> BTreeSet<String> {
     let p = format!(
         "{}/../embedded-poc/assets/ft8_lib_busy/{file}.wav",
         env!("CARGO_MANIFEST_DIR")
@@ -79,8 +132,8 @@ fn run(file: &str, sic: SicOptions) -> BTreeSet<String> {
     decode_block_cells_with(
         &a8,
         Ft8Rate::Hz8000,
-        &GatedSearch::new(200.0, 3000.0, 1.3, 30),
-        &CellsOptions::p0_window().with_sic(Some(sic)),
+        &GatedSearch::new(200.0, 3000.0, 1.3, keep),
+        options,
     )
     .unwrap()
     .iter()
@@ -91,8 +144,8 @@ fn run(file: &str, sic: SicOptions) -> BTreeSet<String> {
 
 #[test]
 fn the_whole_slot_subtraction_on_the_busy_recordings() {
-    let (mut hits, mut hits_s, mut n_ref) = (0usize, 0usize, 0usize);
-    let mut unexplained = Vec::new();
+    let (mut hits, mut hits_s, mut hits_c, mut n_ref) = (0usize, 0usize, 0usize, 0usize);
+    let (mut unexplained, mut beyond) = (Vec::new(), Vec::new());
     for i in 1..=38 {
         let file = format!("test_{i:02}");
         let want: BTreeSet<String> = REFERENCE
@@ -107,13 +160,28 @@ fn the_whole_slot_subtraction_on_the_busy_recordings() {
         let whole = run(&file, SicOptions::new(4).with_whole_slot(Some(10.0)));
         hits_s += streamed.intersection(&want).count();
         hits += whole.intersection(&want).count();
+        let serve = run_with(&file, &serve_options(), 100);
+        hits_c += serve.intersection(&want).count();
+        for m in serve.difference(&want) {
+            let attested = ATTESTED
+                .iter()
+                .chain(ATTESTED_SERVE)
+                .any(|(f, t, _)| *f == file && t == m);
+            if !streamed.contains(m) && !whole.contains(m) && !attested {
+                beyond.push(format!("{file} {m}"));
+            }
+        }
         for m in whole.difference(&want).filter(|m| !streamed.contains(*m)) {
             if !ATTESTED.iter().any(|(f, t, _)| *f == file && t == m) {
                 unexplained.push(format!("{file} {m}"));
             }
         }
     }
-    println!("hits: streamed {hits_s}, whole slot {hits} of {n_ref}");
+    println!("hits: streamed {hits_s}, whole slot {hits}, mfsk-serve's {hits_c} of {n_ref}");
+    assert!(
+        beyond.is_empty(),
+        "decodes jt9 lacks that only mfsk-serve's configuration makes: {beyond:?}"
+    );
     assert!(
         unexplained.is_empty(),
         "decodes jt9 lacks that only the whole slot makes: {unexplained:?}"
@@ -121,5 +189,9 @@ fn the_whole_slot_subtraction_on_the_busy_recordings() {
     assert!(
         hits >= MIN_HITS,
         "whole slot {hits} of {n_ref}, floor {MIN_HITS}"
+    );
+    assert!(
+        hits_c >= MIN_HITS_SERVE,
+        "mfsk-serve's {hits_c} of {n_ref}, floor {MIN_HITS_SERVE}"
     );
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! The cells flow **as it runs in a slot**: audio in 100 ms chunks, the early emit, the SIC that starts from the emit's decodes, the tail, and the reply's waveform as a stream.
+//! The cells flow **as it runs in a slot**: audio in 100 ms chunks, the early emit, the SIC (from the emit's decodes, or with no emit before it), the tail, and the reply's waveform as a stream.
 //!
 //! `mfsk-serve`'s `decode` takes a whole slot. A program that drives a receiver in real time (a Raspberry Pi Zero 2 W with an IC-705's USB audio) holds the slot's clock itself and calls
 //! these steps when the clock says so, which is what `mfsk-core/examples/pi3_stream.rs` models in virtual time (`docs/notes/FT8_REPLY_TIMELINE.md` sections 6 and 8). The decoder's pieces borrow
@@ -20,12 +20,15 @@ use mfsk_core::ft4::cells::{
     ft4_gain_shift_for_peak, search as ft4_search, snr_profile_at, subtract_symbols_linear_refined,
 };
 use mfsk_core::ft8::decode_block::{
-    CellTables, CellsOptions, CellsPart, CellsProducer, CellsWorker, Found, Ft8BpScratch, Ft8Rate,
-    GatedSearch, HalfDbCells, OsdOptions, OsdSeeds, SicStorage, SnrBaseline, candidate_ready,
-    gain_shift_for_peak, merge_cells_parts, search_cells, search_cells_after,
-    sic_passes_with_known, sic_signal_capacity,
+    ApContext, CellTables, CellsOptions, CellsPart, CellsProducer, CellsWorker, Found,
+    Ft8BpScratch, Ft8Rate, GatedSearch, HalfDbCells, OsdOptions, OsdSeeds, SicOptions, SicStorage,
+    SnrBaseline, candidate_ready, gain_shift_for_peak, merge_cells_parts, search_cells,
+    search_cells_after, sic_passes_with_known, sic_signal_capacity,
 };
 use mfsk_core::msg::wsjt77::unpack77;
+
+/// The candidates of the FT8 SIC's third pass (`SicScratch::later_cap`; the second pass's are 15).
+const SIC_LATER_CAP: usize = 8;
 
 /// The row at which the early emit runs (the board's: row pair 87, about 14.1 s).
 pub const EMIT_ROWS: usize = 174;
@@ -45,13 +48,22 @@ pub struct Step {
     pub rows: Vec<Row>,
     pub elapsed_ms: f64,
     pub filled_rows: usize,
+    /// FT8 `slot_sic` / `slot_finish` with a QSO set: what the partner pass decoded, returned before or not (the AP at work); `None` elsewhere
+    pub partner: Option<usize>,
 }
 
 enum Cmd {
-    Open { peak: i32, ft4: bool },
+    Open {
+        peak: i32,
+        ft4: bool,
+        ap: bool,
+        qso: Option<ApContext>,
+    },
     Feed(Vec<i16>),
     Emit,
-    Sic { staged: bool },
+    Sic {
+        staged: bool,
+    },
     Finish,
     Quit,
 }
@@ -92,8 +104,10 @@ impl Stream {
     }
 
     /// Begin a slot. `peak` is the audio's peak (the gain shift of the cells; a live caller passes the previous slot's, or a fixed level).
-    pub fn open(&mut self, peak: i32, ft4: bool) -> Reply {
-        self.call(Cmd::Open { peak, ft4 })
+    /// Begin a slot; `ap`: the blind CQ AP step on a candidate the staircase fails (`CellsWorker::with_ladder_ap`); `qso`: the operator's QSO, for the AP of
+    /// the partner's reply (FT8: `CellsWorker::set_ap_context` for the slot's rounds, and `decode_partner` after `slot_sic` and `slot_finish`).
+    pub fn open(&mut self, peak: i32, ft4: bool, ap: bool, qso: Option<ApContext>) -> Reply {
+        self.call(Cmd::Open { peak, ft4, ap, qso })
     }
 
     /// The next chunk of 8 kHz audio.
@@ -124,6 +138,32 @@ impl Drop for Stream {
             let _ = j.join();
         }
     }
+}
+
+/// `CellsWorker::decode_partner` on `store` with the worker's QSO context (nothing without one): the partner's candidates within +-25 Hz of where it was heard,
+/// with the AP rung, the SNR from the store; a message not yet returned becomes a row `"ap"`. Measured 2026-12-05 (`ap_busy_cells`, the 60 real slots, this
+/// SIC): the reply `RR73` 53 -> 79 % at -22 dB, `-15` 48 -> 69 %, no false accept in 180 slots a stage; the pass costs 0.1 % of the SIC at the median
+/// (`docs/notes/FT8_REPLY_TIMELINE.md` section 8.10).
+fn partner_pass(
+    cw: &mut CellsWorker<'_>,
+    store: &HalfDbCells,
+    tables: &CellTables,
+    depth: mfsk_core::ft8::decode::DecodeDepth,
+    told: &mut std::collections::HashSet<String>,
+    rows: &mut Vec<Row>,
+) -> usize {
+    let mut got = Vec::new();
+    if cw.decode_partner(store, depth, 0.25, &mut got) == 0 {
+        return 0;
+    }
+    let base = SnrBaseline::new(store, tables);
+    for f in got.iter_mut() {
+        base.apply(store, tables, f);
+        if told.insert(text(f)) {
+            rows.push(row(f, "ap"));
+        }
+    }
+    got.len()
 }
 
 fn text(f: &Found) -> String {
@@ -161,10 +201,14 @@ struct Slot {
 
 fn worker(cmd_rx: Receiver<Cmd>, reply_tx: Sender<Reply>) {
     let rate = Ft8Rate::Hz8000;
-    // the best configuration measured: the SIC with the OSD at once, 100 candidates searched, 30 decoded
-    let options = CellsOptions::p0_late().with_osd(OsdOptions::Inline {
-        seeds: OsdSeeds::Faithful,
-    });
+    // the best configuration measured: the SIC with the OSD at once, 100 candidates searched, 30 decoded; 3 passes, the third at most 8 candidates (a Pi
+    // Zero 2 W, the 60 real slots, `jt9`'s 1 458: 2 passes at 14.0 s 1 250, 3 passes 1 281; 3 passes at 13.6 s 1 284, done at worst at 14.45 s;
+    // `FT8_REPLY_TIMELINE.md` 8.9; the drivers call it at 13.4 s since: 1 279, done at 14.30 s at worst on live IQ, 8.10)
+    let options = CellsOptions::p0_late()
+        .with_osd(OsdOptions::Inline {
+            seeds: OsdSeeds::Faithful,
+        })
+        .with_sic(Some(SicOptions::new(3)));
     let depth = options.depth();
     let passes = options.sic.map_or(1, |s| s.passes);
     let search = GatedSearch::new(200.0, 3000.0, 1.3, 100);
@@ -185,17 +229,27 @@ fn worker(cmd_rx: Receiver<Cmd>, reply_tx: Sender<Reply>) {
         let t = Instant::now();
         let reply: Reply = match cmd {
             Cmd::Quit => break,
-            Cmd::Open { peak, ft4: true } => {
+            Cmd::Open {
+                peak, ft4: true, ..
+            } => {
                 slot = None;
                 slot4 = Some(Ft4Slot::new(peak));
                 Ok(Step {
                     rows: Vec::new(),
                     elapsed_ms: 0.0,
                     filled_rows: 0,
+                    partner: None,
                 })
             }
-            Cmd::Open { peak, ft4: false } => {
+            Cmd::Open {
+                peak,
+                ft4: false,
+                ap,
+                qso,
+            } => {
                 slot4 = None;
+                cw = cw.with_ladder_ap(ap);
+                cw.set_ap_context(qso);
                 match CellsProducer::new(rate, &search, gain_shift_for_peak(peak)) {
                     Some(producer) => {
                         slot = Some(Slot {
@@ -213,6 +267,7 @@ fn worker(cmd_rx: Receiver<Cmd>, reply_tx: Sender<Reply>) {
                             rows: Vec::new(),
                             elapsed_ms: 0.0,
                             filled_rows: 0,
+                            partner: None,
                         })
                     }
                     None => Err("the cells flow is not available at 8 kHz in this build".into()),
@@ -247,6 +302,8 @@ fn step(
 ) -> Reply {
     let rate = Ft8Rate::Hz8000;
     let mut rows: Vec<Row> = Vec::new();
+    // what the partner pass decoded (`slot_sic`, `slot_finish`)
+    let mut partner = None;
     match cmd {
         Cmd::Feed(chunk) => {
             s.audio.extend_from_slice(&chunk);
@@ -333,8 +390,12 @@ fn step(
                 &mut copy,
                 tables,
                 // the slot is in memory here: the subtraction over the whole slot, signals fitted in turn where they overlap, the start of a decode at +10 dB or
-                // more refined (`SicScratch::whole_slot`; a Pi Zero 2 W, the 60 real slots: 1 253 -> 1 275 decodes, the SIC +48 ms, `FT8_REPLY_TIMELINE.md` 8.8)
-                &mut storage.scratch().whole_slot(Some(10.0)),
+                // more refined (`SicScratch::whole_slot`; a Pi Zero 2 W, the 60 real slots, 2 passes: 1 253 -> 1 275 decodes, the SIC +48 ms, `FT8_REPLY_TIMELINE.md` 8.8), the
+                // third pass at most `SIC_LATER_CAP` candidates
+                &mut storage
+                    .scratch()
+                    .whole_slot(Some(10.0))
+                    .later_cap(SIC_LATER_CAP),
                 known0,
                 |cells, cands, max_cand, known| {
                     let _ = cw.decode_round(cells, cands, max_cand, depth, 0.25, known);
@@ -354,6 +415,15 @@ fn step(
                     });
                 }
             }
+            // with a QSO set: the partner's own candidates with the AP, on the store as it is (no-op without one)
+            partner = Some(partner_pass(
+                cw,
+                s.producer.store(),
+                tables,
+                depth,
+                &mut s.told,
+                &mut rows,
+            ));
         }
         Cmd::Finish => {
             // the slot is over: the window path's tail on the complete store, its search made from the SIC's if there was one
@@ -392,6 +462,15 @@ fn step(
                     rows.push(row(f, "tail"));
                 }
             }
+            // and once more on the complete store: a partner with a late DT was not all in at `slot_sic`
+            partner = Some(partner_pass(
+                cw,
+                &store,
+                tables,
+                depth,
+                &mut s.told,
+                &mut rows,
+            ));
             // a fresh producer is left behind: the next slot is opened anew
         }
         Cmd::Open { .. } | Cmd::Quit => unreachable!("handled by the caller"),
@@ -400,6 +479,7 @@ fn step(
         rows,
         elapsed_ms: 0.0,
         filled_rows: s.producer.store().filled_rows(),
+        partner,
     })
 }
 
@@ -558,5 +638,6 @@ fn step4(s: &mut Ft4Slot, cmd: Cmd) -> Reply {
         rows,
         elapsed_ms: 0.0,
         filled_rows: s.producer.store().filled_rows(),
+        partner: None,
     })
 }

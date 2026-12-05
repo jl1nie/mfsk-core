@@ -47,6 +47,8 @@ pub struct SicOptions {
     /// The subtraction over the whole slot in memory, a signal at a time, with the frame start of a decode at this SNR or more refined
     /// ([`SicScratch::whole_slot`](super::SicScratch::whole_slot)); `f32::INFINITY` refines none; `None`: streamed, as the board does it.
     pub whole_slot: Option<f32>,
+    /// The candidates of a pass after the second, if fewer than the default's ([`SicScratch::later_cap`](super::SicScratch::later_cap)); `None`: the default's.
+    pub later_cap: Option<usize>,
 }
 
 /// A cells-flow configuration. See the module doc.
@@ -72,6 +74,7 @@ impl SicOptions {
         Self {
             passes,
             whole_slot: None,
+            later_cap: None,
         }
     }
 
@@ -82,6 +85,12 @@ impl SicOptions {
             Some(db) => db,
             None => f32::INFINITY,
         });
+        self
+    }
+
+    /// These passes with a pass after the second decoding at most `cap` candidates ([`SicScratch::later_cap`](super::SicScratch::later_cap)).
+    pub const fn with_later_cap(mut self, cap: usize) -> Self {
+        self.later_cap = Some(cap);
         self
     }
 }
@@ -271,8 +280,12 @@ pub fn decode_block_cells_with<S: AudioSample>(
 
 /// `storage` lent with `sic`'s subtraction mode.
 fn scratch_for(storage: &mut SicStorage, sic: SicOptions) -> super::SicScratch<'_> {
-    match sic.whole_slot {
+    let scratch = match sic.whole_slot {
         Some(db) => storage.scratch().whole_slot(Some(db)),
         None => storage.scratch(),
+    };
+    match sic.later_cap {
+        Some(n) => scratch.later_cap(n),
+        None => scratch,
     }
 }
