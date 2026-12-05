@@ -559,7 +559,7 @@ chunk due 0.1 s after the start, 0.1 s less):
   search instead of 1.0 s).
 - Host (`pi3_stream`, the same arguments): `PI3_LATER_CAP=8` gives the decodes of an experimental build that capped the pass inline, line for line (1 304). On ft8_lib's 38 busy recordings
   (`cells_whole_slot_busy`) 3 passes with the third capped find 938 of `jt9`'s 1 056, as 4 passes do, and nothing 4 passes do not.
-- **`mfsk-serve` in real time** (`slot_corpus.py`, the 60 slots one after the other, 15 min, one process on one core; `slot_sic` at 13.6 s with no emit, now `slot_driver.py`'s default; 44 C, no
+- **`mfsk-serve` in real time** (`slot_corpus.py`, the 60 slots one after the other, 15 min, one process on one core; `slot_sic` at 13.6 s with no emit, `slot_driver.py`'s default until 13.4 s replaced it (section 8.10); 44 C, no
   throttling): **1 284 of 1 458 (88.1 %), 20 extras**, the model's figures. `slot_sic` 720 / 813 / 855 ms (median / p90 / max), `slot_finish` 52 / 91 / 103 ms; the last decode in hand 664 ms before
   the slot's end (median; 7 of 60 slots had one after it, the latest 66 ms after: the tail's); the slot's work done 54 ms after the end (median; max 104 ms). **Staged** on the same build
   (`slot_corpus.py --staged`: the emit at 14.1 s, the SIC at 14.2 s from its decodes, one run): **1 290, 23 extras**, emit 98 ms, `slot_sic` 673 / 753 / 839 ms, `slot_finish` 36 ms; the last
@@ -588,7 +588,7 @@ DT larger by it); `dt_med` of the decodes was +0.05..+0.20 s.
   polyphase: front end 3.9 % of a core against 5.7 % (the same 6 minutes of IQ, `live_cells --bench-fe`, one core); decodes 1 099 against 1 102 of `jt9`'s 1 176 (two recordings); in
   real time on the same IQ the chunks 2 ms sooner, the SIC's end unchanged (14.90 s worst both).
 - **The blind CQ AP step** (`slot_open`'s `ap`, the ladder AP on every candidate the staircase fails), the same IQ replayed, 11 busy slots: the SIC 0.77 -> 1.20 s at the median (0.89 ->
-  1.44 s worst) for 259 -> 260 of `jt9`'s 281. **Off by default since.**
+  1.44 s worst) for 259 -> 260 of `jt9`'s 281; started at 13.4 s the SIC was done at 14.30 s at worst without it, 14.90 s with it. **Off by default since.**
 - **The QSO-context AP** (`slot_open`'s `qso`: the context in every round, `decode_partner` after `slot_sic` and `slot_finish`), `ap_busy_cells` on the 60 real slots with this SIC
   (`ABC_T=13.4 ABC_PASSES=3 ABC_WHOLE=10 ABC_LATER_CAP=8`), hits in percent at -16 / -18 / -20 / -22 / -24 dB:
 
@@ -605,7 +605,7 @@ DT larger by it); `dt_med` of the decodes was +0.05..+0.20 s.
 **Instructions a busy slot** (the 24 slots of 7041 kHz, median): `jt9` v3.3.0-beta6 `-d 3` 27 165 M on x86-64 (callgrind, 24 files in one process, the FFTW planning, 11.9 G once, taken out);
 the faithful `Decoder<Ft8>` at `Depth::Deep` with the CQ AP 9 967 M on x86-64, 10 760 M on aarch64 (QEMU 8.2.2 with `embedded-poc/rp2350-qemu/tools/insncount.c`, the binary the Pi runs);
 `Depth::Normal` 6 541 M; the cells flow with this SIC and the blind CQ AP 4 354 M, without it 2 937 M (aarch64). Of `jt9`'s 612 messages: Deep 612, Normal 606, the cells flow 572 / 570.
-So the faithful Deep makes `jt9`'s list in about 0.37 of its instructions, and the cells flow without the blind AP makes 93 % of it in about a ninth (the aarch64 `jt9` estimated through
+So the faithful Deep makes `jt9`'s list in about 0.37 of its instructions, and the cells flow without the blind AP makes 93 % of it in about a tenth (the aarch64 `jt9` estimated through
 the faithful Deep's aarch64 / x86 ratio, 1.08).
 
 ## 9. Not measured

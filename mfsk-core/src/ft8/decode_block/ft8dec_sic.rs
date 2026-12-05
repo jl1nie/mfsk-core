@@ -823,7 +823,14 @@ pub fn sic_passes_with_known<A: PcmSource>(
     // pass 0
     round(cells, cands, max_cand, &mut known);
     // the noise floor of the slot, from the complete cells of the first pass (the later passes overwrite the store with a residual)
-    let base = super::cells_flow::SnrBaseline::new(cells, tables);
+    // the baseline over the rows that are in: the whole slot's when the store is complete (what `SnrBaseline::new` makes), the rows so far when the
+    // SIC runs before the slot's end on a copy of the store as it is (`mfsk-serve`'s `slot_sic` at 13.4 s): a deliberate approximation there, which
+    // `SnrBaseline::new` refuses in a debug build
+    let base = {
+        let mut acc = super::cells_flow::SnrBaselineAccum::new(cells);
+        acc.add_rows(cells, tables, cells.filled_rows());
+        acc.finish()
+    };
     add_signals(
         &mut known,
         0,

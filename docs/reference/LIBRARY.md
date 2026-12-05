@@ -1826,7 +1826,7 @@ audio out at 8 kHz straight from the IQ, for the FT8 / FT4 cells flows that run 
 down again by a second low-pass. Its window is the 12 kHz one scaled (centre 2 kHz, passes audio 200-3800 Hz,
 stops at -200 Hz), with the same 120 dB and audio index 0 at IQ sample 0; `IqToAudio::new` is `AudioRate::Hz12000`,
 its output unchanged. On a Pi Zero 2 W (one core, 6 minutes of 7041 kHz IQ at 184 375 S/s) the front end took 3.8 %
-of the core against 5.6 % for 12 kHz and a second polyphase to 8 kHz; the cells flow decoded 1 099 of `jt9`'s 1 176
+of the core against 5.6 % for 12 kHz and a second polyphase to 8 kHz (through `IqReceiver`: 3.9 % against 5.7 %); the cells flow decoded 1 099 of `jt9`'s 1 176
 against 1 102 (two recordings).
 
 **N channels, on UTC: `IqReceiver`.** (Needs an FFT backend.) It does

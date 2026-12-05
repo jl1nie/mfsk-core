@@ -182,8 +182,8 @@ fn jtty_through_an_audio_channel() {
 }
 
 /// An 8 kHz audio channel (`add_audio_channel_at(.., AudioRate::Hz8000)`) is the front end's 8 kHz output, sample for sample, with its indices
-/// and UTC counted at 8 kHz; after a hole of half a second its next run starts 4 000 samples on. **Fails if** the receiver builds it at
-/// 12 kHz, counts its indices at 12 kHz (the hole would read 6 000), or `utc_of_audio_at` takes another rate.
+/// and UTC counted at 8 kHz; after a hole of half a second its next run starts 4 000 samples on and is the 8 kHz front end's again. **Fails if**
+/// the receiver builds it, or rebuilds it after the gap, at 12 kHz, counts its indices at 12 kHz (the hole would read 6 000), or `utc_of_audio_at` takes another rate.
 #[test]
 fn an_eight_khz_audio_channel_counts_at_eight_khz() {
     use mfsk_core::iq::{AudioRate, IqToAudio};
@@ -210,6 +210,11 @@ fn an_eight_khz_audio_channel_counts_at_eight_khz() {
     r.push_cf32(&iq, &mut slots);
     let mut next = Vec::new();
     let k = r.take_audio_from(ch, &mut next).unwrap();
+    // after the hole the channel is rebuilt at 8 kHz: the same IQ gives the same audio as a fresh 8 kHz front end
+    assert_eq!(
+        next, want,
+        "the 8 kHz channel after a gap is the 8 kHz front end's"
+    );
     assert_eq!(
         k,
         FS as u64 * 3 / 2 * 8_000 / FS as u64,

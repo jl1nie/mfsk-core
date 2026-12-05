@@ -389,6 +389,9 @@ impl Server {
                     m => return Err(format!("slot_open: mode {m:?} is FT8 or FT4")),
                 };
                 use mfsk_core::ft8::decode_block::{ApContext, ApStage};
+                if ft4 && r.ap == Some(true) {
+                    return Err("slot_open: ap is FT8's only".into());
+                }
                 let qso = match &r.qso {
                     None => None,
                     Some(_) if ft4 => return Err("slot_open: qso is FT8's only".into()),

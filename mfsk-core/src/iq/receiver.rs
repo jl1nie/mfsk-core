@@ -553,7 +553,7 @@ impl IqReceiver {
         self.reset_channels(sample);
     }
 
-    /// RF Hz per audio Hz, about the channel's 3000 Hz centre.
+    /// RF Hz per audio Hz, about the channel's 3000 Hz centre (a 12 kHz channel's; an 8 kHz audio channel's centre is 2000 Hz).
     pub fn audio_rf_scale(&self) -> f64 {
         (1.0 + self.acquisition_ppm.unwrap_or(self.ppm) * 1e-6) / self.ratio()
     }
@@ -843,7 +843,8 @@ impl IqReceiver {
     }
 
     /// As [`Self::take_audio`], up to the first break in the audio: a retune,
-    /// a gap, or the clock re-anchored. Returns the audio index (12 kHz, as
+    /// a gap, or the clock re-anchored. Returns the audio index (at the channel's rate: 12 kHz, or an
+    /// [`Self::add_audio_channel_at`] channel's own, as [`Self::utc_of_audio_at`] takes it; at 12 kHz as
     /// [`Self::utc_of_audio`] takes it) of the first sample appended, or `None`
     /// when nothing is waiting or the channel is unknown or not tapped. A
     /// caller that keeps state across samples (JTTY's receiver) calls it until
@@ -990,8 +991,7 @@ impl IqReceiver {
         self.samples_in
     }
 
-    /// Every channel's open slot dropped and its next audio index `k`.
-    /// Restart every channel at input sample `t` (each at its own audio rate's index).
+    /// Every channel's open slot dropped: restart every channel at input sample `t` (each at its own audio rate's index).
     fn reset_channels(&mut self, t: u64) {
         let ks: Vec<u64> = self
             .channels

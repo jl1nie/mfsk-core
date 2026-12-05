@@ -2,11 +2,11 @@
 //! The FT8 cells flow on **live IQ**, timed against UTC: a SpyServer's IQ (`sdr-io`), one channel's continuous 12 kHz audio cut into slots on UTC the way
 //! mfsk-skimmer cuts them (`IqReceiver`; the UTC of IQ sample 0 is the minimum over 30 s of `arrival - samples / rate`, `sdr_io::anchor`), taken to 8 kHz
 //! (a polyphase low-pass of its own: `LinearResamplerI16To8k` interpolates and leaves images, `docs/notes/FT8_REPLY_TIMELINE.md` section 8.8), and fed to
-//! `mfsk-serve`'s slot steps in 100 ms chunks as soon as each is complete: `slot_sic` once 13.6 s of the slot are in (no emit, `slot_driver.py`'s default),
+//! `mfsk-serve`'s slot steps in 100 ms chunks as soon as each is complete: `slot_sic` once 13.4 s of the slot are in (no emit, `slot_driver.py`'s default),
 //! `slot_finish` at 15.0 s. The steps run on their own thread, so the IQ is read while they work.
 //!
 //! ```sh
-//! cargo run --release -p mfsk-serve --example live_cells -- --server HOST:PORT --dial 7074000 [--minutes 6] [--sic 13.6] [--ladder-ap] [--iq8k] \
+//! cargo run --release -p mfsk-serve --example live_cells -- --server HOST:PORT --dial 7074000 [--minutes 6] [--sic 13.4] [--ladder-ap] [--iq8k] \
 //!     [--ntp HOST] [--wav DIR] [--record FILE] [--record-iq FILE]
 //! cargo run --release -p mfsk-serve --example live_cells -- --replay FILE | --replay-iq FILE [--fast] [--iq8k] [--sic S] [--ladder-ap] [--wav DIR]
 //! ```
@@ -901,7 +901,7 @@ fn main() -> std::io::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let dial: f64 = arg(&args, "--dial").map_or(7_074_000.0, |v| v.parse().expect("--dial HZ"));
     let minutes: f64 = arg(&args, "--minutes").map_or(6.0, |v| v.parse().expect("--minutes"));
-    let sic_at: f64 = arg(&args, "--sic").map_or(13.6, |v| v.parse().expect("--sic S"));
+    let sic_at: f64 = arg(&args, "--sic").map_or(13.4, |v| v.parse().expect("--sic S"));
     let wav_dir = arg(&args, "--wav");
     // a 12 kHz channel beside the 8 kHz one with `--iq8k`: only for what is kept at 12 kHz
     let with12 = wav_dir.is_some() || arg(&args, "--record").is_some();

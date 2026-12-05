@@ -22,8 +22,8 @@ use mfsk_core::ft4::cells::{
 use mfsk_core::ft8::decode_block::{
     ApContext, CellTables, CellsOptions, CellsPart, CellsProducer, CellsWorker, Found,
     Ft8BpScratch, Ft8Rate, GatedSearch, HalfDbCells, OsdOptions, OsdSeeds, SicOptions, SicStorage,
-    SnrBaseline, candidate_ready, gain_shift_for_peak, merge_cells_parts, search_cells,
-    search_cells_after, sic_passes_with_known, sic_signal_capacity,
+    SnrBaseline, SnrBaselineAccum, candidate_ready, gain_shift_for_peak, merge_cells_parts,
+    search_cells, search_cells_after, sic_passes_with_known, sic_signal_capacity,
 };
 use mfsk_core::msg::wsjt77::unpack77;
 
@@ -48,7 +48,7 @@ pub struct Step {
     pub rows: Vec<Row>,
     pub elapsed_ms: f64,
     pub filled_rows: usize,
-    /// FT8 `slot_sic` / `slot_finish` with a QSO set: what the partner pass decoded, returned before or not (the AP at work); `None` elsewhere
+    /// FT8 `slot_sic` / `slot_finish`: what the partner pass decoded, returned before or not (0 without a QSO); `None` for the other steps and FT4
     pub partner: Option<usize>,
 }
 
@@ -156,7 +156,12 @@ fn partner_pass(
     if cw.decode_partner(store, depth, 0.25, &mut got) == 0 {
         return 0;
     }
-    let base = SnrBaseline::new(store, tables);
+    // the baseline over the rows that are in (at `slot_sic` the store is not complete yet: the SIC's own decodes are measured the same way)
+    let base = {
+        let mut acc = SnrBaselineAccum::new(store);
+        acc.add_rows(store, tables, store.filled_rows());
+        acc.finish()
+    };
     for f in got.iter_mut() {
         base.apply(store, tables, f);
         if told.insert(text(f)) {

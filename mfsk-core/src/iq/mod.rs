@@ -319,7 +319,9 @@ impl core::fmt::Display for IqError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
             IqError::RateTooLow => "IQ sample rate is below 12 kHz",
-            IqError::UnsupportedRate => "no small rational ratio from this IQ rate to 12 kHz",
+            IqError::UnsupportedRate => {
+                "no small rational ratio from this IQ rate to the audio rate"
+            }
             IqError::OutsideBand => "channel's audio window is outside the IQ band",
             IqError::AudioRateOnBank => {
                 "the filter bank puts out 12 kHz audio only: another rate needs the Direct path"
@@ -367,7 +369,9 @@ fn plan_to(fs: u32, out_hz: u32) -> Result<(u32, u32, u32), IqError> {
 /// `998 444` are refused with [`IqError::UnsupportedRate`]); a real rate measured to the Hz is hardly
 /// ever one. This looks within +-500 ppm of `real_hz` for the rate with the smallest `|offset|` among
 /// those whose resampler has `L <= 256` (and, where the filter bank is built, that the bank accepts),
-/// and falls back to the smallest `L`. `None` below 12 kHz or when nothing in range plans.
+/// and falls back to the smallest `L`. `None` below 12 kHz or when nothing in range plans. It plans for 12 kHz: a rate it picks
+/// may have no small ratio to 8 kHz (`IqToAudio::with_audio_rate(.., AudioRate::Hz8000)` then says `UnsupportedRate`; the
+/// SDR rates in use, 48 k, 96 k, 184 375, 192 k, 250 k, 768 k, 912 k, 2.048 M and 2.4 M S/s, plan at both).
 pub fn plannable_rate(real_hz: f64) -> Option<(u32, f64)> {
     if !(real_hz >= AUDIO_RATE_HZ as f64 && real_hz < u32::MAX as f64 / 2.0) {
         return None;
@@ -1150,9 +1154,6 @@ mod tests {
         }
     }
 
-    /// The 12 kHz output, bit for bit, on a fixed IQ (three tones in deterministic noise) at three rates, with and without a rate
-    /// offset: FNV-1a over the f32 bits, taken on the chain as it was before the 8 kHz window was added (2026-12-05). **Fails if** a
-    /// change to the shared chain moves any 12 kHz filter, the NCO, the delay dropped or the shift-up.
     /// [`twelve_khz_output_unchanged`]'s digests: (Fs, rate offset ppm, samples out, FNV-1a), measured 2026-12-05 before the 8 kHz window.
     const DIGESTS: [(u32, f64, usize, u64); 4] = [
         (48_000, 0.0, 0x8c1c, 0xaabe_a9ac_5238_6c16),
@@ -1161,6 +1162,9 @@ mod tests {
         (184_375, 37.0, 0x8c12, 0x1b58_8775_f478_9293),
     ];
 
+    /// The 12 kHz output, bit for bit, on a fixed IQ (three tones in deterministic noise) at three rates, with and without a rate
+    /// offset: FNV-1a over the f32 bits, taken on the chain as it was before the 8 kHz window was added (2026-12-05). **Fails if** a
+    /// change to the shared chain moves any 12 kHz filter, the NCO, the delay dropped or the shift-up.
     #[test]
     fn twelve_khz_output_unchanged() {
         let mut got = Vec::new();
