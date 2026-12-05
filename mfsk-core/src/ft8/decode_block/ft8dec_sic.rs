@@ -399,6 +399,8 @@ pub struct SicScratch<'a> {
     whole: Option<f32>,
     /// [`SicScratch::later_cap`]: the candidates of a pass after the second, if fewer than the default's.
     later_cap: Option<usize>,
+    /// [`SicScratch::gain_shift`]: the cells' gain, given instead of read from the source.
+    gain: Option<u32>,
 }
 
 /// Signals a flow of `passes` passes with `max_cand` candidates decodes at most (`SicStorage` must hold that many): the first pass's candidates and each later
@@ -442,6 +444,7 @@ impl<'a> SicScratch<'a> {
             st,
             whole: None,
             later_cap: None,
+            gain: None,
         }
     }
 
@@ -464,6 +467,14 @@ impl<'a> SicScratch<'a> {
     /// either cap, done at 14.50 s and 14.45 s.
     pub fn later_cap(mut self, cap: usize) -> Self {
         self.later_cap = Some(cap);
+        self
+    }
+
+    /// The cells' gain shift of the later passes ([`gain_shift_for_peak`](super::gain_shift_for_peak) of the slot), given instead of read from the source's peak: for a
+    /// source that is **not the slot's audio** but a part of it (a narrow band rebuilt round a QSO partner), whose own peak would put the rewritten cells on another
+    /// scale than the store's first pass and its SNR baseline.
+    pub fn gain_shift(mut self, shift: u32) -> Self {
+        self.gain = Some(shift);
         self
     }
 }
@@ -491,6 +502,7 @@ impl SicStorage {
             st: &mut self.st,
             whole: None,
             later_cap: None,
+            gain: None,
         }
     }
 }
@@ -819,7 +831,7 @@ pub fn sic_passes_with_known<A: PcmSource>(
     let mut known = known;
     let mut sigs: Vec<SubSig> = Vec::new();
 
-    let (whole, later_cap) = (scratch.whole, scratch.later_cap);
+    let (whole, later_cap, gain_given) = (scratch.whole, scratch.later_cap, scratch.gain);
     // pass 0
     round(cells, cands, max_cand, &mut known);
     // the noise floor of the slot, from the complete cells of the first pass (the later passes overwrite the store with a residual)
@@ -846,7 +858,7 @@ pub fn sic_passes_with_known<A: PcmSource>(
     }
 
     // the slot's gain, from the audio (read only if a later pass needs it): the residual's peak is not above it, and a residual is not read for it
-    let gain = (passes > 1).then(|| cell_spectrogram_gain(src));
+    let gain = (passes > 1).then(|| gain_given.unwrap_or_else(|| cell_spectrogram_gain(src)));
     let mut new_from = 0usize;
     // the whole-slot mode's residual, kept from pass to pass: each pass subtracts only the signals added since (`resid_done` of `sigs` are out of it)
     let (mut resid, mut resid_done): (Vec<i16>, usize) = (Vec::new(), 0);

@@ -1,0 +1,78 @@
+rp2350-pico: code in SRAM 29 KB; sys clock 150000000 Hz, heap arena 420 KB, slot 120000 samples (qso3_busy, 8 kHz), QSO Some("K1JT HA0DU rogers 2597 0.02")
+== run 0 (1 core)
+peak scan 108.2 ms | producer 461.3 ms (largest 100 ms block 5.08 ms) | search 256.1 ms | worker setup 1.7 ms
+candidates 30 : BP 583.4 ms | OSD 31 queued, 3 decoded: 168.4 ms | partner 1 : 226.2 ms
+after the producer (search .. end) 1235.8 ms; whole 1805.3 ms; peak heap 239 KB
+XIP cache: producer 48762 misses / 18307603 accesses (0.27 %); after the producer 192388 / 131273418 (0.15 %)
+D   0.2 2572 W1FC F5BZB -08
+D  -0.1 2159 WM3PEN EA6VQ -09
+D   0.1  722 A92EE F5PSR -14
+D   0.3  591 K1JT HA0DU KN07
+D  -0.7 1197 CQ F5RXL IN94
+D   0.3  641 N1JFU EA6EE R-07
+D   0.2 2853 XE2X HA2NP RR73
+D   0.4 2734 W1DIG SV9CVY -14
+D   0.1 1648 K1JT EA3AGB -15
+D  -0.1 2697 K1BZM EA3GP -09
+D   0.1 1647 K1JT EA3AGB -15
+D   0.3  465 N1PJT HB9CQK -10
+T 12 decodes
+== run 1 (2 cores)
+[2 cores] peak scan 52.0 ms | producer 725.3 ms (largest 100 ms block 6.78 ms) | search 141.0 ms | worker setup 0.9 ms
+candidates 30 (core 1 took 20) : partner 1 on core 0 321.3 ms, core 0 done at 548.0 ms, both 558.6 ms | OSD 31 queued, 3 decoded: 108.9 ms
+[heap: 315 KB live after the window, 354 KB with the SIC's storage, 401 KB at the SIC's peak] [SIC: narrow-band reads 190 calls, 1 phase seeks, 121600 samples 244.7 ms, rounds 1469.9 ms, 2560-pt FFTs 166.4 ms] targeted SIC: 1 near the partner taken out, 2 decodes after it (1 new) in 2193.6 ms; partner pass on the residual 0 in 976.0 ms; window done at 809.4 ms after the producer
+after the producer (search .. end) 3979.6 ms; whole 4757.0 ms; peak heap 368 KB; XIP after the producer 675512 misses / 419383194 accesses
+D   0.2 2572 W1FC F5BZB -08
+D  -0.1 2159 WM3PEN EA6VQ -09
+D   0.1  722 A92EE F5PSR -14
+D   0.3  591 K1JT HA0DU KN07
+D  -0.7 1197 CQ F5RXL IN94
+D   0.3  641 N1JFU EA6EE R-07
+D   0.2 2853 XE2X HA2NP RR73
+D   0.4 2734 W1DIG SV9CVY -14
+D   0.1 1648 K1JT EA3AGB -15
+D   0.1 1647 K1JT EA3AGB -15
+D  -0.1 2697 K1BZM EA3GP -09
+D   0.3  465 N1PJT HB9CQK -10
+D   0.2 2522 K1BZM EA3CJ JN01
+T 13 decodes
+== run 2 (1 core)
+peak scan 52.0 ms | producer 460.0 ms (largest 100 ms block 5.09 ms) | search 256.1 ms | worker setup 1.7 ms
+candidates 30 : BP 583.4 ms | OSD 31 queued, 3 decoded: 168.5 ms | partner 1 : 226.2 ms
+after the producer (search .. end) 1236.0 ms; whole 1748.1 ms; peak heap 212 KB
+XIP cache: producer 49165 misses / 18307695 accesses (0.27 %); after the producer 192687 / 131278242 (0.15 %)
+D   0.2 2572 W1FC F5BZB -08
+D  -0.1 2159 WM3PEN EA6VQ -09
+D   0.1  722 A92EE F5PSR -14
+D   0.3  591 K1JT HA0DU KN07
+D  -0.7 1197 CQ F5RXL IN94
+D   0.3  641 N1JFU EA6EE R-07
+D   0.2 2853 XE2X HA2NP RR73
+D   0.4 2734 W1DIG SV9CVY -14
+D   0.1 1648 K1JT EA3AGB -15
+D  -0.1 2697 K1BZM EA3GP -09
+D   0.1 1647 K1JT EA3AGB -15
+D   0.3  465 N1PJT HB9CQK -10
+T 12 decodes
+== run 3 (2 cores)
+[2 cores] peak scan 52.0 ms | producer 723.9 ms (largest 100 ms block 6.77 ms) | search 140.9 ms | worker setup 0.9 ms
+candidates 30 (core 1 took 20) : partner 1 on core 0 322.0 ms, core 0 done at 549.1 ms, both 559.1 ms | OSD 31 queued, 3 decoded: 109.1 ms
+[heap: 316 KB live after the window, 355 KB with the SIC's storage, 402 KB at the SIC's peak] [SIC: narrow-band reads 190 calls, 1 phase seeks, 121600 samples 244.7 ms, rounds 1469.7 ms, 2560-pt FFTs 166.5 ms] targeted SIC: 1 near the partner taken out, 2 decodes after it (1 new) in 2193.6 ms; partner pass on the residual 0 in 976.4 ms; window done at 809.9 ms after the producer
+after the producer (search .. end) 3980.5 ms; whole 4756.4 ms; peak heap 347 KB; XIP after the producer 678601 misses / 419311762 accesses
+D   0.2 2572 W1FC F5BZB -08
+D  -0.1 2159 WM3PEN EA6VQ -09
+D   0.1  722 A92EE F5PSR -14
+D   0.3  591 K1JT HA0DU KN07
+D  -0.7 1197 CQ F5RXL IN94
+D   0.3  641 N1JFU EA6EE R-07
+D   0.2 2853 XE2X HA2NP RR73
+D   0.4 2734 W1DIG SV9CVY -14
+D   0.1 1648 K1JT EA3AGB -15
+D   0.1 1647 K1JT EA3AGB -15
+D  -0.1 2697 K1BZM EA3GP -09
+D   0.3  465 N1PJT HB9CQK -10
+D   0.2 2522 K1BZM EA3CJ JN01
+T 13 decodes
+stack used: core 0 37 KB of 42 KB, core 1 17 KB of 20 KB
+DONE
+

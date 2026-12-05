@@ -1,0 +1,5 @@
+rp2350-pico: code in SRAM 0 KB; sys clock 150000000 Hz, heap arena 420 KB, slot 120000 samples (qso3_busy, 8 kHz), QSO None
+nb bench (120000 samples): rotor 26.4 ms, builder 363.4 ms, read back 533.8 ms (check 0.000041127205 489)
+stack used: core 0 3 KB of 71 KB, core 1 0 KB of 20 KB
+DONE
+

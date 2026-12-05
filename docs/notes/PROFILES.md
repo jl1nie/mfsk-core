@@ -44,7 +44,18 @@ The recall each board reaches by the boundary and after it, the instruction coun
   One core gains 9 % (BP 589 -> 528 ms, OSD 169 -> 144 ms; the search stays at 269 ms), more than the misses' count times 350 ns predicted (6 %). On two cores the partner pass costs 329 ms against 310 alone (+6 %, against +36 % from flash). The decodes do not change.
 - Against the 1.86 s from the signals' end (13.14 s) to the boundary used in `rp2350-qemu/README.md`: two cores with the code in SRAM leave about 1.35 s (window path) and 1.2 s (with the partner pass) at DT = 0.
 - **The Pico is a QSO terminal, not a skimmer** (owner, 2026-12-05). The band baseband's whole-band SIC (`band_bb`, method C of `MIDRANGE_EMBEDDED_EVAL.md`) was run on the board for the record: the host's 19 decodes, peak heap 338 KB, but **98 s for three passes** (a pass: the 960-point FFT 22 s, done again for each of the 16 coarse bands, 3.7 ms each with the firmware's plain mixed-radix FFT; the subtraction 7.3 s for 14 signals): not a reply-deadline path.
-- **Not measured**: other slots (one recording only), a live audio input (the slot is read from flash), the late path (does not fit 520 KB), a clock above 150 MHz.
+- **A targeted SIC fits (2026-12-05)**: the QSO partner's reply beside a strong signal is decoded only after the neighbour is subtracted (no SIC: 0 hits), and the
+  whole-band late path does not fit. The board subtracts only the window's decodes within 60 Hz of the partner, from a 1 kHz baseband round the partner made
+  during the reception (`NbBuilder`, 65 taps, 60 KB) and read back as 8 kHz audio for the SIC's later passes (`SicScratch::gain_shift` keeps the store's scale),
+  decodes the later rounds within 25 Hz of the partner (with the QSO context), and splits its own 2560-point FFT over the two cores while the SIC runs. Host,
+  this numeric path (`ap_busy_cells`, `NB_BOARD`): the reply 25 Hz from the strongest signal, `RR73` 23 and `-15` 18 hits of 450 / 470 (whole-band SIC 24 / 18),
+  no false accept in 360 slots. Board, `qso3_busy`, the partner's context at 2597 Hz (25 Hz from W1FC), an injected `RR73` (`PICO_INJECT`): **1.70-1.72 s after
+  the signals' end** (window and the partner pass on the original store about 1.0 s, the SIC 0.72 s: read back 238 ms, FFT 168 ms, rounds 4 ms), peak heap
+  366 KB (arena 420 KB, the hot loops in SRAM 15 KB), stacks 37 / 17 KB. At amplitudes 120 and 70 the reply is decoded in the two-core runs (with the SIC) and
+  not in the one-core runs (without it). The margin is about 0.15 s at DT = 0. Dropped after a board run: the partner pass on the residual store (about 1 s
+  there, one hit of 470 on the host) and decoding every candidate near the subtracted signal (1.47 s of rounds). Logs: `embedded-poc/rp2350-pico/logs/inj*_r25_*`.
+- **Not measured**: other slots (one recording only), a live audio input (the slot is read from flash), the whole-band late path (does not fit 520 KB), a clock
+  above 150 MHz.
 
 **The reply deadline is the slot boundary, not boundary + 0.5 s** (`embedded-poc/embedded-shared/src/dual_core.rs` 448-500, `embedded-poc/m5stack-cores3-app/src/decode_pipeline.rs` 296-317): WSJT-X commits the next message at the boundary, the 0.5 s after it is the transceiver's (PTT, rig turnaround,
 modulator padding), and the CoreS3's 500 ms is its audio pipeline's allowance ("the number to watch once the board transmits is `post_slotend` against 0"). On air the CoreS3's window path ends 0.3-0.5 s **after** the boundary (median 332 ms, 2026-09-19): by this reading it is a decode for the log today, and the board does not transmit.

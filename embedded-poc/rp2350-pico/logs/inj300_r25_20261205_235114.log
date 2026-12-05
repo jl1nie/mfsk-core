@@ -1,0 +1,72 @@
+rp2350-pico: code in SRAM 29 KB; sys clock 150000000 Hz, heap arena 420 KB, slot 120000 samples (qso3_busy, 8 kHz), QSO Some("K1JT HA0DU rogers 2597 0.02")
+== run 0 (1 core)
+peak scan 108.0 ms | producer 595.6 ms (largest 100 ms block 6.27 ms) | search 256.5 ms | worker setup 1.8 ms
+candidates 30 : BP 630.4 ms | OSD 32 queued, 1 decoded: 187.2 ms | partner 2 : 316.6 ms
+after the producer (search .. end) 1392.5 ms; whole 2096.2 ms; peak heap 265 KB
+XIP cache: producer 60550 misses / 32623991 accesses (0.19 %); after the producer 194574 / 149885043 (0.13 %)
+D   0.2 2572 W1FC F5BZB -08
+D  -0.1 2159 WM3PEN EA6VQ -09
+D   0.1  722 A92EE F5PSR -14
+D   0.3  591 K1JT HA0DU KN07
+D  -0.7 1197 CQ F5RXL IN94
+D   0.3  641 N1JFU EA6EE R-07
+D   0.2 2853 XE2X HA2NP RR73
+D   0.4 2734 W1DIG SV9CVY -14
+D   0.1 1648 K1JT EA3AGB -15
+D  -0.1 2697 K1BZM EA3GP -09
+D  -0.0 2597 K1JT HA0DU RR73
+T 11 decodes
+== run 1 (2 cores)
+[2 cores] peak scan 52.1 ms | producer 861.0 ms (largest 100 ms block 8.12 ms) | search 140.4 ms | worker setup 0.9 ms
+candidates 30 (core 1 took 21) : partner 2 on core 0 426.0 ms, core 0 done at 625.3 ms, both 625.3 ms | OSD 32 queued, 1 decoded: 120.0 ms
+[heap: 313 KB live after the window, 352 KB with the SIC's storage, 399 KB at the SIC's peak] [SIC: narrow-band reads 190 calls, 1 phase seeks, 121600 samples 238.3 ms, rounds 2.8 ms, 2560-pt FFTs 167.9 ms] targeted SIC: 1 near the partner taken out, 2 decodes after it (1 new) in 718.9 ms; partner pass on the residual 0 in 0.0 ms; window done at 886.6 ms after the producer
+after the producer (search .. end) 1606.0 ms; whole 2519.1 ms; peak heap 366 KB; XIP after the producer 272915 misses / 178597189 accesses
+D   0.2 2572 W1FC F5BZB -08
+D  -0.0 2597 K1JT HA0DU RR73
+D  -0.1 2159 WM3PEN EA6VQ -09
+D   0.1  722 A92EE F5PSR -14
+D   0.3  591 K1JT HA0DU KN07
+D  -0.7 1197 CQ F5RXL IN94
+D   0.3  641 N1JFU EA6EE R-07
+D   0.2 2853 XE2X HA2NP RR73
+D   0.4 2734 W1DIG SV9CVY -14
+D   0.1 1648 K1JT EA3AGB -15
+D  -0.1 2697 K1BZM EA3GP -09
+T 11 decodes
+== run 2 (1 core)
+peak scan 52.1 ms | producer 594.2 ms (largest 100 ms block 6.28 ms) | search 256.5 ms | worker setup 1.8 ms
+candidates 30 : BP 630.6 ms | OSD 32 queued, 1 decoded: 187.2 ms | partner 2 : 316.7 ms
+after the producer (search .. end) 1392.7 ms; whole 2039.0 ms; peak heap 239 KB
+XIP cache: producer 60617 misses / 32623622 accesses (0.19 %); after the producer 194633 / 149889450 (0.13 %)
+D   0.2 2572 W1FC F5BZB -08
+D  -0.1 2159 WM3PEN EA6VQ -09
+D   0.1  722 A92EE F5PSR -14
+D   0.3  591 K1JT HA0DU KN07
+D  -0.7 1197 CQ F5RXL IN94
+D   0.3  641 N1JFU EA6EE R-07
+D   0.2 2853 XE2X HA2NP RR73
+D   0.4 2734 W1DIG SV9CVY -14
+D   0.1 1648 K1JT EA3AGB -15
+D  -0.1 2697 K1BZM EA3GP -09
+D  -0.0 2597 K1JT HA0DU RR73
+T 11 decodes
+== run 3 (2 cores)
+[2 cores] peak scan 52.1 ms | producer 859.6 ms (largest 100 ms block 8.10 ms) | search 140.5 ms | worker setup 0.9 ms
+candidates 30 (core 1 took 21) : partner 2 on core 0 425.9 ms, core 0 done at 627.5 ms, both 627.5 ms | OSD 32 queued, 1 decoded: 120.0 ms
+[heap: 314 KB live after the window, 354 KB with the SIC's storage, 401 KB at the SIC's peak] [SIC: narrow-band reads 190 calls, 1 phase seeks, 121600 samples 238.3 ms, rounds 2.8 ms, 2560-pt FFTs 167.9 ms] targeted SIC: 1 near the partner taken out, 2 decodes after it (1 new) in 718.8 ms; partner pass on the residual 0 in 0.0 ms; window done at 888.8 ms after the producer
+after the producer (search .. end) 1608.1 ms; whole 2519.8 ms; peak heap 345 KB; XIP after the producer 277295 misses / 178516823 accesses
+D   0.2 2572 W1FC F5BZB -08
+D  -0.0 2597 K1JT HA0DU RR73
+D  -0.1 2159 WM3PEN EA6VQ -09
+D   0.1  722 A92EE F5PSR -14
+D   0.3  591 K1JT HA0DU KN07
+D  -0.7 1197 CQ F5RXL IN94
+D   0.3  641 N1JFU EA6EE R-07
+D   0.2 2853 XE2X HA2NP RR73
+D   0.4 2734 W1DIG SV9CVY -14
+D   0.1 1648 K1JT EA3AGB -15
+D  -0.1 2697 K1BZM EA3GP -09
+T 11 decodes
+stack used: core 0 37 KB of 42 KB, core 1 17 KB of 20 KB
+DONE
+

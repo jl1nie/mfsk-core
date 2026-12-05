@@ -1,0 +1,75 @@
+rp2350-pico: code in SRAM 0 KB; sys clock 150000000 Hz, heap arena 420 KB, slot 120000 samples (qso3_busy, 8 kHz), QSO Some("K1JT HA0DU replying 616 0.3")
+== run 0 (1 core)
+peak scan 109.0 ms | producer 542.9 ms (largest 100 ms block 6.06 ms) | search 256.1 ms | worker setup 1.8 ms
+candidates 30 : BP 582.6 ms | OSD 31 queued, 3 decoded: 167.7 ms | partner 2 : 13.6 ms
+after the producer (search .. end) 1021.8 ms; whole 1673.7 ms; peak heap 227 KB
+XIP cache: producer 158127 misses / 53618915 accesses (0.29 %); after the producer 157029 / 108360618 (0.14 %)
+D   0.2 2572 W1FC F5BZB -08
+D  -0.1 2159 WM3PEN EA6VQ -09
+D   0.1  722 A92EE F5PSR -14
+D   0.3  591 K1JT HA0DU KN07
+D  -0.7 1197 CQ F5RXL IN94
+D   0.3  641 N1JFU EA6EE R-07
+D   0.2 2853 XE2X HA2NP RR73
+D   0.4 2734 W1DIG SV9CVY -14
+D   0.1 1648 K1JT EA3AGB -15
+D  -0.1 2697 K1BZM EA3GP -09
+D   0.1 1647 K1JT EA3AGB -15
+D   0.3  465 N1PJT HB9CQK -10
+T 12 decodes
+== run 1 (2 cores)
+[2 cores] peak scan 108.9 ms | producer 941.0 ms (largest 100 ms block 8.65 ms) | search 140.2 ms | worker setup 0.9 ms
+candidates 30 (core 1 took 19) : partner 2 on core 0 23.5 ms, core 0 done at 392.7 ms, both 392.7 ms | OSD 31 queued, 3 decoded: 108.0 ms
+[SIC: narrow-band reads 121600 samples 525.4 ms, rounds 0.0 ms, 2560-pt FFTs 384.1 ms] targeted SIC: 2 near the partner taken out, 2 decodes after it (0 new) in 1357.8 ms; partner pass on the residual 0 in 4.8 ms; window done at 641.7 ms after the producer
+after the producer (search .. end) 2004.8 ms; whole 3054.7 ms; peak heap 386 KB; XIP after the producer 477187 misses / 254698587 accesses
+D   0.3  591 K1JT HA0DU KN07
+D   0.3  641 N1JFU EA6EE R-07
+D   0.4 2734 W1DIG SV9CVY -14
+D   0.2 2572 W1FC F5BZB -08
+D  -0.1 2159 WM3PEN EA6VQ -09
+D   0.1  722 A92EE F5PSR -14
+D  -0.7 1197 CQ F5RXL IN94
+D   0.2 2853 XE2X HA2NP RR73
+D   0.1 1648 K1JT EA3AGB -15
+D   0.1 1647 K1JT EA3AGB -15
+D  -0.1 2697 K1BZM EA3GP -09
+D   0.3  465 N1PJT HB9CQK -10
+T 12 decodes
+== run 2 (1 core)
+peak scan 108.9 ms | producer 542.7 ms (largest 100 ms block 6.09 ms) | search 256.1 ms | worker setup 1.8 ms
+candidates 30 : BP 582.8 ms | OSD 31 queued, 3 decoded: 167.6 ms | partner 2 : 13.6 ms
+after the producer (search .. end) 1022.0 ms; whole 1673.6 ms; peak heap 221 KB
+XIP cache: producer 157862 misses / 53619018 accesses (0.29 %); after the producer 157598 / 108361102 (0.15 %)
+D   0.2 2572 W1FC F5BZB -08
+D  -0.1 2159 WM3PEN EA6VQ -09
+D   0.1  722 A92EE F5PSR -14
+D   0.3  591 K1JT HA0DU KN07
+D  -0.7 1197 CQ F5RXL IN94
+D   0.3  641 N1JFU EA6EE R-07
+D   0.2 2853 XE2X HA2NP RR73
+D   0.4 2734 W1DIG SV9CVY -14
+D   0.1 1648 K1JT EA3AGB -15
+D  -0.1 2697 K1BZM EA3GP -09
+D   0.1 1647 K1JT EA3AGB -15
+D   0.3  465 N1PJT HB9CQK -10
+T 12 decodes
+== run 3 (2 cores)
+[2 cores] peak scan 108.9 ms | producer 941.2 ms (largest 100 ms block 8.65 ms) | search 140.0 ms | worker setup 0.9 ms
+candidates 30 (core 1 took 19) : partner 2 on core 0 26.0 ms, core 0 done at 396.6 ms, both 396.6 ms | OSD 31 queued, 3 decoded: 107.7 ms
+[SIC: narrow-band reads 121600 samples 525.2 ms, rounds 0.0 ms, 2560-pt FFTs 383.8 ms] targeted SIC: 2 near the partner taken out, 2 decodes after it (0 new) in 1357.2 ms; partner pass on the residual 0 in 4.8 ms; window done at 645.3 ms after the producer
+after the producer (search .. end) 2007.8 ms; whole 3057.9 ms; peak heap 365 KB; XIP after the producer 482816 misses / 254630311 accesses
+D   0.3  591 K1JT HA0DU KN07
+D   0.3  641 N1JFU EA6EE R-07
+D   0.4 2734 W1DIG SV9CVY -14
+D   0.2 2572 W1FC F5BZB -08
+D  -0.1 2159 WM3PEN EA6VQ -09
+D   0.1  722 A92EE F5PSR -14
+D  -0.7 1197 CQ F5RXL IN94
+D   0.2 2853 XE2X HA2NP RR73
+D   0.1 1648 K1JT EA3AGB -15
+D   0.1 1647 K1JT EA3AGB -15
+D  -0.1 2697 K1BZM EA3GP -09
+D   0.3  465 N1PJT HB9CQK -10
+T 12 decodes
+DONE
+

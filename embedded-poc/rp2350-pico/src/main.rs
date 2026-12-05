@@ -21,8 +21,9 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use embedded_alloc::LlffHeap as Heap;
 use mfsk_core::engine::fft::{Fft, Fft16, FftPlanner, FftPlanner16};
 use mfsk_core::ft8::decode_block::{
-    ApContext, ApStage, CellTables, CellsOptions, CellsProducer, CellsWorker, Ft8BpScratch,
-    Ft8Rate, GatedSearch, gain_shift_for_peak, merge_cells_parts, rank_osd_attempts, search_cells,
+    ApContext, ApStage, CellTables, CellsOptions, CellsProducer, CellsWorker, Found, Ft8BpScratch,
+    Ft8Rate, GatedSearch, SicStorage, gain_shift_for_peak, merge_cells_parts, rank_osd_attempts,
+    search_cells, sic_passes_with_known, sic_signal_capacity,
 };
 use mfsk_core::msg::wsjt77::unpack77;
 use num_complex::{Complex, Complex32};
@@ -65,6 +66,10 @@ unsafe impl GlobalAlloc for Counting {
         if !p.is_null() {
             let now = LIVE.fetch_add(l.size(), Ordering::Relaxed) + l.size();
             PEAK.fetch_max(now, Ordering::Relaxed);
+        } else {
+            // out of heap: the request and what was live, for the next boot's report (kind 3)
+            // SCRATCH1 only (the reboot to BOOTSEL uses SCRATCH2 / 3): the request in the low 16 bits, the live KB above
+            die(3, (l.size().min(0xffff) as u32) | ((LIVE.load(Ordering::Relaxed) / 1024) as u32) << 16, 0, 0);
         }
         p
     }
@@ -270,7 +275,16 @@ pub extern "Rust" fn mfsk_core_make_default_fft_planner() -> Box<dyn FftPlanner>
 }
 
 struct F32Plan2560 {
-    tw: Box<[Complex32; 2560]>,
+    tw: &'static [Complex32; 2560],
+}
+/// The 2560-point twiddles, made once and kept (20 KB): a plan made again later (the SIC's cells) must not ask the heap for them at its peak
+/// (measured: the targeted SIC ran out of heap on exactly this 20 480-byte request).
+static mut TW2560: Option<&'static [Complex32; 2560]> = None;
+fn tw2560() -> &'static [Complex32; 2560] {
+    unsafe {
+        let slot = &mut *core::ptr::addr_of_mut!(TW2560);
+        *slot.get_or_insert_with(|| Box::leak(mfsk_core::engine::dsp::fft_mixed_2560_sc16::build_twiddles()))
+    }
 }
 #[inline]
 fn round_i16(x: f32) -> i16 {
@@ -283,42 +297,85 @@ fn round_i16(x: f32) -> i16 {
 }
 impl Fft16 for F32Plan2560 {
     fn process(&self, buf: &mut [Complex<i16>]) {
+        if FFT16_TIMED.load(Ordering::Relaxed) == 0 {
+            self.process_inner(buf);
+            return;
+        }
+        let t0 = timer_us();
+        self.process_inner(buf);
+        FFT16_US.fetch_add(timer_us().wrapping_sub(t0) as usize, Ordering::Relaxed);
+    }
+    fn len(&self) -> usize {
+        2560
+    }
+}
+/// Core 1, lent to the 2560-point FFT while it is set (the targeted SIC: core 1 idle): the ten rows' 256-point FFTs and the 256 columns' 10-point DFTs are
+/// cut in two halves, core 1 takes the second.
+static mut FFT_CORE1: Option<*mut Core1<'static>> = None;
+
+impl F32Plan2560 {
+    /// Rows `r` of the first stage: `buf`'s samples `10 n1 + n2` into `m`'s row `n2`, transformed, scaled and twiddled.
+    fn rows(&self, buf: *const Complex<i16>, m: *mut Complex32, r: core::ops::Range<usize>) {
         const N1: usize = 256;
         const N2: usize = 10;
-        let mut m = [Complex32::new(0.0, 0.0); 2560];
-        for n2 in 0..N2 {
-            let row: &mut [Complex32; N1] = (&mut m[n2 * N1..(n2 + 1) * N1]).try_into().unwrap();
-            for (c, r) in buf.chunks_exact(N2).zip(row.iter_mut()) {
-                let c = c[n2];
-                *r = Complex32::new(c.re as f32, c.im as f32);
+        for n2 in r {
+            let row: &mut [Complex32; N1] = unsafe { &mut *(m.add(n2 * N1) as *mut [Complex32; N1]) };
+            for (n1, x) in row.iter_mut().enumerate() {
+                let c = unsafe { *buf.add(n1 * N2 + n2) };
+                *x = Complex32::new(c.re as f32, c.im as f32);
             }
             let _ = microfft::complex::cfft_256(row);
             for (x, w) in row.iter_mut().zip(&self.tw[n2 * N1..(n2 + 1) * N1]) {
                 *x = *x * (1.0 / 256.0) * *w;
             }
         }
+    }
+    /// Columns `k` of the second stage: the 10-point DFT down column `k1` of `m`, rounded into `buf`.
+    fn cols(&self, buf: *mut Complex<i16>, m: *const Complex32, k: core::ops::Range<usize>) {
+        const N1: usize = 256;
+        const N2: usize = 10;
         let mut col = [Complex32::new(0.0, 0.0); N2];
-        for k1 in 0..N1 {
+        for k1 in k {
             for (k2, c) in col.iter_mut().enumerate() {
-                *c = m[k2 * N1 + k1];
+                *c = unsafe { *m.add(k2 * N1 + k1) };
             }
             mfsk_core::engine::dsp::fft_mixed_2560_sc16::fft_10(&mut col);
             for (k2, c) in col.iter().enumerate() {
-                buf[N1 * k2 + k1] = Complex::new(round_i16(c.re), round_i16(c.im));
+                unsafe { *buf.add(N1 * k2 + k1) = Complex::new(round_i16(c.re), round_i16(c.im)) };
             }
         }
     }
-    fn len(&self) -> usize {
-        2560
+    fn process_inner(&self, buf: &mut [Complex<i16>]) {
+        // `rows` / `cols` index `buf` by raw pointer from two cores
+        assert_eq!(buf.len(), 2560, "the 2560-point plan");
+        // the ten rows' spectra between the two stages: 20 KB of STACK for the length of the transform (not heap)
+        let mut m = [Complex32::new(0.0, 0.0); 2560];
+        let (bp, mp) = (buf.as_mut_ptr(), m.as_mut_ptr());
+        match unsafe { *core::ptr::addr_of!(FFT_CORE1) } {
+            Some(c1) => {
+                let c1 = unsafe { &mut *c1 };
+                let (bpa, mpa) = (bp as usize, mp as usize);
+                let mut job = |_: &mut [[Complex32; 8]; 79], _: &mut Ft8BpScratch| self.rows(bpa as *const _, mpa as *mut _, 5..10);
+                c1.start(&mut job);
+                self.rows(bp, mp, 0..5);
+                c1.wait();
+                let mut job = |_: &mut [[Complex32; 8]; 79], _: &mut Ft8BpScratch| self.cols(bpa as *mut _, mpa as *const _, 128..256);
+                c1.start(&mut job);
+                self.cols(bp, mp, 0..128);
+                c1.wait();
+            }
+            None => {
+                self.rows(bp, mp, 0..10);
+                self.cols(bp, mp, 0..256);
+            }
+        }
     }
 }
 struct P16;
 impl FftPlanner16 for P16 {
     fn plan_forward(&mut self, len: usize) -> Box<dyn Fft16> {
         assert_eq!(len, 2560);
-        Box::new(F32Plan2560 {
-            tw: mfsk_core::engine::dsp::fft_mixed_2560_sc16::build_twiddles(),
-        })
+        Box::new(F32Plan2560 { tw: tw2560() })
     }
     fn plan_inverse(&mut self, _len: usize) -> Box<dyn Fft16> {
         panic!("no inverse i16 FFT")
@@ -385,7 +442,9 @@ fn xip_miss_bench(t: &hal::Timer<hal::timer::CopyableTimer0>, log: &mut String) 
 /// it borrows from ends, so the `'static` it is cast to never outlives what it points at.
 type Job = dyn FnMut(&mut [[Complex32; 8]; 79], &mut Ft8BpScratch);
 static mut JOB: Option<*mut Job> = None;
-static CORE1_STACK: hal::multicore::Stack<{ 32 * 1024 / 4 }> = hal::multicore::Stack::new();
+/// Core 1's stack: measured 17 KB at most (stack painting, the two-core runs with the targeted SIC).
+const CORE1_STACK_KB: usize = 20;
+static CORE1_STACK: hal::multicore::Stack<{ CORE1_STACK_KB * 1024 / 4 }> = hal::multicore::Stack::new();
 
 fn core1_main() {
     let pac = unsafe { pac::Peripherals::steal() };
@@ -419,6 +478,248 @@ impl Core1<'_> {
     }
 }
 
+// ---- the QSO partner's narrow band (the targeted SIC's audio) --------------------------------------------------------------
+
+const NB_DECIM: usize = 8;
+/// `PICO_NB_TAPS` (set): the cheaper filter (65 taps, cutoff 500 Hz) instead of 129 at 450 Hz; both checked on the host (`ap_busy_cells`, `NB_TAPS`).
+const NB_TAPS: usize = if option_env!("PICO_NB_TAPS").is_some() { 65 } else { 129 };
+const NB_CUT_HZ: f32 = if NB_TAPS == 65 { 500.0 } else { 450.0 };
+const NB_C: usize = (NB_TAPS - 1) / 2;
+/// The taps in integers: `h * 2^15`; the sums in `i32`, bounded by the samples' 32 767 times the absolute sum of the taps summed: a phase of the read's
+/// (at most 17 taps, about 0.16 x 2^15 in all: 1.7e8) and the builder's 129 (about 1.3 x 2^15: 1.4e9), both under 2^31. `i64` sums cost a software
+/// `i64 -> f32` per sample.
+const NB_QBITS: i32 = 15;
+fn nb_q(h: &[f32]) -> Vec<i16> {
+    h.iter().map(|&v| libm::roundf(v * (1 << NB_QBITS) as f32) as i16).collect()
+}
+
+/// `exp(j 2 pi f n / 8000)` stepped sample by sample, put back on the exact phase every 1 024 samples.
+struct Rotor {
+    f: f64,
+    n: i64,
+    c: Complex32,
+    step: Complex32,
+}
+impl Rotor {
+    fn at(f: f64, n: i64) -> Self {
+        let a = |n: i64| {
+            let ph = core::f64::consts::TAU * f * (n as f64) / 8_000.0;
+            Complex32::new(libm::cos(ph) as f32, libm::sin(ph) as f32)
+        };
+        Self { f, n, c: a(n), step: a(1) }
+    }
+    #[inline]
+    fn next(&mut self) -> Complex32 {
+        let v = self.c;
+        self.n += 1;
+        if self.n % 1024 == 0 {
+            *self = Self::at(self.f, self.n);
+        } else {
+            self.c = self.c * self.step;
+        }
+        v
+    }
+}
+
+/// The slot round the partner's frequency `fc`, made as the audio arrives: mixed down, low-passed (`NB_TAPS` Kaiser taps) and decimated by 8 to a 1 kHz complex
+/// baseband of `i16` pairs (60 KB for the slot). The host's `ap_busy_cells` `NarrowBand` with `NB_BOARD` is this numeric path (Q15 taps, the mixed samples rounded
+/// to `i16`, `i32` sums, the exact fc): with 65 taps at 500 Hz, the later rounds within 25 Hz of the partner and no partner pass on the residual (what this
+/// firmware runs: `nsic60r25-no-residual-pass`), the partner beside a strong signal on the 60 real slots, `RR73` 23 and `-15` 18 hits of 450 / 470 against
+/// the whole-band SIC's 24 / 18, no false accept in 360 slots (2026-12-05).
+struct NbBuilder {
+    h: Vec<f32>,
+    /// the taps reversed: the output is `sum_j hr[j] w[j]` over the window `w` of the last `NB_TAPS` mixed samples, oldest first
+    hr: Vec<i16>,
+    rot: Rotor,
+    /// the last `NB_TAPS` mixed samples (`i16` pairs), written twice (at `pos` and `pos + NB_TAPS`) so that the window is one slice
+    hist: Vec<[i16; 2]>,
+    pos: usize,
+    n: usize,
+    bb: Vec<[i16; 2]>,
+    fc: f32,
+}
+impl NbBuilder {
+    fn new(fc: f32, slot_len: usize) -> Self {
+        let h = mfsk_core::engine::dsp::fir_decimate::design_lowpass_kaiser(NB_TAPS, NB_CUT_HZ as f64 / 8_000.0, 6.0);
+        let hr = nb_q(&h.iter().rev().copied().collect::<Vec<f32>>());
+        Self {
+            h,
+            hr,
+            rot: Rotor::at(fc as f64, 0),
+            hist: alloc::vec![[0i16; 2]; 2 * NB_TAPS],
+            pos: NB_TAPS - 1,
+            n: 0,
+            bb: Vec::with_capacity(slot_len.div_ceil(NB_DECIM)),
+            fc,
+        }
+    }
+    fn out(&mut self) {
+        let w = &self.hist[self.pos + 1..self.pos + 1 + NB_TAPS];
+        let (mut re, mut im) = (0i32, 0i32);
+        for (v, &hj) in w.iter().zip(&self.hr) {
+            re = re.wrapping_add(v[0] as i32 * hj as i32);
+            im = im.wrapping_add(v[1] as i32 * hj as i32);
+        }
+        let half = 1i32 << (NB_QBITS - 1);
+        let q = |v: i32| (v.saturating_add(half) >> NB_QBITS).clamp(-32768, 32767) as i16;
+        self.bb.push([q(re), q(im)]);
+    }
+    fn push(&mut self, x: i16) {
+        let r = self.rot.next();
+        let q = |v: f32| (if v >= 0.0 { v + 0.5 } else { v - 0.5 }).clamp(-32768.0, 32767.0) as i16;
+        let v = [q(x as f32 * r.re), q(-(x as f32) * r.im)];
+        self.pos += 1;
+        if self.pos == NB_TAPS {
+            self.pos = 0;
+        }
+        self.hist[self.pos] = v;
+        self.hist[self.pos + NB_TAPS] = v;
+        self.n += 1;
+        if self.n > NB_C && (self.n - 1 - NB_C) % NB_DECIM == 0 {
+            self.out();
+        }
+    }
+    fn feed(&mut self, xs: &[i16]) {
+        for &x in xs {
+            self.push(x);
+        }
+    }
+    /// The outputs whose centre lies in the slot but whose taps reach past it (zeros there).
+    fn finish(mut self, slot_len: usize) -> NbSource {
+        while self.bb.len() < slot_len.div_ceil(NB_DECIM) {
+            self.push(0);
+        }
+        let poly = (0..NB_DECIM).map(|p| nb_q(&self.h.iter().skip(p).step_by(NB_DECIM).copied().collect::<Vec<f32>>())).collect();
+        NbSource { rot: None, poly, bb: self.bb, fc: self.fc, len: slot_len }
+    }
+}
+
+/// [`NbBuilder`]'s baseband read back as 8 kHz audio (interpolated by the same taps, mixed up): the source of the targeted SIC's later passes.
+struct NbSource {
+    /// the mixer where the last read stopped: a read that continues it does not set the phase again (two `f64` sines in software)
+    rot: Option<Rotor>,
+    /// the taps by phase: `poly[p][m] = h[p + 8 m]` (`2^15` scale)
+    poly: Vec<Vec<i16>>,
+    bb: Vec<[i16; 2]>,
+    fc: f32,
+    len: usize,
+}
+impl mfsk_core::engine::source::PcmSource for NbSource {
+    fn len(&self) -> usize {
+        self.len
+    }
+    fn read(&mut self, start: i64, out: &mut [i16]) {
+        let t0 = timer_us();
+        self.read_inner(start, out);
+        NB_READ_US.fetch_add(timer_us().wrapping_sub(t0) as usize, Ordering::Relaxed);
+        NB_READ_N.fetch_add(out.len(), Ordering::Relaxed);
+    }
+}
+static NB_READ_US: AtomicUsize = AtomicUsize::new(0);
+static NB_READ_N: AtomicUsize = AtomicUsize::new(0);
+static ROUND_US: AtomicUsize = AtomicUsize::new(0);
+static FFT16_US: AtomicUsize = AtomicUsize::new(0);
+/// Nonzero while the targeted SIC runs: the 2560-point FFT times itself only then (two timer reads and an atomic per transform elsewhere would move the other stages' times).
+static FFT16_TIMED: AtomicUsize = AtomicUsize::new(0);
+impl NbSource {
+    /// Polyphase: output `n` takes the taps `t = p + 8 m` (`p = (n + c) mod 8`) on the baseband samples `kb - m`, `kb = (n + c - p) / 8`; the phase and `kb`
+    /// stepped sample by sample, no division in the loop.
+    #[inline(never)]
+    fn read_inner(&mut self, start: i64, out: &mut [i16]) {
+        let (c, d) = (NB_C as i64, NB_DECIM as i64);
+        let nbb = self.bb.len() as i64;
+        let mut rot = match self.rot.take() {
+            Some(r) if r.n == start.max(0) => r,
+            _ => {
+                NB_READ_SEEKS.fetch_add(1, Ordering::Relaxed);
+                Rotor::at(self.fc as f64, start.max(0))
+            }
+        };
+        NB_READ_CALLS.fetch_add(1, Ordering::Relaxed);
+        let mut n = start;
+        let mut p = (n + c).rem_euclid(d) as usize;
+        let mut kb = (n + c - p as i64).div_euclid(d);
+        for o in out.iter_mut() {
+            if n < 0 || n as usize >= self.len {
+                *o = 0;
+            } else {
+                let taps = &self.poly[p];
+                let mut zr = 0i32;
+                let mut zi = 0i32;
+                let tl = taps.len() as i64;
+                if kb >= tl - 1 && kb < nbb {
+                    // inside: the baseband samples kb - tl + 1 ..= kb against the taps reversed (one slice each, no index arithmetic in the loop)
+                    let seg = &self.bb[(kb + 1 - tl) as usize..=kb as usize];
+                    for (b, &ht) in seg.iter().rev().zip(taps.iter()) {
+                        zr = zr.wrapping_add(b[0] as i32 * ht as i32);
+                        zi = zi.wrapping_add(b[1] as i32 * ht as i32);
+                    }
+                } else {
+                    // the slot's two ends: m runs while kb - m is a baseband sample
+                    let m_hi = (tl - 1).min(kb);
+                    let m_lo = (kb - (nbb - 1)).max(0);
+                    let mut m = m_lo;
+                    while m <= m_hi {
+                        let [br, bi] = self.bb[(kb - m) as usize];
+                        let ht = taps[m as usize] as i32;
+                        zr = zr.wrapping_add(br as i32 * ht);
+                        zi = zi.wrapping_add(bi as i32 * ht);
+                        m += 1;
+                    }
+                }
+                let r = rot.c;
+                let sc = 2.0 * d as f32 / (1 << NB_QBITS) as f32;
+                let y = sc * (zr as f32 * r.re - zi as f32 * r.im);
+                *o = (if y >= 0.0 { y + 0.5 } else { y - 0.5 }).clamp(-32768.0, 32767.0) as i16;
+            }
+            if n >= 0 {
+                rot.next();
+            }
+            n += 1;
+            p += 1;
+            if p == NB_DECIM {
+                p = 0;
+                kb += 1;
+            }
+        }
+        self.rot = Some(rot);
+    }
+}
+static NB_READ_CALLS: AtomicUsize = AtomicUsize::new(0);
+static NB_READ_SEEKS: AtomicUsize = AtomicUsize::new(0);
+
+/// `PICO_NBBENCH`: the narrow band's parts timed alone over the slot (120 000 samples): the rotor, the builder, the read back in 640-sample reads.
+fn nb_bench(t: &hal::Timer<hal::timer::CopyableTimer0>, log: &mut String) {
+    use mfsk_core::engine::source::PcmSource;
+    let n = SLOT.len() / 2;
+    let x: Vec<i16> = (0..n).map(|i| i16::from_le_bytes([SLOT[2 * i], SLOT[2 * i + 1]])).collect();
+    let t0 = now_us(t);
+    let mut r = Rotor::at(616.0, 0);
+    let mut acc = Complex32::new(0.0, 0.0);
+    for _ in 0..n {
+        acc += r.next();
+    }
+    let t1 = now_us(t);
+    let mut b = NbBuilder::new(616.0, n);
+    for c in x.chunks(800) {
+        b.feed(c);
+    }
+    let mut src = b.finish(n);
+    let t2 = now_us(t);
+    let mut out = alloc::vec![0i16; 640];
+    let mut chk = 0i32;
+    let mut at = 0;
+    while at < n {
+        let k = 640.min(n - at);
+        src.read(at as i64, &mut out[..k]);
+        chk = chk.wrapping_add(out[0] as i32);
+        at += k;
+    }
+    let t3 = now_us(t);
+    let ms = |a: u64, b: u64| (b - a) as f32 / 1000.0;
+    let _ = writeln!(log, "nb bench ({} samples): rotor {:.1} ms, builder {:.1} ms, read back {:.1} ms (check {} {})", n, ms(t0, t1), ms(t1, t2), ms(t2, t3), acc.re, chk);
+}
+
 /// One slot through the window path; the times of its stages (us) and what it decoded go into `log`.
 fn run_slot(t: &hal::Timer<hal::timer::CopyableTimer0>, log: &mut String, dual: Option<&mut Core1>) {
     let n_samples = SLOT.len() / 2;
@@ -437,11 +738,44 @@ fn run_slot(t: &hal::Timer<hal::timer::CopyableTimer0>, log: &mut String, dual: 
     let mut win: Vec<i16> = Vec::with_capacity(3_200 + 2_560 + 800);
     let (mut first, mut arrived) = (0usize, 0usize);
     let mut block_max = 0u64;
+    // `PICO_INJECT="FIELD freq dt amplitude"`: the reply `MYCALL PARTNER FIELD` of `PICO_QSO` added to the slot as it arrives (the board's test of a partner beside a
+    // strong signal), streamed by `synthesize_i16_stream` from `(dt + 0.5) s` on
+    let inject = option_env!("PICO_INJECT").map(|spec| {
+        let f: Vec<&str> = spec.split_whitespace().collect();
+        let q: Vec<&str> = option_env!("PICO_QSO").expect("PICO_INJECT needs PICO_QSO").split_whitespace().collect();
+        let bits = mfsk_core::msg::wsjt77::pack77(q[0], q[1], f[0]).expect("pack77");
+        let tones = mfsk_core::engine::tx::message_to_tones::<mfsk_core::ft8::Ft8>(&bits);
+        let freq: f32 = f[1].parse().unwrap();
+        let start = ((f[2].parse::<f32>().unwrap() + 0.5) * 8_000.0) as usize;
+        let st = mfsk_core::engine::tx::synthesize_i16_stream::<mfsk_core::ft8::Ft8>(&tones, 8_000, freq, f[3].parse().unwrap()).expect("FT8 streams");
+        (start, st)
+    });
+    let mut inject = inject;
+    let mut add = alloc::vec![0i16; 800];
+    let mut nb = (dual.is_some() && option_env!("PICO_TSIC").is_some())
+        .then(|| qso_context().map(|q| NbBuilder::new(q.freq_hz(), n_samples)))
+        .flatten();
     while arrived < n_samples {
         let tb = now_us(t);
         let n = 800.min(n_samples - arrived);
         win.extend((arrived..arrived + n).map(slot));
+        if let Some((start, st)) = inject.as_mut() {
+            // the reply's samples that fall in this block, added with saturation
+            let l = win.len();
+            let from = (*start).max(arrived);
+            if from < arrived + n {
+                let k = arrived + n - from;
+                let got = st.fill(&mut add[..k]);
+                for (w, a) in win[l - (arrived + n - from)..].iter_mut().zip(&add[..got]) {
+                    *w = w.saturating_add(*a);
+                }
+            }
+        }
         arrived += n;
+        if let Some(b) = nb.as_mut() {
+            let l = win.len();
+            b.feed(&win[l - n..]);
+        }
         producer.advance_window(&win, first);
         let keep = producer.first_needed().clamp(first, arrived);
         if keep - first >= 2_560 {
@@ -452,12 +786,17 @@ fn run_slot(t: &hal::Timer<hal::timer::CopyableTimer0>, log: &mut String, dual: 
     }
     producer.finish_window(&win, first);
     drop(win);
+    // the test reply's synthesiser and block: not held past the reception
+    drop(inject);
+    drop(add);
     let t_prod = now_us(t);
     let xip_prod = xip_read();
     xip_clear();
     let store = producer.into_store();
     if let Some(c1) = dual {
-        return run_dual(t, log, c1, store, &search, &options, t0, t_peak, t_prod, block_max, base, xip_prod);
+        let nb = nb.map(|b| b.finish(n_samples));
+        let shift = gain_shift_for_peak(peak_abs);
+        return run_dual(t, log, c1, store, &search, &options, t0, t_peak, t_prod, block_max, base, xip_prod, nb, shift);
     }
     let part = search_cells(&store, &search, store.carrier_bins());
     let list = merge_cells_parts(core::slice::from_ref(&part), &search, rate);
@@ -540,7 +879,10 @@ fn run_dual(
     block_max: u64,
     base: usize,
     _xip_prod: (u32, u32),
+    nb: Option<NbSource>,
+    shift: u32,
 ) {
+    let mut store = store;
     let rate = Ft8Rate::Hz8000;
     let bins = store.carrier_bins();
     let mid = (bins.start + bins.end) / 2;
@@ -560,6 +902,12 @@ fn run_dual(
     let cands = &list[..n_cand];
     let next = AtomicUsize::new(0);
     let mut out1: Vec<mfsk_core::ft8::decode::DecodeResult> = Vec::new();
+    // the window path's decodes within 60 Hz of the partner: what the targeted SIC takes out
+    let near_f = qso.as_ref().map(|q| q.freq_hz());
+    let is_near = |f: &Found| near_f.is_some_and(|c| (f.res.freq_hz - c).abs() <= 60.0);
+    let keep = |f: &Found| Found { res: f.res.clone(), grid: f.grid };
+    let mut near1: Vec<Found> = Vec::new();
+    let mut near0: Vec<Found> = Vec::new();
     let mut att1 = Vec::new();
     let mut n1 = 0usize;
     let mut cs: Box<[[Complex32; 8]; 79]> = alloc::vec![[Complex32::new(0.0, 0.0); 8]; 79].try_into().expect("79 x 8");
@@ -575,6 +923,9 @@ fn run_dual(
             }
             n1 += 1;
             if let Some(f) = w.decode_candidate_hs(&store, &cands[i].0, cands[i].1, depth, 0.25) {
+                if is_near(&f) {
+                    near1.push(keep(&f));
+                }
                 out1.push(f.res);
             }
         }
@@ -599,6 +950,9 @@ fn run_dual(
             break;
         }
         if let Some(f) = w.decode_candidate_hs(&store, &cands[i].0, cands[i].1, depth, 0.25) {
+            if is_near(&f) {
+                near0.push(keep(&f));
+            }
             out.push(f.res);
         }
     }
@@ -622,6 +976,9 @@ fn run_dual(
             let mut w = CellsWorker::new(cs, bp, &tables).with_options(options);
             for (_, a) in &a1 {
                 if let Some(f) = w.run_osd_attempt(&store, a, depth) {
+                    if is_near(&f) {
+                        near1.push(keep(&f));
+                    }
                     out1.push(f.res);
                 }
             }
@@ -629,6 +986,9 @@ fn run_dual(
         c1.start(&mut job);
         for (_, a) in &a0 {
             if let Some(f) = w.run_osd_attempt(&store, a, depth) {
+                if is_near(&f) {
+                    near0.push(keep(&f));
+                }
                 out.push(f.res);
                 osd_got += 1;
             }
@@ -638,6 +998,74 @@ fn run_dual(
         osd_got += out1.len();
         out.append(&mut out1);
     }
+    drop(w);
+    let t_win = now_us(t);
+    // the targeted SIC (`PICO_TSIC`): the window's decodes near the partner subtracted from the narrow band, the cells near them made again, a round with the
+    // QSO context in it, then the partner pass on the residual store
+    let (mut sic_line, mut sic_out) = (String::new(), Vec::new());
+    if let (Some(mut src), Some(q)) = (nb, qso.clone()) {
+        let mut known: Vec<Found> = Vec::new();
+        for f in near0.into_iter().chain(near1) {
+            if !known.iter().any(|k| k.res.message77() == f.res.message77()) {
+                known.push(f);
+            }
+        }
+        let n_known = known.len();
+        let live_win = LIVE.load(Ordering::Relaxed);
+        PEAK.store(live_win, Ordering::Relaxed);
+        FFT16_US.store(0, Ordering::Relaxed);
+        FFT16_TIMED.store(1, Ordering::Relaxed);
+        if n_known > 0 {
+            let sopts = CellsOptions::p0_late().with_osd(mfsk_core::ft8::decode_block::OsdOptions::Inline {
+                seeds: mfsk_core::ft8::decode_block::OsdSeeds::Faithful,
+            });
+            let sdepth = sopts.depth();
+            let passes = 2;
+            let ssearch = GatedSearch::new(200.0, 3000.0, 1.3, 100);
+            let mut storage = SicStorage::new(rate, sic_signal_capacity(sopts.max_cand, passes) + n_known);
+            let live_storage = LIVE.load(Ordering::Relaxed);
+            let mut scratch = storage.scratch().gain_shift(shift);
+            let qf = q.freq_hz();
+            let mut ws = CellsWorker::new(&mut cs, &mut bp, &tables).with_options(&sopts).with_ap_context(Some(q));
+            // core 1 is idle from here: lent to the 2560-point FFT of the cells made again
+            if option_env!("PICO_SIC_SPLIT").is_some() {
+                unsafe { *core::ptr::addr_of_mut!(FFT_CORE1) = Some(c1 as *mut Core1 as *mut Core1<'static>) };
+            }
+            let res = sic_passes_with_known(&mut src, rate, &ssearch, sopts.max_cand, passes, &[], &mut store, &tables, &mut scratch, known,
+                |cells, cands, max_cand, known| {
+                    let r0 = timer_us();
+                    // only the candidates within 25 Hz of the partner: a QSO terminal decodes the partner's neighbourhood after the subtraction (host:
+                    // `ap_busy_cells`'s `nsic60r25`), not every candidate next to the signals it took out (1.5 s on the board when they were all decoded)
+                    let near: Vec<_> = cands.iter().filter(|(c, _)| (c.freq_hz - qf).abs() <= 25.0).cloned().collect();
+                    let _ = ws.decode_round(cells, &near, max_cand, sdepth, 0.25, known);
+                    ROUND_US.fetch_add(timer_us().wrapping_sub(r0) as usize, Ordering::Relaxed);
+                });
+            unsafe { *core::ptr::addr_of_mut!(FFT_CORE1) = None };
+            FFT16_TIMED.store(0, Ordering::Relaxed);
+            let t_sic = now_us(t);
+            let mut got = Vec::new();
+            // the partner pass on the residual store: added nothing on the host (`FT8_REPLY_TIMELINE.md` 8.7) and cost about 1 s here; `PICO_RESID_PASS` runs it
+            let added = if option_env!("PICO_RESID_PASS").is_some() { ws.decode_partner(&store, sdepth, 0.25, &mut got) } else { 0 };
+            let t_rp = now_us(t);
+            let _ = write!(sic_line, "[heap: {} KB live after the window, {} KB with the SIC's storage, {} KB at the SIC's peak] ",
+                live_win / 1024, live_storage / 1024, PEAK.load(Ordering::Relaxed) / 1024);
+            let _ = write!(sic_line, "[SIC: narrow-band reads {} calls, {} phase seeks, ", NB_READ_CALLS.swap(0, Ordering::Relaxed), NB_READ_SEEKS.swap(0, Ordering::Relaxed));
+            let _ = write!(sic_line, "{} samples {:.1} ms, rounds {:.1} ms, 2560-pt FFTs {:.1} ms] ",
+                NB_READ_N.swap(0, Ordering::Relaxed), NB_READ_US.swap(0, Ordering::Relaxed) as f32 / 1000.0,
+                ROUND_US.swap(0, Ordering::Relaxed) as f32 / 1000.0, FFT16_US.swap(0, Ordering::Relaxed) as f32 / 1000.0);
+            let _ = write!(sic_line, "targeted SIC: {} near the partner taken out, {} decodes after it ({} new) in {:.1} ms; partner pass on the residual {} in {:.1} ms; ",
+                n_known, res.len(), res.len() - n_known, (t_sic - t_win) as f32 / 1000.0, added, (t_rp - t_sic) as f32 / 1000.0);
+            sic_out.extend(res.into_iter().skip(n_known));
+            sic_out.extend(got.into_iter().map(|f| f.res));
+        } else {
+            let _ = write!(sic_line, "targeted SIC: nothing decoded within 60 Hz of the partner, skipped; ");
+        }
+    }
+    for d in sic_out {
+        if !out.iter().any(|e| e.message77() == d.message77()) {
+            out.push(d);
+        }
+    }
     let t_end = now_us(t);
     let xip_post = xip_read();
     let peak = PEAK.load(Ordering::Relaxed) - base;
@@ -645,7 +1073,10 @@ fn run_dual(
     let _ = writeln!(log, "[2 cores] peak scan {:.1} ms | producer {:.1} ms (largest 100 ms block {:.2} ms) | search {:.1} ms | worker setup {:.1} ms",
         ms(t0, t_peak), ms(t_peak, t_prod), block_max as f32 / 1000.0, ms(t_prod, t_search), ms(t_search, t_ready));
     let _ = writeln!(log, "candidates {} (core 1 took {}) : partner {} on core 0 {:.1} ms, core 0 done at {:.1} ms, both {:.1} ms | OSD {} queued, {} decoded: {:.1} ms",
-        n_cand, n1, partner, ms(t_ready, t_partner), ms(t_ready, t_c0), ms(t_ready, t_cand), queued, osd_got, ms(t_cand, t_end));
+        n_cand, n1, partner, ms(t_ready, t_partner), ms(t_ready, t_c0), ms(t_ready, t_cand), queued, osd_got, ms(t_cand, t_win));
+    if !sic_line.is_empty() {
+        let _ = writeln!(log, "{}window done at {:.1} ms after the producer", sic_line, ms(t_prod, t_win));
+    }
     let _ = writeln!(log, "after the producer (search .. end) {:.1} ms; whole {:.1} ms; peak heap {} KB; XIP after the producer {} misses / {} accesses",
         ms(t_prod, t_end), ms(t0, t_end), peak / 1024, xip_post.1 - xip_post.0, xip_post.1);
     for d in &out {
@@ -716,6 +1147,8 @@ fn run_band(t: &hal::Timer<hal::timer::CopyableTimer0>, log: &mut String) {
 }
 
 unsafe extern "C" {
+    static mut __euninit: u32;
+    static _stack_start: u32;
     static mut __sramfunc: u32;
     static __eramfunc: u32;
     static __siramfunc: u32;
@@ -738,6 +1171,16 @@ fn main() -> ! {
     }
     cortex_m::asm::dsb();
     cortex_m::asm::isb();
+    // stack painting: core 0's stack (from the end of .bss to 1 KB under the current SP) and core 1's whole stack, read back after the runs
+    let paint_lo = core::ptr::addr_of_mut!(__euninit) as usize;
+    let sp_now = cortex_m::register::msp::read() as usize;
+    unsafe {
+        let mut a = (paint_lo + 3) & !3;
+        while a < sp_now - 1024 {
+            core::ptr::write_volatile(a as *mut u32, 0xA5A5_A5A5);
+            a += 4;
+        }
+    }
     unsafe {
         let p = core::ptr::addr_of_mut!(HEAP_MEM) as *mut u8;
         ALLOC.inner.init(p as usize, HEAP_BYTES);
@@ -758,9 +1201,17 @@ fn main() -> ! {
     let timer = hal::Timer::new_timer0(pac.TIMER0, &mut pac.RESETS, &clocks);
 
     let mut log = String::new();
-    let last = unsafe { [0, 4, 8].map(|o| core::ptr::read_volatile((SCRATCH + o) as *const u32)) };
-    if last[0] >> 16 == 0x7a11 {
-        let _ = writeln!(log, "LAST RUN STOPPED: kind {} (1 panic: line, column; 2 HardFault: lr, pc) {:#x} {:#x}", last[0] & 0xffff, last[1], last[2]);
+    let last = unsafe { [0, 4, 8, 12].map(|o| core::ptr::read_volatile((SCRATCH + o) as *const u32)) };
+    // the last run stopped: report only that this boot (the run would stop again before the USB is up), and run the next boot
+    let stopped = last[0] >> 16 == 0x7a11;
+    if stopped {
+        let file = if last[0] & 0xffff == 1 && (0x1000_0000..0x1040_0000).contains(&last[2]) && last[3] < 200 {
+            core::str::from_utf8(unsafe { core::slice::from_raw_parts(last[2] as *const u8, last[3] as usize) }).unwrap_or("?")
+        } else {
+            ""
+        };
+        // the file's name is read at the address the stopped image stored: right only if this is that image (a reflash in between gives another image's bytes)
+        let _ = writeln!(log, "LAST RUN STOPPED: kind {} (1 panic: line, file if this is the image that stopped; 2 HardFault: lr, pc; 3 out of heap: request B | live KB << 16) {} {:#x} {}", last[0] & 0xffff, last[1], last[2], file);
         unsafe { core::ptr::write_volatile(SCRATCH as *mut u32, 0) };
     }
     let _ = writeln!(log, "rp2350-pico: code in SRAM {} KB; sys clock {} Hz, heap arena {} KB, slot {} samples (qso3_busy, 8 kHz), QSO {:?}",
@@ -768,7 +1219,18 @@ fn main() -> ! {
         clocks.system_clock.freq().to_Hz(), HEAP_BYTES / 1024, SLOT.len() / 2, option_env!("PICO_QSO"));
     let mut sio = hal::Sio::new(pac.SIO);
     let mut mc = hal::multicore::Multicore::new(&mut pac.PSM, &mut pac.PPB, &mut sio.fifo);
-    mc.cores()[1].spawn(CORE1_STACK.take().unwrap(), core1_main).unwrap();
+    let c1_stack = CORE1_STACK.take().unwrap();
+    // `Stack` is repr(C) with the words first
+    let c1_lo = core::ptr::addr_of!(CORE1_STACK) as usize;
+    let c1_hi = c1_lo + CORE1_STACK_KB * 1024;
+    unsafe {
+        let mut a = c1_lo;
+        while a < c1_hi {
+            core::ptr::write_volatile(a as *mut u32, 0xA5A5_A5A5);
+            a += 4;
+        }
+    }
+    mc.cores()[1].spawn(c1_stack, core1_main).unwrap();
     let mut c1 = Core1 { fifo: &mut sio.fifo };
     if option_env!("PICO_FLOW") == Some("band") {
         for run in 0..2 {
@@ -776,11 +1238,24 @@ fn main() -> ! {
             run_band(&timer, &mut log);
         }
     }
-    for run in 0..(if option_env!("PICO_FLOW") == Some("band") { 0 } else { 4 }) {
+    if option_env!("PICO_NBBENCH").is_some() && !stopped {
+        nb_bench(&timer, &mut log);
+    }
+    for run in 0..(if option_env!("PICO_FLOW") == Some("band") || stopped || option_env!("PICO_NBBENCH").is_some() { 0 } else { 4 }) {
         let dual = run % 2 == 1;
         let _ = writeln!(log, "== run {} ({} core{})", run, if dual { 2 } else { 1 }, if dual { "s" } else { "" });
         run_slot(&timer, &mut log, if dual { Some(&mut c1) } else { None });
     }
+    let used = |lo: usize, hi: usize| {
+        let mut a = lo;
+        while a < hi && unsafe { core::ptr::read_volatile(a as *const u32) } == 0xA5A5_A5A5 {
+            a += 4;
+        }
+        hi - a
+    };
+    let c0_hi = core::ptr::addr_of!(_stack_start) as usize;
+    let _ = writeln!(log, "stack used: core 0 {} KB of {} KB, core 1 {} KB of {} KB",
+        used((paint_lo + 3) & !3, c0_hi) / 1024, (c0_hi - paint_lo) / 1024, used(c1_lo, c1_hi) / 1024, (c1_hi - c1_lo) / 1024);
     let _ = writeln!(log, "DONE");
 
     let usb_bus = UsbBusAllocator::new(hal::usb::UsbBus::new(
@@ -832,11 +1307,12 @@ fn main() -> ! {
 /// WATCHDOG SCRATCH0..2 (0x400d_800c..): what stopped the last run, read at the next boot (the boot ROM keeps SCRATCH4-7 for itself). 0x7a11 + kind
 /// (1 panic, 2 HardFault), the line, and the PC (HardFault) or the line's column.
 const SCRATCH: usize = 0x400d_800c;
-fn die(kind: u32, a: u32, b: u32) -> ! {
+fn die(kind: u32, a: u32, b: u32, c: u32) -> ! {
     unsafe {
         core::ptr::write_volatile(SCRATCH as *mut u32, 0x7a11_0000 | kind);
         core::ptr::write_volatile((SCRATCH + 4) as *mut u32, a);
         core::ptr::write_volatile((SCRATCH + 8) as *mut u32, b);
+        core::ptr::write_volatile((SCRATCH + 12) as *mut u32, c);
     }
     // back to the boot ROM's drive: the next UF2 needs no button
     hal::reboot::reboot(
@@ -850,13 +1326,14 @@ fn die(kind: u32, a: u32, b: u32) -> ! {
 
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
-    let (line, col) = info.location().map_or((0, 0), |l| (l.line(), l.column()));
-    die(1, line, col)
+    // the file's name is in flash: its address and length name it at the next boot only if the image is the same (the boot report says so)
+    let (line, fp, fl) = info.location().map_or((0, 0, 0), |l| (l.line(), l.file().as_ptr() as u32, l.file().len() as u32));
+    die(1, line, fp, fl)
 }
 
 #[cortex_m_rt::exception]
 unsafe fn HardFault(ef: &cortex_m_rt::ExceptionFrame) -> ! {
-    die(2, ef.lr(), ef.pc())
+    die(2, ef.lr(), ef.pc(), 0)
 }
 
 #[unsafe(link_section = ".bi_entries")]

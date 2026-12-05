@@ -1,0 +1,5 @@
+LAST RUN STOPPED: kind 1 (1 panic: line, file; 2 HardFault: lr, pc) 699 0x10000000 
+rp2350-pico: code in SRAM 15 KB; sys clock 150000000 Hz, heap arena 420 KB, slot 120000 samples (qso3_busy, 8 kHz), QSO Some("K1JT HA0DU replying 616 0.3")
+stack used: core 0 8 KB of 56 KB, core 1 0 KB of 20 KB
+DONE
+

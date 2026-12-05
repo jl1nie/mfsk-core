@@ -1,0 +1,8 @@
+発生場所 行:3 文字:62
++ ...  (Get-PnpDevice -PresentOnly | ? InstanceId -match 'VID_2E8A&PID_000A ...
++                                                                 ~
+アンパサンド (&) 文字は許可されていません。& 演算子は、今後使用するために予約されています。アンパサンドを二重引用符で囲み 
+("&")、文字列の一部として渡してください。
+    + CategoryInfo          : ParserError: (:) [], ParentContainsErrorRecordException
+    + FullyQualifiedErrorId : AmpersandNotAllowed
+ 

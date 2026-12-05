@@ -155,6 +155,68 @@ fn sic_over_one_storage_equals_sic_with_fresh_memory() {
     }
 }
 
+/// `SicScratch::gain_shift` given the slot's own gain (`gain_shift_for_peak` of its peak) gives the SIC's results to the bit, and another gain changes them: the
+/// knob a QSO terminal uses when the later passes read a narrow band rebuilt round its partner (`examples/ap_busy_cells.rs`, `NarrowBand`), whose own peak
+/// would put the rewritten cells on another scale. **Fails if** the given gain is ignored (the second assertion) or the default path changes (the first).
+#[test]
+fn a_given_gain_shift_equal_to_the_slots_changes_nothing() {
+    use mfsk_core::ft8::decode_block::{
+        SicStorage, gain_shift_for_peak, sic_passes, sic_signal_capacity,
+    };
+    let tables = CellTables::new();
+    let mut cs: Box<[[Cmplx<f32>; 8]; 79]> =
+        vec![[Cmplx::<f32>::default(); 8]; 79].try_into().unwrap();
+    let mut bp = Box::new(Ft8BpScratch::new());
+    let mut worker = CellsWorker::new(&mut cs, &mut bp, &tables);
+    let (max_cand, passes) = (30usize, 2usize);
+    let mut storage = SicStorage::new(Ft8Rate::Hz8000, sic_signal_capacity(max_cand, passes));
+    let search = GatedSearch::new(200.0, 3000.0, 1.3, 30);
+    let a = audio("qso3_busy");
+    let own = gain_shift_for_peak(a.iter().map(|&v| i32::from(v).abs()).max().unwrap_or(1));
+    let mut run = |shift: Option<u32>| {
+        let (cands, mut cells) =
+            coarse_sync_gated_cells(&mut SliceSource(&a), Ft8Rate::Hz8000, &search, 1).unwrap();
+        let mut scratch = storage.scratch();
+        if let Some(s) = shift {
+            scratch = scratch.gain_shift(s);
+        }
+        sic_passes(
+            &mut SliceSource(&a),
+            Ft8Rate::Hz8000,
+            &search,
+            max_cand,
+            DecodeDepth::EMBEDDED,
+            passes,
+            &cands,
+            &mut cells,
+            &tables,
+            &mut worker,
+            &mut scratch,
+        )
+        .iter()
+        .map(|d| {
+            (
+                unpack77(d.message77()),
+                d.freq_hz.to_bits(),
+                d.dt_sec.to_bits(),
+            )
+        })
+        .collect::<Vec<_>>()
+    };
+    let read = run(None);
+    assert!(!read.is_empty());
+    assert_eq!(
+        run(Some(own)),
+        read,
+        "the slot's own gain, given, changed the SIC"
+    );
+    assert_ne!(
+        run(Some(own + 3)),
+        read,
+        "a gain 18 dB off changed nothing: the given gain is not used"
+    );
+}
+
 /// A scratch built for fewer signals than the flow can decode is refused, not overrun.
 #[test]
 #[should_panic(expected = "the SicScratch holds")]
