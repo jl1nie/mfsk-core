@@ -1698,6 +1698,13 @@ assert_eq!(IqToAudio::new(stream, 14_199_000.0).err(), Some(IqError::TooCloseToD
 フィルタもこの辺りから始まります。複素入力をデコーダへ直接渡す方式ならこの制約は無くなりますが、
 このフロントエンドよりはるかに大きな変更になります（issue #534）。
 
+**cells フロー用の 8 kHz。** `IqToAudio::with_audio_rate(stream, dial_hz, AudioRate::Hz8000)` は、8 kHz で動く
+FT8 / FT4 の cells フローのために、12 kHz にしてから 2 段目のローパスで 8 kHz に落とすのではなく、IQ から直接 8 kHz の
+音声を出します。窓は 12 kHz のものを縮めたもの（中心 2 kHz、音声 200〜3800 Hz を通し、-200 Hz で止める）で、120 dB も
+音声インデックス 0 が IQ サンプル 0 であることも同じです。`IqToAudio::new` は `AudioRate::Hz12000` で、出力は変わりません。
+Pi Zero 2 W（1 コア、184 375 S/s の 7041 kHz の IQ 6 分）では、前段は 1 コアの 3.8 % で、12 kHz にしてからポリフェーズで
+8 kHz にする場合は 5.6 % でした。cells フローは `jt9` の 1 176 件中 1 099 件をデコードし、後者は 1 102 件でした（録音 2 本）。
+
 **N チャンネル、UTC 基準: `IqReceiver`**（FFT バックエンドが必要）。チャネライズとスロット切り出し
 だけを行い、**何もデコードしない**。どのダイヤル周波数がどのモードかは呼び出し側が指定し、
 ストリームの UTC を伝え、完了したスロットを所有権付きの `CompletedSlot` として引き出す。
@@ -1812,6 +1819,9 @@ SNR の差は 0.1 dB 以内だった（`IQ_PREFIX_DESIGN.md` §10）。
 ことを意味する（受信器を finish して reset する）。`rx.utc_of_audio(k)` はインデックス `k` の
 UTC。音声は `take_audio` と同じく正規化していない（`take_audio` は従来どおり区切りをつないで
 返す）ので、`Stream::push` の前に `i16` へ換算する。
+`rx.add_audio_channel_at(dial_hz, AudioRate::Hz8000)` は代わりに 8 kHz で保つ。インデックスは 8 kHz で数え、
+`rx.utc_of_audio_at(k, AudioRate::Hz8000)` がその UTC、`rx.audio_rate(id)` がどちらかを返す。`Direct` 経路だけで使える
+（フィルタバンクは 12 kHz を出す: `IqError::AudioRateOnBank`）。
 
 `mfsk_core::slotgrid` はその算術だけを取り出したもので、整数のみ、`std`・確保・アトミック
 なしなので、組込みボードや C ABI の音声ストリームにも収まる: `SlotGrid::new(period_ns, rate_hz)`

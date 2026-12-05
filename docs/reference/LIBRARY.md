@@ -1821,6 +1821,14 @@ at 0-200 Hz is attenuated, not decoded reliably. An SSB receiver's own filter
 starts about there; a decoder given complex input directly would not have the
 limit, and would be a much larger change than this front end (issue #534).
 
+**At 8 kHz, for the cells flows.** `IqToAudio::with_audio_rate(stream, dial_hz, AudioRate::Hz8000)` puts the
+audio out at 8 kHz straight from the IQ, for the FT8 / FT4 cells flows that run at 8 kHz, instead of 12 kHz taken
+down again by a second low-pass. Its window is the 12 kHz one scaled (centre 2 kHz, passes audio 200-3800 Hz,
+stops at -200 Hz), with the same 120 dB and audio index 0 at IQ sample 0; `IqToAudio::new` is `AudioRate::Hz12000`,
+its output unchanged. On a Pi Zero 2 W (one core, 6 minutes of 7041 kHz IQ at 184 375 S/s) the front end took 3.8 %
+of the core against 5.6 % for 12 kHz and a second polyphase to 8 kHz; the cells flow decoded 1 099 of `jt9`'s 1 176
+against 1 102 (two recordings).
+
 **N channels, on UTC: `IqReceiver`.** (Needs an FFT backend.) It does
 channelization and slot cutting only, and **decodes nothing**: the caller says
 which dial frequency carries which mode, tells it what UTC the stream is at,
@@ -1947,6 +1955,9 @@ index other than the one expected next means the audio before and after are
 not one recording (finish the receiver, reset it). `rx.utc_of_audio(k)` is
 the UTC of index `k`. The audio is unscaled, as `take_audio`'s is (that call
 now joins the runs, as before), so scale it to `i16` before `Stream::push`.
+`rx.add_audio_channel_at(dial_hz, AudioRate::Hz8000)` keeps it at 8 kHz instead: its indices count at
+8 kHz, `rx.utc_of_audio_at(k, AudioRate::Hz8000)` is their UTC, and `rx.audio_rate(id)` says which. It is the
+`Direct` path's only: the filter bank puts out 12 kHz (`IqError::AudioRateOnBank`).
 
 `mfsk_core::slotgrid` is that arithmetic on its own, in integers with no
 `std`, allocation or atomics, so it also fits an embedded board and the C

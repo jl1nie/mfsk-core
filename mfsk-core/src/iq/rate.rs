@@ -22,7 +22,13 @@
 
 use alloc::vec::Vec;
 
-use super::{AUDIO_RATE_HZ, DESIGN_MARGIN_DB, REJECT_DB};
+#[cfg(test)]
+use super::AUDIO_RATE_HZ;
+use super::{DESIGN_MARGIN_DB, REJECT_DB};
+
+/// The 12 kHz window's pass edge for the kernel, Hz from the centre ([`RateStage::new`]).
+#[cfg(test)]
+const PASS_EDGE_12K_HZ: f64 = 3_200.0;
 use crate::engine::dsp::fir_decimate::{design_lowpass_kaiser, kaiser_order};
 
 #[cfg(not(feature = "std"))]
@@ -32,22 +38,20 @@ use num_traits::Float;
 /// Phases of the kernel. Linear interpolation between them leaves an error of about `(pi f / (P Fs))^2 / 2`
 /// of the signal, for `f` at the edge of the band (3.2 kHz of 12 kHz): -100 dB at 128.
 pub(crate) const PHASES: usize = 128;
-/// Edge of the baseband the kernel passes, Hz from the centre: the front end's own stop edge.
-const PASS_EDGE_HZ: f64 = 3_200.0;
-
-/// The kernel: `taps_per_side * 2 * PHASES + 1` samples of a sinc at `PHASES` times the 12 kHz rate,
-/// cut at 6 kHz, gain `PHASES` (so a phase sums to 1), and the number of input samples it spans.
-fn design() -> (Vec<f32>, usize) {
-    let up = (AUDIO_RATE_HZ as usize * PHASES) as f64;
-    // Pass 3.2 kHz, stop where the first image of the band begins: 12 kHz - 3.2 kHz.
+/// The kernel: `taps_per_side * 2 * PHASES + 1` samples of a sinc at `PHASES` times the audio rate `rate_hz`,
+/// cut at half that rate, gain `PHASES` (so a phase sums to 1), and the number of input samples it spans. `pass_edge_hz`
+/// is the edge of the baseband it passes, Hz from the centre: the front end's own stop edge (3.2 kHz at 12 kHz).
+fn design(rate_hz: f64, pass_edge_hz: f64) -> (Vec<f32>, usize) {
+    let up = rate_hz * PHASES as f64;
+    // Pass the window, stop where the first image of the band begins: rate - pass edge.
     let (n, beta) = kaiser_order(
         REJECT_DB + DESIGN_MARGIN_DB,
-        (AUDIO_RATE_HZ as f64 - 2.0 * PASS_EDGE_HZ) / up,
+        (rate_hz - 2.0 * pass_edge_hz) / up,
     );
     // A whole even number of input samples, so the centre is a tap and the span splits in two.
     let span = (n.div_ceil(PHASES) + 1) & !1;
     let ntaps = span * PHASES + 1;
-    // The cut is 6 kHz of 12 kHz: 0.5 / PHASES of the prototype's rate.
+    // The cut is half the rate: 0.5 / PHASES of the prototype's rate.
     let mut h = design_lowpass_kaiser(ntaps, 0.5 / PHASES as f64, beta);
     for t in h.iter_mut() {
         *t *= PHASES as f32;
@@ -57,7 +61,8 @@ fn design() -> (Vec<f32>, usize) {
     (h, span)
 }
 
-/// Resample 12 kHz complex baseband by `ratio` input samples per output sample.
+/// Resample the front end's complex baseband (12 kHz, or the rate of [`RateStage::for_window`]) by `ratio` input samples per
+/// output sample.
 pub(crate) struct RateStage {
     h: Vec<f32>,
     /// Input samples the kernel spans (even).
@@ -74,8 +79,14 @@ pub(crate) struct RateStage {
 impl RateStage {
     /// A stage whose first output is at input position `start` (the number of samples that went by
     /// before it was built: it takes over from a straight-through stream).
+    #[cfg(test)]
     pub(crate) fn new(ratio: f64, start: u64) -> Self {
-        let (h, span) = design();
+        Self::for_window(ratio, start, AUDIO_RATE_HZ as f64, PASS_EDGE_12K_HZ)
+    }
+
+    /// [`Self::new`] for a baseband at `rate_hz` whose window ends `pass_edge_hz` from the centre (the 8 kHz window: 8 000, 2 200).
+    pub(crate) fn for_window(ratio: f64, start: u64, rate_hz: f64, pass_edge_hz: f64) -> Self {
+        let (h, span) = design(rate_hz, pass_edge_hz);
         let half = (span / 2) as i64;
         // The kernel reaches `half` samples back from the first position: zeros.
         Self {

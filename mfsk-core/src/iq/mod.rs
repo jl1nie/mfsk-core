@@ -104,12 +104,65 @@ use num_traits::Float;
 
 /// The audio rate every decoder takes.
 pub const AUDIO_RATE_HZ: u32 = 12_000;
-/// Where audio 3000 Hz is put, so the wanted 0…6 kHz is a ±3 kHz window.
+
+/// The rate [`IqToAudio`] puts the audio out at.
+///
+/// - `Hz12000` ([`IqToAudio::new`]): what every decoder takes; audio 0-6 kHz, usable from 200 Hz up.
+/// - `Hz8000` ([`IqToAudio::with_audio_rate`]): for the FT8 / FT4 cells flows, which run at 8 kHz (`Ft8Rate::Hz8000`): audio
+///   200-3 800 Hz straight from the IQ, with the same 120 dB selectivity, instead of 12 kHz audio taken down again by a second
+///   low-pass. Its window is the 12 kHz one scaled: centre 2 kHz, pass +-1.8 kHz, stop +-2.2 kHz (audio -200 Hz, the LSB
+///   side, as at 12 kHz), so the shift back up is the same quarter-rate `e^{+jπn/2}`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum AudioRate {
+    /// 12 kHz.
+    #[default]
+    Hz12000,
+    /// 8 kHz.
+    Hz8000,
+}
+
+impl AudioRate {
+    /// Samples per second.
+    pub const fn hz(self) -> u32 {
+        match self {
+            AudioRate::Hz12000 => 12_000,
+            AudioRate::Hz8000 => 8_000,
+        }
+    }
+
+    /// The channel window at this rate.
+    const fn window(self) -> Window {
+        match self {
+            AudioRate::Hz12000 => Window {
+                rate: 12_000,
+                centre_hz: AUDIO_CENTRE_HZ,
+                pass_hz: 2_800.0,
+                stop_hz: 3_200.0,
+            },
+            AudioRate::Hz8000 => Window {
+                rate: 8_000,
+                centre_hz: 2_000.0,
+                pass_hz: 1_800.0,
+                stop_hz: 2_200.0,
+            },
+        }
+    }
+}
+
+/// The audio band as a complex window at baseband: the rate, where the band's centre is put (a quarter of the rate, so
+/// the shift back up is `e^{+jπn/2}`), the channel low-pass's pass and stop edges, Hz from the centre (the stop edge is
+/// audio -200 Hz on the LSB side).
+#[derive(Clone, Copy, Debug)]
+struct Window {
+    rate: u32,
+    centre_hz: f64,
+    pass_hz: f64,
+    stop_hz: f64,
+}
+
+/// Where audio 3000 Hz is put at 12 kHz, so the wanted 0…6 kHz is a ±3 kHz window.
 pub(crate) const AUDIO_CENTRE_HZ: f64 = 3_000.0;
-/// Pass edge of the channel low-pass, Hz from [`AUDIO_CENTRE_HZ`].
-const PASS_HZ: f64 = 2_800.0;
-/// Stop edge, Hz from [`AUDIO_CENTRE_HZ`]: audio -200 Hz on the LSB side.
-const STOP_HZ: f64 = 3_200.0;
 /// Stopband attenuation of every filter on the path, dB. See the module
 /// docs for why 120.
 pub const REJECT_DB: f64 = 120.0;
@@ -256,6 +309,10 @@ pub enum IqError {
     /// cuts slots for. A channel's slot grid and level belong to its mode; remove it
     /// and add another.
     ModeChange,
+    /// [`IqReceiver::add_audio_channel_at`]: an audio rate other than 12 kHz on the
+    /// [`Channelizer::Pfb`] path, whose bank puts out 12 kHz only; such a channel
+    /// needs the `Direct` path.
+    AudioRateOnBank,
 }
 
 impl core::fmt::Display for IqError {
@@ -264,6 +321,9 @@ impl core::fmt::Display for IqError {
             IqError::RateTooLow => "IQ sample rate is below 12 kHz",
             IqError::UnsupportedRate => "no small rational ratio from this IQ rate to 12 kHz",
             IqError::OutsideBand => "channel's audio window is outside the IQ band",
+            IqError::AudioRateOnBank => {
+                "the filter bank puts out 12 kHz audio only: another rate needs the Direct path"
+            }
             IqError::TooCloseToDc => "channel's audio band contains the IQ stream's DC",
             IqError::UnknownChannel => "no such slotted channel",
             IqError::ModeChange => "a channel's mode cannot change; remove it and add another",
@@ -280,12 +340,17 @@ fn gcd(a: u64, b: u64) -> u64 {
 /// `(D, L, M)`: integer decimation `D`, then `L/M` to 12 kHz, with the
 /// largest `D` that keeps the intermediate rate >= 24 kHz and `L` small.
 fn plan(fs: u32) -> Result<(u32, u32, u32), IqError> {
+    plan_to(fs, AUDIO_RATE_HZ)
+}
+
+/// [`plan`] to the audio rate `out_hz`.
+fn plan_to(fs: u32, out_hz: u32) -> Result<(u32, u32, u32), IqError> {
     if fs < AUDIO_RATE_HZ {
         return Err(IqError::RateTooLow);
     }
     let d_max = (fs / MIN_INTERMEDIATE_HZ).max(1);
     for d in (1..=d_max).rev() {
-        let num = AUDIO_RATE_HZ as u64 * d as u64;
+        let num = out_hz as u64 * d as u64;
         let g = gcd(num, fs as u64);
         let (l, m) = (num / g, fs as u64 / g);
         if l <= MAX_L as u64 {
@@ -357,12 +422,35 @@ fn stage_factors(mut d: u32) -> Vec<u32> {
 /// `fs`: its audio 0 Hz .. 6 kHz window must lie inside the band with the
 /// sharp filter's transition to spare, and must not contain DC (the SDR's own
 /// spike) within 200 Hz of the used audio band 200…5800 Hz.
+#[cfg(any(feature = "fft-rustfft", feature = "fft-extern"))]
 pub(crate) fn check_placement(fs: f64, off_hz: f64) -> Result<(), IqError> {
+    check_placement_width(fs, off_hz, 6_000.0)
+}
+
+/// [`check_placement`] for a channel at the audio rate `rate` (its audio is `0..rate/2`).
+#[cfg(all(
+    any(feature = "fft-rustfft", feature = "fft-extern"),
+    any(
+        feature = "ft8",
+        feature = "ft4",
+        feature = "fst4",
+        feature = "wspr",
+        feature = "jt9",
+        feature = "jt65",
+        feature = "q65"
+    )
+))]
+pub(crate) fn check_placement_at(fs: f64, off_hz: f64, rate: AudioRate) -> Result<(), IqError> {
+    check_placement_width(fs, off_hz, rate.hz() as f64 / 2.0)
+}
+
+/// [`check_placement`] for audio `0..width_hz` (half the audio rate).
+fn check_placement_width(fs: f64, off_hz: f64, width_hz: f64) -> Result<(), IqError> {
     let half = fs / 2.0;
-    if off_hz < -half + 200.0 || off_hz + 6_000.0 > half - 200.0 {
+    if off_hz < -half + 200.0 || off_hz + width_hz > half - 200.0 {
         return Err(IqError::OutsideBand);
     }
-    if -off_hz > -200.0 && -off_hz < 6_000.0 {
+    if -off_hz > -200.0 && -off_hz < width_hz {
         return Err(IqError::TooCloseToDc);
     }
     Ok(())
@@ -428,6 +516,9 @@ impl Nco {
 pub struct IqToAudio {
     stream: IqStream,
     dial_hz: f64,
+    /// The rate it puts out and that rate's window.
+    audio_rate: AudioRate,
+    window: Window,
     nco: Nco,
     stages: Vec<FirStage>,
     sharp: FirStage,
@@ -437,7 +528,7 @@ pub struct IqToAudio {
     /// `n mod 4` of the next output, for the `e^{+jπn/2}` shift up.
     out_phase: u8,
     samples_in: u64,
-    /// Where the NCO puts DC, Hz from the stream's centre (the dial's offset plus [`AUDIO_CENTRE_HZ`]).
+    /// Where the NCO puts DC, Hz from the stream's centre (the dial's offset plus the window's centre).
     mix_hz: f64,
     /// Real rate over nominal, `1 + eps` ([`Self::set_rate_offset_ppm`], #686).
     ratio: f64,
@@ -474,23 +565,50 @@ impl core::fmt::Debug for IqToAudio {
 impl IqToAudio {
     /// A front end for the channel whose dial (audio 0 Hz) is `dial_hz`.
     pub fn new(stream: IqStream, dial_hz: f64) -> Result<Self, IqError> {
+        Self::with_audio_rate(stream, dial_hz, AudioRate::Hz12000)
+    }
+
+    /// A front end putting the audio out at `rate` ([`AudioRate`]): `Hz8000` for the 8 kHz cells flows, with no second
+    /// resampler after it. Audio index 0 is IQ sample 0 at either rate (the delays are dropped the same way).
+    pub fn with_audio_rate(
+        stream: IqStream,
+        dial_hz: f64,
+        rate: AudioRate,
+    ) -> Result<Self, IqError> {
         // The rate first, as it always was: a rate below 12 kHz is that, not
         // a placement problem.
-        plan(stream.sample_rate)?;
-        check_placement(stream.sample_rate as f64, dial_hz - stream.center_hz)?;
-        Self::build(stream, dial_hz)
+        plan_to(stream.sample_rate, rate.hz())?;
+        let w = rate.window();
+        check_placement_width(
+            stream.sample_rate as f64,
+            dial_hz - stream.center_hz,
+            2.0 * w.centre_hz,
+        )?;
+        Self::build_at(stream, dial_hz, rate)
+    }
+
+    /// The rate the audio comes out at.
+    pub fn audio_rate(&self) -> AudioRate {
+        self.audio_rate
     }
 
     /// The chain without the placement checks: for a caller that has placed
     /// the window itself, as the PFB does inside one of its sub-bands, where
     /// the sub-band's centre is not an SDR's DC.
+    #[cfg(any(feature = "fft-rustfft", feature = "fft-extern"))]
     pub(crate) fn build(stream: IqStream, dial_hz: f64) -> Result<Self, IqError> {
+        Self::build_at(stream, dial_hz, AudioRate::Hz12000)
+    }
+
+    fn build_at(stream: IqStream, dial_hz: f64, audio_rate: AudioRate) -> Result<Self, IqError> {
+        let w = audio_rate.window();
+        let (out_hz, centre, pass, stop) = (w.rate as f64, w.centre_hz, w.pass_hz, w.stop_hz);
         let fs = stream.sample_rate;
-        let (d, l, m) = plan(fs)?;
+        let (d, l, m) = plan_to(fs, w.rate)?;
         let off = dial_hz - stream.center_hz;
 
-        // Each stage passes the window (±STOP_HZ) and stops where its
-        // aliases would land in it (`out − STOP_HZ`).
+        // Each stage passes the window (±stop) and stops where its
+        // aliases would land in it (`out − stop`).
         let kaiser = |pass: f64, stop: f64, rate: f64| {
             let (n, beta) = kaiser_order(REJECT_DB + DESIGN_MARGIN_DB, (stop - pass) / rate);
             (n, beta, (pass + stop) / 2.0 / rate)
@@ -499,7 +617,7 @@ impl IqToAudio {
         let mut rate = fs as f64;
         for f in stage_factors(d) {
             let out = rate / f as f64;
-            let (n, beta, fc) = kaiser(STOP_HZ, out - STOP_HZ, rate);
+            let (n, beta, fc) = kaiser(stop, out - stop, rate);
             stages.push(FirStage::from_taps(
                 &design_lowpass_kaiser(n, fc, beta),
                 f as usize,
@@ -507,15 +625,15 @@ impl IqToAudio {
             ));
             rate = out;
         }
-        // To 12 kHz complex: the prototype runs at `rate · L` and stops at
-        // 12 kHz − STOP_HZ, where aliases fall outside the window. Its length
+        // To the audio rate, complex: the prototype runs at `rate · L` and stops at
+        // the audio rate − stop, where aliases fall outside the window. Its length
         // is rounded up to `2·M·k + 1` so the group delay is `k` whole
         // output samples.
         let resampler = if l == 1 && m == 1 {
             None
         } else {
             let up = rate * l as f64;
-            let (n, beta, fc) = kaiser(STOP_HZ, AUDIO_RATE_HZ as f64 - STOP_HZ, up);
+            let (n, beta, fc) = kaiser(stop, out_hz - stop, up);
             let two_m = 2 * m as usize;
             let n = (n - 1).div_ceil(two_m) * two_m + 1;
             Some(PolyphaseResampler::from_prototype(
@@ -528,14 +646,16 @@ impl IqToAudio {
         let skip = resampler
             .as_ref()
             .map_or(0, PolyphaseResampler::group_delay_output);
-        let (n, beta, fc) = kaiser(PASS_HZ, STOP_HZ, AUDIO_RATE_HZ as f64);
+        let (n, beta, fc) = kaiser(pass, stop, out_hz);
         let sharp = FirStage::from_taps(&design_lowpass_kaiser(n, fc, beta), 1, BLOCK);
 
         Ok(Self {
             stream,
             dial_hz,
-            nco: Nco::new(off + AUDIO_CENTRE_HZ, fs as f64),
-            mix_hz: off + AUDIO_CENTRE_HZ,
+            audio_rate,
+            window: w,
+            nco: Nco::new(off + centre, fs as f64),
+            mix_hz: off + centre,
             ratio: 1.0,
             acquisition_ratio: None,
             rate: None,
@@ -606,7 +726,7 @@ impl IqToAudio {
     /// sub-band, whose centre is where the bank put it, not the nominal one.
     pub(crate) fn retarget(&mut self, center_hz: f64, ppm: f64) {
         self.stream.center_hz = center_hz;
-        self.mix_hz = self.dial_hz - center_hz + AUDIO_CENTRE_HZ;
+        self.mix_hz = self.dial_hz - center_hz + self.window.centre_hz;
         self.ratio = 1.0 + ppm * 1e-6;
         self.nco.retune(
             self.mix_hz,
@@ -615,7 +735,12 @@ impl IqToAudio {
         match self.rate.as_mut() {
             Some(r) => r.set_ratio(self.ratio),
             None if self.ratio != 1.0 => {
-                self.rate = Some(RateStage::new(self.ratio, self.out_count));
+                self.rate = Some(RateStage::for_window(
+                    self.ratio,
+                    self.out_count,
+                    self.window.rate as f64,
+                    self.window.stop_hz,
+                ));
             }
             None => {}
         }
@@ -1023,5 +1148,191 @@ mod tests {
             assert!((out - 12_000.0).abs() < 1e-6, "fs {fs}: {out}");
             assert!(fs / d >= MIN_INTERMEDIATE_HZ || d == 1);
         }
+    }
+
+    /// The 12 kHz output, bit for bit, on a fixed IQ (three tones in deterministic noise) at three rates, with and without a rate
+    /// offset: FNV-1a over the f32 bits, taken on the chain as it was before the 8 kHz window was added (2026-12-05). **Fails if** a
+    /// change to the shared chain moves any 12 kHz filter, the NCO, the delay dropped or the shift-up.
+    /// [`twelve_khz_output_unchanged`]'s digests: (Fs, rate offset ppm, samples out, FNV-1a), measured 2026-12-05 before the 8 kHz window.
+    const DIGESTS: [(u32, f64, usize, u64); 4] = [
+        (48_000, 0.0, 0x8c1c, 0xaabe_a9ac_5238_6c16),
+        (184_375, 0.0, 0x8c1c, 0x57de_57de_3cbf_a9d7),
+        (768_000, 0.0, 0x8c1b, 0x3f29_607b_b309_7835),
+        (184_375, 37.0, 0x8c12, 0x1b58_8775_f478_9293),
+    ];
+
+    #[test]
+    fn twelve_khz_output_unchanged() {
+        let mut got = Vec::new();
+        for (fs, ppm) in [
+            (48_000u32, 0.0),
+            (184_375, 0.0),
+            (768_000, 0.0),
+            (184_375, 37.0),
+        ] {
+            let dial = 7_074_000.0;
+            let center = dial + fs as f64 / 8.0;
+            let n = fs as usize * 3;
+            let mut seed = 0x2545_f491_4f6c_dd1du64;
+            let mut iq = Vec::with_capacity(2 * n);
+            for k in 0..n {
+                let (mut i, mut q) = (0.0f64, 0.0f64);
+                for (f, a) in [
+                    (dial + 700.0, 0.3),
+                    (dial + 1_500.5, 0.2),
+                    (dial + 2_950.0, 0.1),
+                ] {
+                    let ph = TAU * (f - center) * k as f64 / fs as f64;
+                    i += a * ph.cos();
+                    q += a * ph.sin();
+                }
+                for v in [&mut i, &mut q] {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 7;
+                    seed ^= seed << 17;
+                    *v += ((seed >> 11) as f64 / (1u64 << 53) as f64 - 0.5) * 0.05;
+                }
+                iq.push(i as f32);
+                iq.push(q as f32);
+            }
+            let mut fe = IqToAudio::new(stream(fs, center), dial).unwrap();
+            if ppm != 0.0 {
+                fe.set_rate_offset_ppm(ppm);
+            }
+            let mut out = Vec::new();
+            for block in iq.chunks(2 * 4_321) {
+                fe.push_cf32(block, &mut out);
+            }
+            let mut h = 0xcbf2_9ce4_8422_2325u64;
+            for v in &out {
+                for b in v.to_bits().to_le_bytes() {
+                    h ^= b as u64;
+                    h = h.wrapping_mul(0x0000_0100_0000_01b3);
+                }
+            }
+            got.push((fs, ppm, out.len(), h));
+        }
+        let want: [(u32, f64, usize, u64); 4] = DIGESTS;
+        assert_eq!(got, want.to_vec(), "the 12 kHz output moved: {got:x?}");
+    }
+
+    /// The 8 kHz output of a tone: amplitude, and frequency from the phase of the steady tail (fit over the tail's last second).
+    fn tone_at_8k(fs: u32, audio_hz: f64, ppm: f64) -> (f32, f64, Vec<f32>) {
+        let center = 14_200_000.0;
+        let dial = center + fs as f64 / 8.0;
+        let mut fe =
+            IqToAudio::with_audio_rate(stream(fs, center), dial, AudioRate::Hz8000).unwrap();
+        // the samples are taken at fs (1 + eps): the tone's phase steps by its true frequency over fs (1 + eps)
+        let eps = ppm * 1e-6;
+        let n = fs as usize * 3;
+        let mut iq = Vec::with_capacity(2 * n);
+        for k in 0..n {
+            let ph = TAU * (dial + audio_hz - center) * k as f64 / (fs as f64 * (1.0 + eps));
+            iq.push(0.5 * ph.cos() as f32);
+            iq.push(0.5 * ph.sin() as f32);
+        }
+        if ppm != 0.0 {
+            fe.set_rate_offset_ppm(ppm);
+        }
+        let mut out = Vec::new();
+        for block in iq.chunks(2 * 3_001) {
+            fe.push_cf32(block, &mut out);
+        }
+        assert_eq!(fe.audio_rate(), AudioRate::Hz8000);
+        let tail = &out[out.len() - 8_000..];
+        let a = rms(tail) * core::f32::consts::SQRT_2;
+        // frequency: the phase advance of the tone between the two halves of the tail
+        let base = out.len() - 8_000;
+        let (h1, h2) = tail.split_at(4_000);
+        let phase = |part: &[f32], start: usize| {
+            let (mut re, mut im) = (0.0f64, 0.0f64);
+            for (j, &v) in part.iter().enumerate() {
+                let ph = TAU * audio_hz * (start + j) as f64 / 8_000.0;
+                re += v as f64 * ph.cos();
+                im -= v as f64 * ph.sin();
+            }
+            im.atan2(re)
+        };
+        let d = phase(h2, base + 4_000) - phase(h1, base);
+        let d = (d + core::f64::consts::PI).rem_euclid(TAU) - core::f64::consts::PI;
+        // the phase drift over 0.5 s is the frequency error
+        (a, audio_hz + d / TAU / 0.5, out)
+    }
+
+    /// An analytic tone at dial + 1500 Hz comes out of the 8 kHz chain as a 1500 Hz real tone of its amplitude, at every rate.
+    /// **Fails if** the window's centre or the shift back up is wrong (the tone lands at 500 or 2 500 Hz), or the gain moves.
+    #[test]
+    fn eight_khz_tone_level_and_frequency() {
+        for fs in [48_000u32, 96_000, 192_000, 184_375, 768_000] {
+            let (a, f, _) = tone_at_8k(fs, 1_500.0, 0.0);
+            assert!((a - 0.5).abs() < 0.02, "fs {fs}: amplitude {a}");
+            assert!((f - 1_500.0).abs() < 0.05, "fs {fs}: frequency {f}");
+        }
+    }
+
+    /// What lies outside the 8 kHz window: the other sideband (audio -500 Hz), and audio 4 500 and 6 000 Hz (past its stop edge and
+    /// past the 8 kHz Nyquist): each at least 110 dB down. **Fails if** the cascade, the resampler or the sharp filter keeps the
+    /// 12 kHz window's edges at 8 kHz.
+    #[test]
+    fn eight_khz_rejects_the_other_sideband_and_what_is_above() {
+        for fs in [48_000u32, 184_375, 768_000] {
+            for f in [-500.0, 4_500.0, 6_000.0] {
+                let (_, _, out) = tone_at_8k(fs, f, 0.0);
+                let tail = &out[out.len() - 8_000..];
+                let db = 20.0
+                    * ((rms(tail) * core::f32::consts::SQRT_2) / 0.5)
+                        .max(1e-12)
+                        .log10();
+                assert!(db < -110.0, "fs {fs}: audio {f} Hz at {db:.1} dB");
+            }
+        }
+    }
+
+    /// Audio index 0 is IQ sample 0 at 8 kHz as at 12 kHz: a tone's phase at the 8 kHz output equals its phase at the 12 kHz
+    /// output at the same instant (8 kHz index k is 12 kHz index 1.5 k). **Fails if** the 8 kHz resampler's group delay is not
+    /// dropped, or dropped in 12 kHz samples (every DT would move).
+    #[test]
+    fn eight_khz_index_zero_is_iq_sample_zero() {
+        for fs in [48_000u32, 184_375, 768_000] {
+            let center = 14_200_000.0;
+            let dial = center + fs as f64 / 8.0;
+            let n = fs as usize * 2;
+            let iq = tone_iq(fs, center, dial + 1_234.0, n, 0.5);
+            let mut a8 = Vec::new();
+            let mut a12 = Vec::new();
+            IqToAudio::with_audio_rate(stream(fs, center), dial, AudioRate::Hz8000)
+                .unwrap()
+                .push_cf32(&iq, &mut a8);
+            IqToAudio::new(stream(fs, center), dial)
+                .unwrap()
+                .push_cf32(&iq, &mut a12);
+            // the phase of the 1 234 Hz tone over the same stretch of time, each from its own samples
+            let phase = |x: &[f32], rate: f64, from_s: f64, len_s: f64| {
+                let (a, b) = ((from_s * rate) as usize, ((from_s + len_s) * rate) as usize);
+                let (mut re, mut im) = (0.0f64, 0.0f64);
+                for (j, &v) in x[a..b].iter().enumerate() {
+                    let ph = TAU * 1_234.0 * (a + j) as f64 / rate;
+                    re += v as f64 * ph.cos();
+                    im -= v as f64 * ph.sin();
+                }
+                im.atan2(re)
+            };
+            let d = phase(&a8, 8_000.0, 1.0, 0.5) - phase(&a12, 12_000.0, 1.0, 0.5);
+            let turns = ((d + core::f64::consts::PI).rem_euclid(TAU) - core::f64::consts::PI) / TAU;
+            assert!(
+                turns.abs() < 0.02,
+                "fs {fs}: 8 kHz {turns:+.4} turn off the 12 kHz output"
+            );
+        }
+    }
+
+    /// A source 500 ppm off its nominal rate, at 8 kHz: with the offset given, the tone is back at 1 500 Hz. **Fails if** the rate
+    /// stage is not built or not applied at 8 kHz (measured with it never built: the tone 0.25 Hz off, the NCO's retune having taken
+    /// out the dial's share of the offset).
+    #[test]
+    fn eight_khz_follows_a_rate_offset() {
+        let (a, f, _) = tone_at_8k(184_375, 1_500.0, 500.0);
+        assert!((a - 0.5).abs() < 0.02, "amplitude {a}");
+        assert!((f - 1_500.0).abs() < 0.05, "frequency {f}");
     }
 }

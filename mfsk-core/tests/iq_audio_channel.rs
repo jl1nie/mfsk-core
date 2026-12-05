@@ -180,3 +180,97 @@ fn jtty_through_an_audio_channel() {
     assert_eq!(done.calls, ["JA1ABC", "K1ABC"], "{}", done.text);
     assert!((done.f1_hz - 1500.0).abs() < 3.0, "{}", done.f1_hz);
 }
+
+/// An 8 kHz audio channel (`add_audio_channel_at(.., AudioRate::Hz8000)`) is the front end's 8 kHz output, sample for sample, with its indices
+/// and UTC counted at 8 kHz; after a hole of half a second its next run starts 4 000 samples on. **Fails if** the receiver builds it at
+/// 12 kHz, counts its indices at 12 kHz (the hole would read 6 000), or `utc_of_audio_at` takes another rate.
+#[test]
+fn an_eight_khz_audio_channel_counts_at_eight_khz() {
+    use mfsk_core::iq::{AudioRate, IqToAudio};
+    let mut r = rx();
+    let ch = r.add_audio_channel_at(DIAL, AudioRate::Hz8000).unwrap();
+    assert_eq!(r.audio_rate(ch), Some(AudioRate::Hz8000));
+    r.set_time(T0_NS, 0);
+    let iq = noise(FS as usize);
+    let mut slots = Vec::new();
+    r.push_cf32(&iq, &mut slots);
+    let mut got = Vec::new();
+    assert_eq!(r.take_audio_from(ch, &mut got), Some(0));
+    let mut want = Vec::new();
+    IqToAudio::with_audio_rate(
+        IqStream::new(FS, CENTER, IqSampleFormat::Cf32),
+        DIAL,
+        AudioRate::Hz8000,
+    )
+    .unwrap()
+    .push_cf32(&iq, &mut want);
+    assert_eq!(got, want, "the channel's audio is the 8 kHz front end's");
+    let end = got.len() as u64;
+    r.gap(FS as u64 / 2);
+    r.push_cf32(&iq, &mut slots);
+    let mut next = Vec::new();
+    let k = r.take_audio_from(ch, &mut next).unwrap();
+    assert_eq!(
+        k,
+        FS as u64 * 3 / 2 * 8_000 / FS as u64,
+        "1.5 s of IQ in, at 8 kHz"
+    );
+    assert!(k > end);
+    assert_eq!(
+        r.utc_of_audio_at(k, AudioRate::Hz8000),
+        Some(T0_NS + 1_500_000_000),
+        "index 12 000 at 8 kHz is 1.5 s"
+    );
+}
+
+/// The filter bank puts out 12 kHz only: an 8 kHz audio channel on the `Pfb` path is refused, not handed 12 kHz audio. **Fails if** the
+/// bank takes the channel.
+#[test]
+fn the_bank_refuses_an_eight_khz_audio_channel() {
+    use mfsk_core::iq::{AudioRate, Channelizer, IqError};
+    let mut r = IqReceiver::with_channelizer(
+        IqStream::new(192_000, CENTER, IqSampleFormat::Cf32),
+        Channelizer::Pfb,
+    )
+    .unwrap();
+    assert_eq!(
+        r.add_audio_channel_at(DIAL, AudioRate::Hz8000),
+        Err(IqError::AudioRateOnBank)
+    );
+    assert!(
+        r.add_audio_channel(DIAL).is_ok(),
+        "12 kHz still goes on the bank"
+    );
+}
+
+/// After a retune the 8 kHz channel is rebuilt at 8 kHz: a tone at dial + 1 500 Hz still comes out at 1 500 Hz of 8 kHz audio. **Fails if**
+/// the retune rebuilds the front end at 12 kHz (seen: the tone read 1 000 Hz, 12 kHz audio counted as 8 kHz).
+#[test]
+fn a_retune_keeps_the_eight_khz_rate() {
+    use mfsk_core::iq::AudioRate;
+    let mut r = rx();
+    let ch = r.add_audio_channel_at(DIAL, AudioRate::Hz8000).unwrap();
+    let new_center = CENTER + 1_000.0;
+    let report = r.retune(new_center);
+    assert!(report.paused.is_empty(), "{report:?}");
+    let n = 2 * FS as usize;
+    let mut iq = Vec::with_capacity(2 * n);
+    for k in 0..n {
+        let ph = std::f64::consts::TAU * (DIAL + 1_500.0 - new_center) * k as f64 / FS as f64;
+        iq.push(0.5 * ph.cos() as f32);
+        iq.push(0.5 * ph.sin() as f32);
+    }
+    let mut slots = Vec::new();
+    r.push_cf32(&iq, &mut slots);
+    let mut a = Vec::new();
+    while r.take_audio_from(ch, &mut a).is_some() {}
+    let tail = &a[a.len() - 8_000..];
+    let crossings = tail
+        .windows(2)
+        .filter(|w| w[0] < 0.0 && w[1] >= 0.0)
+        .count();
+    assert!(
+        (1_499..=1_501).contains(&crossings),
+        "{crossings} Hz of 8 kHz audio"
+    );
+}
