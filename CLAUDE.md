@@ -54,7 +54,7 @@ The library's single version is `workspace.package.version` in the root `Cargo.t
   protocol building / building blocks, `LIBRARY.md` §4) for application builders and for people building their own protocols.
 - Adding a protocol: implement the traits (ModulationParams → FrameLayout → Protocol), feature-gate it, fill every
   test cell in §4. Steps: `CONTRIBUTING.md` "Adding a new protocol".
-- **Feature traps:** `fixed-point` = `cells-flow` (the cells flows, additive: `full,cells-flow` keeps every function and result of `full` and has the faithful pipeline as the host's beside them; the whole suite runs that way in pre-push and CI); `old-s3-flow` is **deprecated** and **not additive** (the boards' old flow: the `u16` spectrogram and, at 8 kHz, other windows and another search in `coarse_sync_gated` / `decode_block_low_mem` / the Goertzel; implies `nstep-half`), and a board names it beside `fixed-point`; `wspr-ddc` and `wspr-ddc-cascade` are mutually exclusive;
+- **Feature traps:** `fixed-point` = `cells-flow` (the cells flows, additive: `full,cells-flow` keeps every function and result of `full` and has the faithful pipeline as the host's beside them; the whole suite runs that way in CI, and in pre-push with `PREPUSH_FULL=1`); `old-s3-flow` is **deprecated** and **not additive** (the boards' old flow: the `u16` spectrogram and, at 8 kHz, other windows and another search in `coarse_sync_gated` / `decode_block_low_mem` / the Goertzel; implies `nstep-half`), and a board names it beside `fixed-point`; `wspr-ddc` and `wspr-ddc-cascade` are mutually exclusive;
   `internal-testing` is required for whole-crate commands (without it clippy shows `E0603`, not your regression).
 - **Deliberately not ported** (read the record, don't re-derive): SuperFox (#436, code table licensed for WSJT-X
   only), FT2 (#437), WS's 77-bit extension (#568). Something tempting outside WSJT-X: check
@@ -87,27 +87,28 @@ Tests are organised by the **property asserted**, not location.
 Commands:
 
 ```sh
-bash scripts/install-hooks.sh     # core.hooksPath → .githooks (pre-commit AND pre-push)
+bash scripts/install-hooks.sh     # core.hooksPath → .githooks (pre-commit AND pre-push), SSH keepalive for pushes
 # merge gate (tiers A+B, ~90 s):
 MFSK_REQUIRE_CORPUS=1 cargo test -p mfsk-core --features full,internal-testing --release
-# "is it green?" — pre-push, the gate, the gate again on a clean checkout of HEAD, skimmer, embedded.
+# "is it green?" — the lint, the gate on a clean checkout of HEAD, skimmer, embedded (`--all`: also what CI runs).
 # Not a routine step (see "When to run what" below); its LAST line is `VERIFY PASS` / `VERIFY FAIL: <stage>`:
 scripts/verify.sh
 scripts/ci-wait.sh --need 'Kotlin|Swift'   # after a push: CI for HEAD, one last line `CI PASS` / `CI FAIL: …`
 ```
 
-- **Scope**: every gate runs only what the changed paths need (`scripts/scope.sh`; docs / bindings / GUI / embedded-only changes compile nothing on the host). Nothing runs twice: `pre-commit` stamps the tree it linted, `pre-push` skips fmt/clippy/rustdoc for that tree, `scripts/verify.sh` stamps a commit it passed and the push hook then skips its gate; the merge gate runs once, on a clean checkout of HEAD (`--tree` adds the working tree). `PRECOMMIT_FULL=1` / `PREPUSH_LINT=1` / `verify.sh --all` force everything.
+- **Scope**: every gate runs only what the changed paths need (`scripts/scope.sh`; docs / bindings / GUI / embedded-only changes compile nothing on the host). Nothing runs twice: `pre-commit` stamps the tree it linted, `pre-push` skips fmt/clippy/rustdoc for that tree, `scripts/verify.sh` (`passed-<sha>`) and the push hook itself (`pushed-<sha>`) stamp a commit they passed and a later push of it skips the gate (a retried push reruns nothing); in `verify.sh` the merge gate runs once, on a clean checkout of HEAD (`--tree` adds the working tree). `PRECOMMIT_FULL=1` / `PREPUSH_LINT=1` / `PREPUSH_FULL=1` / `verify.sh --all` force everything.
 - **When to run what** (the hooks already run the whole check; do not spend the machine on it twice):
   - **While working**: only the tests that cover the change (`--test <binary>`, a host model, one example). Not the merge gate, not `verify.sh`.
-  - **Commit / push**: the hooks run fmt / clippy / rustdoc and the gate / feature matrix. Do not run them by hand before.
+  - **Commit / push**: the hooks run fmt / clippy / rustdoc and the merge gate. Do not run them by hand before. CI runs the rest after the push (`ci-wait.sh`).
   - **`verify.sh`** only adds the gate on a clean checkout of HEAD (a test reading a gitignored corpus) and the skimmer / embedded builds. Run it only
     when that matters (new test data, embedded paths) or when asked: **after committing, once, without `--tree`, before the push and never beside it** (it
     stamps the commit, so the push hook skips the gate; on uncommitted work the stamp is lost, and beside a push both wait on cargo's build lock).
-  - `git push` opens its SSH connection before the hook runs; a long hook can leave it idle until it drops (`exit 141`, the remote not moved): check the
-    remote with `git ls-remote`, and push with `GIT_SSH_COMMAND="ssh -o ServerAliveInterval=30"`.
+  - `git push` opens its SSH connection before the hook runs; a long hook can leave it idle until it drops (`exit 141`, the remote not moved).
+    `install-hooks.sh` sets `core.sshCommand` with a keepalive; still check the remote with `git ls-remote` after a push that printed no ref update.
 - `pre-commit`: fmt, clippy `-D warnings -D clippy::perf` (`--features full,internal-testing`), rustdoc `-D warnings`.
-  `pre-push` (`scripts/pre-push-check.sh`): adds `-D clippy::perf`, the feature matrix (`scripts/feature-matrix.txt`, also ci.yml's list), the `mfsk-ffi` tests
-  (only when `mfsk-ffi*` or the gate itself changed; `release.yml` runs them too), FT8 fixed-point floors. The embedded-host hosttest is CI's only.
+  `pre-push` (`scripts/pre-push-check.sh`, light since #782): the pre-commit lint unless that tree is stamped, and for a library change the merge gate.
+  CI's only (on every push; locally with `PREPUSH_FULL=1`): the feature matrix (`scripts/feature-matrix.txt`), the `full,cells-ap` whole suite, the boards'
+  build (`scripts/boards-build-tests.sh`: fixed-point / `old-s3-flow` floors), the `mfsk-ffi` tests (`release.yml` too), the embedded-host hosttest.
 - Set `MFSK_REQUIRE_CORPUS=1` locally too, or a mis-resolved asset path silently skips. FST4 tests need `--release`.
 - **A test passes only if it passes on a clean checkout.** Generated corpora are `.gitignore`d (`embedded-poc/assets/*_sweep`):
   tier B reads vendored files or a signal synthesised in the test, never those. `scripts/verify.sh` runs the gate on a clean

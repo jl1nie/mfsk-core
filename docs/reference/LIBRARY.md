@@ -3100,7 +3100,7 @@ justified it. The summary here covers what a Rust host consumer needs;
 | `fst4w` | off | FST4W-120/300/900/1800 ZSTs, `Fst4wMessage`, `Ldpc240_74`, decode. Implies `fst4`; in `full`. Rows in the feature matrix: `fst4w` and `alloc fst4w fft-extern` |
 | `fst4` | off | FST4-15/30/60A/120/300/900/1800 ZSTs, decode. **Not host-only** — routes entirely through the backend-agnostic engine and type-checks clean under `alloc,fst4,fft-extern` (issue #306) |
 | `wspr` | off | WSPR ZST, decode, synth, spectrogram search |
-| `jt9` / `jt65` / `q65` | off | **Not host-only since #390** — no forced backend, and each type-checks clean under `alloc,<mode>,fft-extern` with no `std`/`rustfft` pulled in (one feature-matrix row each, in `ci.yml` and `scripts/pre-push-check.sh`). Decoders only; no embedded app uses them yet |
+| `jt9` / `jt65` / `q65` | off | **Not host-only since #390** — no forced backend, and each type-checks clean under `alloc,<mode>,fft-extern` with no `std`/`rustfft` pulled in (one feature-matrix row each, in `scripts/feature-matrix.txt`, which `ci.yml` builds). Decoders only; no embedded app uses them yet |
 | `msk144` | off | MSK144 — no `Protocol` ZST; own top-level driver |
 | `jtty` | off | JTTY — no `Protocol` ZST; the FFT-free modules (`source`, `crc`, `tbcc`, `tx`, `pack`, `trellis`, `correlate`, `ladder`, `subtract`) build anywhere, `dsp`, `rx` and `assemble` need a host FFT (`fft-rustfft` or `fft-extern`). Has `alloc,jtty` and `alloc,jtty,fft-extern` rows in the feature matrix |
 | `uvpacket` | off | applied non-WSJT example, 4 sub-mode ZSTs. Pulls in `fst4`, and **declares `std` explicitly** (it reaches for `std::f32::consts::PI`) |

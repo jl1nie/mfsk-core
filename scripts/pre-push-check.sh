@@ -1,28 +1,52 @@
 #!/usr/bin/env bash
-# Pre-push quality gate — mirrors what CI's rustfmt+clippy, rustdoc, and
-# feature-matrix jobs check.
-# Runs automatically as `.githooks/pre-push`; enable with
-#   git config core.hooksPath .githooks
-# (or `bash scripts/install-hooks.sh`, which sets exactly that).
-# Also safe to run by hand at any time.
+# Pre-push gate. Runs automatically as `.githooks/pre-push` (enable with `git config core.hooksPath .githooks`, or
+# `bash scripts/install-hooks.sh`, which sets exactly that); also safe to run by hand.
 #
-# The feature-matrix and rustdoc steps were added after PR #233 (2026-08)
-# shipped code that only compiled clean under `--features full` and
-# `--features full,internal-testing` — CI's per-protocol build matrix
-# (`--no-default-features` plus each single protocol feature) caught a
-# `dead_code` error and rustdoc caught broken intra-doc links that
-# neither `cargo fmt` nor `cargo clippy --features full,internal-testing`
-# ever exercised. `dead_code` in particular depends on which cfg'd items
-# are reachable for a *given* feature set — passing under one or two
-# combos says nothing about the rest of this crate's feature matrix.
+# Light by default (issue #782, 2026-12-07): what CI runs again after every push stays in CI. The hook used to build the
+# whole feature matrix, run the whole suite under `full,cells-ap`, the fixed-point suites and the mfsk-ffi tests on top of
+# the gate; it took long enough that `git push`'s SSH connection, opened before the hook runs, dropped while it ran, and the
+# push failed after `✓ pre-push checks passed` (exit 141, the remote unmoved; twice on 2026-12-06), then reran it all.
+#
+#   always                     fmt, clippy -D warnings -D clippy::perf, rustdoc (skipped when pre-commit stamped this tree)
+#   library paths changed      the merge gate: tiers A + B under `full,internal-testing`
+#   PREPUSH_FULL=1             also what CI runs on every push: the feature matrix (scripts/feature-matrix.txt, ci.yml's
+#                              `feature-matrix` job), the whole suite under `full,cells-ap` (`cells-flow is additive`), the
+#                              boards' build (scripts/boards-build-tests.sh), the mfsk-ffi tests (desktop, mobile)
+#
+# A pass with the gate run stamps `target/verify/pushed-<HEAD sha>`, as `scripts/verify.sh` stamps `passed-<sha>`:
+# `.githooks/pre-push` skips the gate for a stamped commit, so a push retried after a network failure does not rerun it.
+#
+# Switches (`.githooks/pre-push` sets the first two from the pushed paths, scripts/scope.sh; a by-hand run defaults to 1):
+#   PREPUSH_LIB=0    no library path changed: no gate, no library stages
+#   PREPUSH_FFI=0    no mfsk-ffi path changed: no mfsk-ffi tests (only run with PREPUSH_FULL=1 anyway)
+#   PREPUSH_GATE=0   skip the gate (scripts/verify.sh runs it on a clean checkout of HEAD instead)
+#   PREPUSH_LINT=1   force fmt / clippy / rustdoc even when the tree is stamped
+#   PREPUSH_FULL=1   everything above, as before #782 (also `scripts/verify.sh --all`)
+#
+# Why the feature matrix exists at all (PR #233, 2026-08): code that compiled clean only under `full` reached main; `dead_code`
+# depends on which cfg'd items a given feature set reaches, so one or two combos say nothing about the rest. CI's
+# `feature-matrix` job builds every row on every push and PR that touches the library; pre-commit checks the four rows that
+# have each broken a commit before.
 set -euo pipefail
 
-# Scope switches, set by `.githooks/pre-push` from the paths being pushed
-# (both default to 1, so a by-hand run is always the full gate):
-#   PREPUSH_MATRIX=0  skip the feature matrix and the fixed-point floors
-#   PREPUSH_FFI=0     skip the mfsk-ffi test suites
-PREPUSH_MATRIX="${PREPUSH_MATRIX:-1}"
+cd "$(git rev-parse --show-toplevel)"
+
+PREPUSH_LIB="${PREPUSH_LIB:-${PREPUSH_MATRIX:-1}}" # PREPUSH_MATRIX: the name before #782
 PREPUSH_FFI="${PREPUSH_FFI:-1}"
+PREPUSH_GATE="${PREPUSH_GATE:-$PREPUSH_LIB}"
+PREPUSH_FULL="${PREPUSH_FULL:-0}"
+[ "$PREPUSH_LIB" = 1 ] || PREPUSH_GATE=0
+
+# One line a stage and its time, so a slow push says where the time went.
+started=$SECONDS
+stage_name=""
+stage_start=$SECONDS
+stage() {
+  if [ -n "$stage_name" ]; then echo "  ($stage_name: $((SECONDS - stage_start)) s)"; fi
+  stage_name="$1"
+  stage_start=$SECONDS
+  [ -z "$1" ] || echo "► $1"
+}
 
 # fmt, clippy (-D warnings -D clippy::perf) and rustdoc were already run by `.githooks/pre-commit` on every
 # library commit, which stamps the tree it checked. If HEAD is clean and its tree carries that stamp, the
@@ -36,124 +60,69 @@ if [ "${PREPUSH_LINT:-auto}" = auto ]; then
   fi
 fi
 if [ "$PREPUSH_LINT" = 1 ]; then
-echo "► cargo fmt --check"
-cargo fmt --check
+  stage "cargo fmt --check"
+  cargo fmt --check
 
-echo "► cargo clippy (full features, tests)"
-cargo clippy --workspace --all-targets --features full,internal-testing --no-deps -- \
-  -D warnings -D clippy::perf
+  stage "cargo clippy (full features, tests)"
+  cargo clippy --workspace --all-targets --features full,internal-testing --no-deps -- \
+    -D warnings -D clippy::perf
 
-echo "► cargo doc (full features)"
-RUSTDOCFLAGS="-D warnings" cargo doc -p mfsk-core --no-deps --features full
+  stage "cargo doc (full features)"
+  RUSTDOCFLAGS="-D warnings" cargo doc -p mfsk-core --no-deps --features full
 else
   echo "► fmt, clippy, rustdoc: already passed on this tree at commit time (target/verify/lint-ok-*), skipped"
 fi
 
-if [ "$PREPUSH_MATRIX" = 1 ]; then
-echo "► feature matrix (scripts/feature-matrix.txt, the list ci.yml's feature-matrix job builds too)"
-# One list for both (2026-12-02): each used to have its own, and `msk144` and `wspr wspr-pass2-topn instrument` were CI's only.
-# Not `mapfile` (macOS ships bash 3.2); `""` is the row with no features.
-while IFS= read -r -u 3 features; do
-  case "$features" in "" | "#"*) continue ;; esac
-  [ "$features" = '""' ] && features=""
-  echo "  · [${features:-<none>}]"
-  if [ -z "$features" ]; then
-    RUSTFLAGS="-D warnings" cargo build -p mfsk-core --no-default-features --release
-  else
-    RUSTFLAGS="-D warnings" cargo build -p mfsk-core --no-default-features --features "$features" --release
+if [ "$PREPUSH_GATE" = 1 ]; then
+  stage "the merge gate: tiers A + B (full,internal-testing)"
+  MFSK_REQUIRE_CORPUS=1 cargo test -p mfsk-core --features full,internal-testing --release
+fi
+
+if [ "$PREPUSH_FULL" = 1 ] && [ "$PREPUSH_LIB" = 1 ]; then
+  stage "feature matrix (scripts/feature-matrix.txt, the list ci.yml's feature-matrix job builds too)"
+  # Not `mapfile` (macOS ships bash 3.2); `""` is the row with no features.
+  while IFS= read -r -u 3 features; do
+    case "$features" in "" | "#"*) continue ;; esac
+    [ "$features" = '""' ] && features=""
+    echo "  · [${features:-<none>}]"
+    if [ -z "$features" ]; then
+      RUSTFLAGS="-D warnings" cargo build -p mfsk-core --no-default-features --release
+    else
+      RUSTFLAGS="-D warnings" cargo build -p mfsk-core --no-default-features --features "$features" --release
+    fi
+  done 3<scripts/feature-matrix.txt
+
+  # `cells-flow` is additive: the WHOLE suite with it (and `cells-ap`, which implies it) added; CI's
+  # `cells-flow is additive — the whole suite` job is the same line (a reviewer found, 2026-12-01, that a selected list
+  # let a public 8 kHz entry change under the feature).
+  stage "the whole suite beside the cells flows (full,cells-ap,internal-testing)"
+  RUSTFLAGS="-D warnings" MFSK_REQUIRE_CORPUS=1 cargo test -p mfsk-core --release --no-default-features \
+    --features full,cells-ap,internal-testing --no-fail-fast
+
+  stage "the boards' build (scripts/boards-build-tests.sh)"
+  bash scripts/boards-build-tests.sh
+fi
+
+if [ "$PREPUSH_FULL" = 1 ] && [ "$PREPUSH_FFI" = 1 ]; then
+  # `desktop` is the default; `mobile` drops rayon and serde. **Tested, not merely built**: `mfsk_runtime_configure`
+  # reports UNSUPPORTED on a build with no thread pool, and a test asserting only the `parallel` half compiled under
+  # `mobile` and failed at run time (a red CI run, 2026-09-13). CI's `ffi` job and `release.yml` run both.
+  stage "mfsk-ffi tests (desktop, mobile)"
+  for ffi_features in "desktop" "mobile"; do
+    echo "  · [$ffi_features]"
+    RUSTFLAGS="-D warnings" cargo test -p mfsk-ffi --release \
+      --no-default-features --features "$ffi_features"
+  done
+fi
+stage ""
+
+# The gate passed on HEAD's tree: stamp the commit (tracked changes the gate covers would void it, as in scripts/verify.sh).
+if [ "$PREPUSH_GATE" = 1 ]; then
+  dirty="$(git diff --name-only HEAD)"
+  if [ -z "$dirty" ] || ! scripts/scope.sh <<<"$dirty" | grep -qv '=0$'; then
+    mkdir -p target/verify
+    : >"target/verify/pushed-$(git rev-parse HEAD)"
   fi
-done 3<"$(dirname "$0")/feature-matrix.txt"
-
 fi
 
-if [ "$PREPUSH_FFI" = 1 ]; then
-echo "► mfsk-ffi feature combinations"
-# `desktop` is the default; `mobile` drops rayon and serde.
-#
-# **Tested, not merely built** — that distinction cost a red CI run on
-# 2026-09-13. `mfsk_runtime_configure` correctly reports UNSUPPORTED on
-# a build with no thread pool, and the test asserting it asserted only
-# the `parallel` half; it compiled fine under `mobile` and failed at
-# run time. CI runs this suite under both feature sets, so a local gate
-# that only builds them is a gate that reports green on exactly the
-# combinations it is there to cover.
-for ffi_features in "desktop" "mobile"; do
-  echo "  · [$ffi_features]"
-  RUSTFLAGS="-D warnings" cargo test -p mfsk-ffi --release \
-    --no-default-features --features "$ffi_features"
-done
-
-fi
-
-if [ "$PREPUSH_MATRIX" = 1 ]; then
-echo "► FT8 recall floors under the boards' build: fixed-point + old-s3-flow (issue #359)"
-# `fixed-point` implies `nstep-half` and is the numeric path every
-# embedded build ships, but nothing routine ran it: the merge gate is
-# `full,internal-testing`, so this drifted silently for three weeks
-# (#280's lag window) before anyone measured it. Scoped to the FT8
-# recall-floor tests, not the whole crate — a few seconds, not another
-# full `cargo test`.
-#
-# `-D warnings` here too, since 2026-09-21. It used to be left off
-# because the no-std arm below emitted 32 `unused import:
-# num_traits::Float` warnings: those imports are needed when nothing in
-# the graph links std, and the dev-only `rustfft` does, which makes
-# f32's own methods visible and the trait unused. Each site now says so
-# with an `allow`.
-RUSTFLAGS="-D warnings" MFSK_REQUIRE_CORPUS=1 cargo test -p mfsk-core --release --no-default-features \
-  --features full,fixed-point,old-s3-flow,internal-testing \
-  --test ft8_qso3_apoff_recall \
-  --test ft8_qso3_apon_recall \
-  --test ft8_decode_block_real_qso \
-  --test ft8_rate_8k \
-  --test cells_flow_host_reference \
-  --test cells_flow_accuracy \
-  --test cells_worker_reuse \
-  --test cells_ap \
-  --test cells_backend_parity \
-  --test ft4_cells \
-  --test ft4_cells_alloc
-# S3 of `docs/notes/FIXED_POINT_DECOUPLING_PLAN.md`: the faithful pipeline has WSJT-X's xsnr2 SNR and gate under `fixed-point`. T1 (`ft8_real_recordings_vs_jt9`) still fails
-# 12 of 24 there (the half-step search and class C: S5), so no whole-file gate exists yet; the 12 that pass are run by name, and nine of them failed before S3 (eight on
-# the SNR tolerance, `websdr_test11` on a phantom the gate drops): put `not(feature = "fixed-point")` back on `decode.rs`'s xsnr2 sites and this fails. Whole-file at the end of S5.
-RUSTFLAGS="-D warnings" MFSK_REQUIRE_CORPUS=1 cargo test -p mfsk-core --release --no-default-features \
-  --features full,fixed-point,old-s3-flow,internal-testing --test ft8_real_recordings_vs_jt9 -- --exact \
-  recording_191111_110130_matches_jt9 \
-  recording_191111_110145_matches_jt9 \
-  recording_191111_110200_matches_jt9 \
-  recording_191111_110215_matches_jt9 \
-  recording_191111_110615_matches_jt9 \
-  recording_191111_110630_matches_jt9 \
-  recording_websdr_test11_matches_jt9 \
-  recording_websdr_test12_matches_jt9 \
-  recording_websdr_test7_matches_jt9 \
-  recording_websdr_test8_matches_jt9 \
-  recording_websdr_test9_matches_jt9 \
-  the_fixture_is_the_22_recordings
-# `cells-flow` is additive (S5; a reviewer found, 2026-12-01, that a selected list let a public 8 kHz entry change under the feature): the WHOLE suite with it added.
-# Every test that passes under `full` must pass beside the cells flows; T1 passes whole there (24 of 24: the faithful pipeline is the host's) and the cells
-# flows' tests run on top. CI runs the same (`cells-flow is additive — the whole suite`). With `cells-ap` (which implies `cells-flow`), so the AP rung's
-# tests (`cells_ap`) run too; `cells-flow` without it is the feature matrix's `alloc ft8 ft4 fft-extern cells-flow` row.
-RUSTFLAGS="-D warnings" MFSK_REQUIRE_CORPUS=1 cargo test -p mfsk-core --release --no-default-features \
-  --features full,cells-ap,internal-testing --no-fail-fast
-# The old S3 flow's *unit* tests (`--lib`: `coarse_lib`'s `carrier_scores_are_the_scores_at_every_position`, the cells flow's) exist only under `old-s3-flow`,
-# which no CI job runs with `--lib`; this is where they run (the cells flows' unit tests run in the whole-suite line above).
-RUSTFLAGS="-D warnings" MFSK_REQUIRE_CORPUS=1 cargo test -p mfsk-core --release --no-default-features \
-  --features full,fixed-point,old-s3-flow,internal-testing --lib
-# `hash-table-small` (the boards' callsign table: one LRU of `CallsignHashTable::with_capacity22`'s size) is built by the feature matrix but its unit tests ran
-# nowhere (a reviewer, 2026-12-06): the table's tests under the feature, a second.
-RUSTFLAGS="-D warnings" cargo test -p mfsk-core --release --features full,hash-table-small,internal-testing --lib hash_table
-# The `not(fft-rustfft)` sibling: the driver that actually ships
-# (`decode_block_multipass` has two `#[cfg]`-gated bodies split on
-# that flag — see `ft8_embedded_driver_recall.rs`'s module doc).
-# `ft8_decode_block_streaming` stays out of this line: it has no
-# `fixed-point` i16 FFT shim of its own and isn't fixed-point-specific
-# (streaming-vs-batch consistency, unaffected by numeric path).
-RUSTFLAGS="-D warnings" MFSK_REQUIRE_CORPUS=1 cargo test -p mfsk-core --release --no-default-features \
-  --features alloc,ft8,fft-extern,fixed-point,old-s3-flow,internal-testing \
-  --test ft8_embedded_driver_recall
-# `hosttest/embedded-host` (the embedded profile's host tests, ~90 s fixed-point) is CI's only since 2026-12-02: ci.yml's
-# `embedded-host-hosttest` job runs it, f32 and fixed-point. It guards the library on the boards' numeric path, not a hook's job.
-fi
-
-echo "✓ pre-push checks passed"
+echo "✓ pre-push checks passed ($((SECONDS - started)) s)"

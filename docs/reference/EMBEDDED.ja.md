@@ -148,9 +148,9 @@ WSPR は全く別経路で組込に到達した（詳細は後述）。上の表
 [^xbuild]: RP2350 の2行は退役した `mfsk-ffi-ft8` に対して検証したもので、
     0.11.0 でそれが削除されて以降**再確認していない**。現在ビルドされる
     のは `mfsk-core` 自身であり、この feature セットは
-    `scripts/pre-push-check.sh` のマトリクス（`alloc ft8 fft-extern` と
+    CI の feature matrix（`scripts/feature-matrix.txt` の `alloc ft8 fft-extern` と
     `alloc ft8 fft-extern fixed-point`）が push のたびに検査している —
-    ただしホストターゲットでのみ。この2つの ✅ は現在の実測ではなく
+    ただし RP2350 ターゲットではない。この2つの ✅ は現在の実測ではなく
     「動くはず」と読むこと。
 
 **ESP32 / ESP32-S3** (Xtensa LX6 / LX7) のみが実音源で end-to-end

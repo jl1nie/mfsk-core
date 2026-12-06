@@ -153,9 +153,9 @@ The `fft-extern` contract is *designed* to be target-portable, and the
 [^xbuild]: The two RP2350 rows were verified against the retired
     `mfsk-ffi-ft8` crate and have **not** been re-checked since it was
     removed in 0.11.0. `mfsk-core` itself is what builds now, and the
-    feature set is exercised on every push by
-    `scripts/pre-push-check.sh`'s matrix (`alloc ft8 fft-extern` and
-    `alloc ft8 fft-extern fixed-point`) — on the host target only.
+    feature set is exercised on every push by CI's feature matrix
+    (`scripts/feature-matrix.txt`: `alloc ft8 fft-extern` and
+    `alloc ft8 fft-extern fixed-point`) — not on an RP2350 target.
     Treat the two ✅s as "expected to work", not as a current
     measurement.
 

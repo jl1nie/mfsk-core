@@ -66,13 +66,24 @@ sits where it can break, once**; things not on crates.io are checked only when t
 | layer | what | not here |
 |---|---|---|
 | `pre-commit` | fmt, clippy, rustdoc, four minimal feature checks; the changelog copy equals the root one | tests |
-| `pre-push` | the feature matrix (`scripts/feature-matrix.txt`, **the same list CI builds**), the FT8 fixed-point floors, the `mfsk-ffi` tests only when `mfsk-ffi*` or the gate changed | the embedded-host hosttest (CI's) |
-| `scripts/verify.sh` | the merge gate on a clean checkout of HEAD, skimmer tests, `cargo check` of the embedded crates | |
+| `pre-push` | the pre-commit lint unless pre-commit stamped the tree; for a library change the merge gate (tiers A + B, `full,internal-testing`); stamps the commit (`target/verify/pushed-<sha>`) | what CI runs on every push (below; `PREPUSH_FULL=1` runs it locally) |
+| `scripts/verify.sh` | the merge gate on a clean checkout of HEAD, skimmer tests, `cargo check` of the embedded crates (`--all`: also pre-push's full stages) | |
 | CI, every push | everything below (a push runs every job: the release gate reads the push run) | |
 | CI, pull request | by path: library (`src`), apps (`apps`), ABI and bindings (`bindings`), hosttest | skimmer installers |
 | `toolchain-canary.yml` | Monday (stable, beta), and when `rust-toolchain.toml` changes; by hand for vectoriser-sensitive code | every push (its 14 red push runs were the repo's own tier A+B failing, not a compiler) |
 | `release.yml` | CI on the tag's tree (or the same tree's PR run), tag and changelog copy, `cargo test -p mfsk-ffi` (desktop, mobile), the FFI binaries on every platform, the publish, **then** the GitHub release, then crates.io / docs.rs confirmation | |
 | `skimmer-release.yml` | the skimmer's installers (Windows, macOS), on its own tag or by hand | pull requests |
+
+**The light pre-push (2026-12-07, issue #782).** The hook used to build the feature matrix, run the whole suite under `full,cells-ap`,
+the fixed-point / `old-s3-flow` suites and (for `mfsk-ffi` changes) the FFI tests, all of which CI runs again on the push. `git push` opens
+its SSH connection before the hook runs; the hook ran long enough that the connection dropped and the push failed after
+`✓ pre-push checks passed` (exit 141, the remote unmoved; twice on 2026-12-06), and the retry reran everything (the hook stamped
+nothing). Now: the hook runs the lint and the merge gate; those stages move to CI only (the boards' build, which CI never ran, is its
+own CI suite, `Test (the boards' build — fixed-point, old-s3-flow)`, from `scripts/boards-build-tests.sh`); the hook stamps the commit it
+passed; `install-hooks.sh` sets `core.sshCommand` with a 30 s keepalive. The cost accepted: a feature-row `dead_code` or a fixed-point
+regression now shows on CI after the push, not before it (pre-commit still checks the four rows that have broken a commit). The old
+hook's stages, timed once (`scripts/pre-push-check.sh` as of 07a49dbb, `PREPUSH_LINT=1`, a 4-core cloud container, cargo cache cold):
+see the table in issue #782's closing comment and the CHANGELOG entry.
 
 What is not checked where, and accepted: a library change that leaves the C ABI building but shifts its run-time behaviour shows at the
 release (the ABI tests run there), not on a push. `mfsk-serve` follows `main`, so its tests run on every push.
@@ -101,17 +112,16 @@ up.)
   -D warnings`, and `RUSTDOCFLAGS="-D warnings" cargo doc -p mfsk-core
   --features full --no-deps`. The rustdoc step is there because broken
   intra-doc links block CI's `docs` job and pollute docs.rs.
-- `scripts/pre-push-check.sh` — adds `-D clippy::perf` and the
-  **feature matrix** (`FEATURE_MATRIX` in that script is the list — read
-  it rather than this file: `--no-default-features` alone, each protocol
-  feature, the `alloc …` / `fft-extern` / `fixed-point` embedded rows,
-  `full`. `ci.yml`'s `feature-matrix` job is the counterpart and is not
-  identical: it also builds `msk144` and `wspr wspr-pass2-topn`), then
-  `mfsk-ffi`'s tests under both its feature sets and the FT8 fixed-point
-  recall floors. This exists because PR #233 shipped code that compiled only under
-  `full` — `dead_code` reachability depends on which cfg'd items a given
-  feature set exposes, so passing one or two combos proves nothing about
-  the rest.
+- `scripts/pre-push-check.sh` — the lint above when the tree is not
+  stamped, and for a library change the merge gate. `PREPUSH_FULL=1` adds
+  what CI runs on every push: the **feature matrix**
+  (`scripts/feature-matrix.txt`, the list `ci.yml`'s `feature-matrix` job
+  builds), the whole suite under `full,cells-ap`, the boards' build
+  (`scripts/boards-build-tests.sh`) and `mfsk-ffi`'s tests under both its
+  feature sets. The matrix exists because PR #233 shipped code that
+  compiled only under `full` — `dead_code` reachability depends on which
+  cfg'd items a given feature set exposes, so passing one or two combos
+  proves nothing about the rest.
 
 CI (`ci.yml`) then runs: `changes` (a path filter that decides which sweep
 suites are relevant), `lint`, `test` (the tier matrix — see below),

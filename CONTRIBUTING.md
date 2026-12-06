@@ -18,15 +18,18 @@ pushes match what CI will check:
 
 - `pre-commit` — `cargo fmt --check` + `cargo clippy --workspace
   --all-targets -- -D warnings` + rustdoc.
-- `pre-push` — the above plus `-D clippy::perf` and the feature matrix
+- `pre-push` — the above (skipped when pre-commit already checked the
+  tree) and, for a library change, the tier A+B merge gate
   (`scripts/pre-push-check.sh`, also runnable by hand). Skipped when
-  the push is deletions only.
+  the push is deletions only. The feature matrix, the `cells-ap` suite,
+  the boards' build and the FFI tests run in CI on every push
+  (`PREPUSH_FULL=1` runs them locally).
 
-The heavy test suite is CI-only to keep the hook fast. Run it locally
-before pushing anything non-trivial:
+The push hook runs the merge gate for a library change; to run it
+yourself while working:
 
 ```
-cargo test -p mfsk-core --features full --release
+MFSK_REQUIRE_CORPUS=1 cargo test -p mfsk-core --features full,internal-testing --release
 ```
 
 Runs ~150 tests in under a minute, including end-to-end synth → decode

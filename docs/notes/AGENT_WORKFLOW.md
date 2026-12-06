@@ -124,7 +124,7 @@ rule that matters is moved to a layer the harness executes:
 | default main model `opusplan` | `.claude/settings.json` `model` | yes at session start; a model picked explicitly (`/model`, `--model`, the session's model picker in the app) overrides it |
 | `runner` on Sonnet, `reviewer` on Opus | `model:` in `.claude/agents/*.md` | yes |
 | no `fork`, no `model` override on `runner` | PreToolUse hook on `Agent`: `.claude/hooks/agent-guard.sh` (denies the call) | yes |
-| fmt / clippy / rustdoc / feature matrix | `.githooks` pre-commit / pre-push | yes, once `scripts/install-hooks.sh` ran |
+| fmt / clippy / rustdoc / merge gate (feature matrix: CI) | `.githooks` pre-commit / pre-push | yes, once `scripts/install-hooks.sh` ran |
 | four minimal feature sets build under `-D warnings` when `mfsk-core/src` or its manifest is staged | `.githooks/pre-commit` (skip with `PRECOMMIT_MINCHECK=0`) | yes |
 | "is it green": one verdict line, honest exit status, a clean-checkout run of the gate | `scripts/verify.sh` | only when run: the author must read its last line (§8.1) |
 | "did CI pass", with the jobs that matter for the change named | `scripts/ci-wait.sh [sha] [--need REGEX]` | only when run (§8.1) |

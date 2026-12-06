@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Local fence before a push: everything `.githooks/pre-commit` checks,
-# plus `-D clippy::perf` and the feature matrix. The work lives in
-# `scripts/pre-push-check.sh`, which is also how to run it by hand.
+# Local fence before a push: what `.githooks/pre-commit` checks (skipped
+# when it stamped this tree) and, for a library change, the merge gate.
+# What CI runs again after the push stays in CI (issue #782). The work
+# lives in `scripts/pre-push-check.sh`, which is also how to run it by hand.
 #
 # Enabled by the same one-liner as the pre-commit hook — there is only
 # one, and this file is why:
@@ -64,30 +65,34 @@ fi
 # bindings, the Tauri GUI, wasm benches. An unknown base (e.g. the remote tip is not fetched) means the full gate.
 #
 #   nothing the gate covers        -> skip
-#   only ffi / hosttest / skimmer  -> fmt + clippy + doc (+ the mfsk-ffi tests if its own paths changed)
-#   mfsk-core, Cargo.*, toolchain, the gate itself -> everything
+#   only ffi / hosttest / skimmer  -> fmt + clippy + doc
+#   mfsk-core, Cargo.*, toolchain, the gate itself -> those and the merge gate
 if [ "$unknown_base" -eq 0 ]; then
   eval "$(scripts/scope.sh <<< "$changed")"
   if [ "$rust" -eq 0 ]; then
     echo "==> pre-push: no Rust workspace paths in this push, skipping checks"
     exit 0
   fi
-  export PREPUSH_MATRIX="$lib" PREPUSH_FFI="$ffitest"
+  export PREPUSH_LIB="$lib" PREPUSH_FFI="$ffitest"
 fi
 
-# `scripts/verify.sh` already ran this very gate on this very commit and stamped it: do not run it again. A stamp of an ancestor
-# counts too when nothing between it and HEAD is a path the gate covers (scripts/scope.sh prints only `=0`: a docs-only commit
-# on a verified one must not cost the whole gate again, 2026-11-30).
-for stamp in "target/verify/passed-$(git rev-parse HEAD)" $(ls target/verify/passed-* 2>/dev/null); do
+# This gate already passed on this very commit: `scripts/verify.sh` (`passed-<sha>`) or an earlier run of this hook
+# (`pushed-<sha>`: a push that failed on the network after the hook passed, 2026-12-06) stamped it. Do not run it again.
+# A stamp of an ancestor counts too when nothing between it and HEAD is a path the gate covers (scripts/scope.sh prints
+# only `=0`: a docs-only commit on a verified one must not cost the whole gate again, 2026-11-30).
+head="$(git rev-parse HEAD)"
+for stamp in "target/verify/passed-$head" "target/verify/pushed-$head" \
+  $(ls target/verify/passed-* target/verify/pushed-* 2>/dev/null); do
   [ -f "$stamp" ] || continue
-  sha="${stamp##*passed-}"
-  if [ "$sha" = "$(git rev-parse HEAD)" ]; then
-    echo "==> pre-push: scripts/verify.sh passed on this commit (target/verify/passed-*), not repeating the gate"
+  sha="${stamp##*-}"
+  by="$( case "$stamp" in */passed-*) echo "scripts/verify.sh" ;; *) echo "an earlier pre-push" ;; esac )"
+  if [ "$sha" = "$head" ]; then
+    echo "==> pre-push: $by passed on this commit ($stamp), not repeating the gate"
     exit 0
   fi
   if git merge-base --is-ancestor "$sha" HEAD 2>/dev/null &&
      ! scripts/scope.sh <<<"$(git diff --name-only "$sha" HEAD)" | grep -qv '=0$'; then
-    echo "==> pre-push: scripts/verify.sh passed on ${sha:0:8}; nothing the gate covers changed since, not repeating the gate"
+    echo "==> pre-push: $by passed on ${sha:0:8}; nothing the gate covers changed since, not repeating the gate"
     exit 0
   fi
 done

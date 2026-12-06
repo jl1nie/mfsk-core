@@ -144,6 +144,8 @@ jobs:
               - 'wasm-smoke/**'
               # The feature matrix's rows (also read by pre-push).
               - 'scripts/feature-matrix.txt'
+              # The boards' build tests (a CI suite; pre-push runs it with PREPUSH_FULL=1).
+              - 'scripts/boards-build-tests.sh'
             # Tier A+B is the only job that reads the recordings, so a
             # change to one runs that job and not `src`'s others
             # (feature matrix, ffi, cross, bindings), none of which
@@ -437,6 +439,12 @@ jobs:
             kind: cells-flow
             changes_key: tier_ab
             push_only: false
+          # The library's tests under the boards' build (`fixed-point` + `old-s3-flow`, the no-rustfft driver, `hash-table-small`):
+          # one list, scripts/boards-build-tests.sh. Until issue #782 (2026-12-07) only the pre-push hook ran them; the hook is light now.
+          - name: the boards' build — fixed-point, old-s3-flow
+            kind: boards
+            changes_key: tier_ab
+            push_only: false
           - name: tier C — q65 sweeps
             kind: ignored-integration
             globs: "q65_*"
@@ -610,6 +618,9 @@ jobs:
               # runs it: built only without `fft-rustfft`, so it is not in the suite above.
               cargo test -p mfsk-core --release --no-default-features --features std,ft4,ft8,cells-flow,fft-extern,internal-testing \
                 --test ft4_cells_8k_builtin_fft
+              ;;
+            boards)
+              bash scripts/boards-build-tests.sh
               ;;
             ignored-integration|catchall)
               test_args=""

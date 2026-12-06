@@ -4,16 +4,17 @@
 #   scripts/verify.sh                run every stage, stop at the first failure
 #   scripts/verify.sh --keep-going   run every stage whatever fails
 #   scripts/verify.sh --no-esp       skip the embedded `+esp` checks
-#   scripts/verify.sh --quick        only the pre-push gate (what a push would run)
+#   scripts/verify.sh --quick        only the pre-push gate (what a push would run), no stamp
 #   scripts/verify.sh --tree         also run the merge gate on the working tree (uncommitted changes)
-#   scripts/verify.sh --all          ignore the scope: every stage
+#   scripts/verify.sh --all          ignore the scope: every stage, and pre-push's PREPUSH_FULL=1 stages (what CI
+#                                    runs on every push: feature matrix, `full,cells-ap` suite, boards' build, mfsk-ffi)
 #
 # Scope: the paths changed against origin/main (commits + working tree) decide which stages run
 # (scripts/scope.sh, the same rules as `.githooks/pre-push`): docs-only -> nothing to build, `VERIFY PASS`.
 #
 # Stages, in order (each only when its scope says so):
-#   pre-push   scripts/pre-push-check.sh, scoped: fmt, clippy -D clippy::perf, rustdoc, and for library
-#              changes the feature matrix, mfsk-ffi under desktop and mobile, the FT8 fixed-point floors
+#   pre-push   scripts/pre-push-check.sh, scoped: fmt, clippy -D clippy::perf, rustdoc (skipped on a tree pre-commit
+#              stamped); its gate is left to `clean` below (with --quick it runs here); with --all its full stages
 #   clean      the merge gate (MFSK_REQUIRE_CORPUS=1 cargo test -p mfsk-core --features full,internal-testing
 #              --release, tiers A + B) on a clean checkout of HEAD (a throwaway `git worktree`, no untracked
 #              or ignored files): what CI sees. COMMIT FIRST: it tests HEAD, not the working tree. It catches a
@@ -175,7 +176,9 @@ if [ "$QUICK" = 0 ] && [ "$esp" = 1 ]; then
 fi
 
 if [ "$rust" = 1 ]; then
-  PREPUSH_MATRIX="$lib" PREPUSH_FFI="$ffitest" run pre-push bash scripts/pre-push-check.sh
+  # The gate runs once: in `clean` (a clean checkout of HEAD), or here with --quick.
+  PREPUSH_LIB="$lib" PREPUSH_FFI="$ffitest" PREPUSH_GATE="$([ "$QUICK" = 1 ] && echo "$lib" || echo 0)" \
+    PREPUSH_FULL="$ALL" run pre-push bash scripts/pre-push-check.sh
 fi
 if [ "$QUICK" = 0 ] && [ "$lib" = 1 ]; then
   if [ "$TREE" = 1 ]; then
