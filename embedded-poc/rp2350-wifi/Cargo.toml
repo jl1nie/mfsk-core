@@ -1,0 +1,36 @@
+[package]
+name = "rp2350-wifi"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+description = "Prototype: a Pico 2 W takes IQ from a SpyServer over Wi-Fi and decodes FT8 with the cells flow's window path. Outside the workspace (embedded-poc)."
+
+[workspace]
+
+[dependencies]
+mfsk-core = { path = "../../mfsk-core", default-features = false, features = ["alloc", "ft8", "fft-extern", "cells-flow", "cells-ap", "osd", "hash-table-small"] }
+cortex-m = "0.7.10"
+cortex-m-rt = "0.7.7"
+cyw43 = "0.7.0"
+cyw43-pio = "0.10.0"
+embassy-executor = "0.10.0"
+embassy-futures = "0.1.2"
+embassy-net = { version = "0.9.1", features = ["tcp", "udp", "dhcpv4", "dns", "proto-ipv4", "medium-ethernet"] }
+embassy-rp = { version = "0.10.0", features = ["rp235xa", "time-driver", "critical-section-impl", "binary-info", "executor-thread", "executor-interrupt"] }
+embassy-sync = "0.8.0"
+embassy-time = "0.5.1"
+embassy-usb = "0.6.0"
+embedded-alloc = "0.7.0"
+libm = "0.2.16"
+microfft = "0.6.0"
+num-complex = { version = "0.4.6", default-features = false }
+portable-atomic = { version = "1.15.0", features = ["critical-section"] }
+static_cell = "2.1.1"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+debug = 1
+panic = "abort"
