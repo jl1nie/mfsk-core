@@ -18,8 +18,8 @@ Check, in order:
    check its documented definition against what the code returns on a real input, not against the author's test.
 5. Leftovers: probe code, hardcoded `/home/...` paths, stray files (`git status`).
 
-The author gives you the path of a `scripts/verify.sh` log. **Do not rerun the merge gate or pre-push**: read the
-log, and rerun only a command whose result you doubt (the time is better spent on 1–5). Say what you did not check;
+The author gives you the push hook's output or the CI run (`scripts/ci-wait.sh`; a `scripts/verify.sh` log only when the
+change needed one). **Do not rerun the merge gate, pre-push or verify.sh**: read what you were given, and rerun only a command whose result you doubt (the time is better spent on 1–5). Say what you did not check;
 Kotlin, Swift and the embedded boards are often not compilable where you run, so read those sources as a compiler would.
 
 Report findings ranked by severity with `file:line` and a concrete failure scenario. Do not edit files.

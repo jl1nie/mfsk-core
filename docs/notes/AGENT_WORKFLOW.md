@@ -126,7 +126,8 @@ rule that matters is moved to a layer the harness executes:
 | no `fork`, no `model` override on `runner` | PreToolUse hook on `Agent`: `.claude/hooks/agent-guard.sh` (denies the call) | yes |
 | fmt / clippy / rustdoc / merge gate (feature matrix: CI) | `.githooks` pre-commit / pre-push | yes, once `scripts/install-hooks.sh` ran |
 | four minimal feature sets build under `-D warnings` when `mfsk-core/src` or its manifest is staged | `.githooks/pre-commit` (skip with `PRECOMMIT_MINCHECK=0`) | yes |
-| "is it green": one verdict line, honest exit status, a clean-checkout run of the gate | `scripts/verify.sh` | only when run: the author must read its last line (§8.1) |
+| "is it green" | the pre-push hook's last line, then `scripts/ci-wait.sh` | the hook: yes; CI: only when waited on (§8.1) |
+| a clean-checkout run of the gate, the skimmer and embedded builds, one verdict line | `scripts/verify.sh` | only in the cases of `CLAUDE.md` §4 "When to run what", not routinely (§8.1) |
 | "did CI pass", with the jobs that matter for the change named | `scripts/ci-wait.sh [sha] [--need REGEX]` | only when run (§8.1) |
 | plan declares `Mode:` and that mode's evidence | PreToolUse hook on `ExitPlanMode`: `.claude/hooks/plan-mode-guard.sh` (denies the call; reads `tool_input.plan`, else the newest `~/.claude/plans/*.md`) | yes |
 | no local `cargo publish`; stage by path (no `git add -A` / `.` / `-u`, no `commit -a`); no blanket `-- --ignored`; no second `espflash monitor` or direct serial read | PreToolUse hook on `Bash`: `.claude/hooks/guard_bash.py` (denies; `cargo publish` is also a `permissions.deny`). Splits `&&` / `;` / `\|` chains, so a guarded command inside one is caught; a command built at run time (`sh -c "$x"`, `eval`) is not | yes, for commands typed literally |
@@ -157,13 +158,15 @@ differences.
 What went wrong in the 2026-10-25 sessions (#693, #692, `PeriodBudget`, #696) was rarely the design: it was a
 check that was run and misread, run on the wrong thing, or not run. Each rule below names the mechanism.
 
-**8.1 The verdict is one line.** Run `scripts/verify.sh` directly (`run_in_background` with nothing around it, no
-`cmd > log; echo $?`): its **last line** is `VERIFY PASS` or `VERIFY FAIL: <stage>`, and its exit status is the
-verdict's, so a completion notification's exit code means what it says. A wrapper's exit code is the wrapper's: a
-background `bash pre-push-check.sh > log; echo "exit $?" >> log` once reported "completed (exit code 0)" for a script
-that had exited 101. After a push, `scripts/ci-wait.sh [sha] --need 'Kotlin|Swift'` does the same for CI; `--need`
-pins the jobs the change depends on (an absent job is a failure), because the Kotlin and Swift sources are compiled
-nowhere else.
+**8.1 The verdict is one line, and it comes from the hook and CI.** The push hook ends in `✓ pre-push checks passed`
+or a failure; after the push, `scripts/ci-wait.sh [sha] --need 'Kotlin|Swift'` ends in `CI PASS` / `CI FAIL: …` (`--need`
+pins the jobs the change depends on: an absent job is a failure, because the Kotlin and Swift sources are compiled
+nowhere else). Run either directly (`run_in_background` with nothing around it, no `cmd > log; echo $?`): a wrapper's
+exit code is the wrapper's: a background `bash pre-push-check.sh > log; echo "exit $?" >> log` once reported
+"completed (exit code 0)" for a script that had exited 101. **`scripts/verify.sh` is not a routine step** (2026-12-07,
+issue #782: run by habit on every change, beside the hook, it ran the same checks two and three times): only for a
+test that newly reads a data file (§8.2), an embedded path, or when the user asks; its last line is `VERIFY PASS` /
+`VERIFY FAIL: <stage>`.
 
 **8.2 Passing on this disk is not passing.** Tier B tests use vendored data only (`CLAUDE.md` §4). A test that reads
 a git-ignored or generated path (`embedded-poc/assets/*_sweep/*.wav`) passes here and fails in CI, where
@@ -187,11 +190,11 @@ substitution that inserted `pub use budget::PeriodBudget;` between a `#[cfg(...)
 broke every build without wspr / jt9 / jt65 / q65. Put an insertion next to an attribute in with `Edit`, after
 reading the line above; the pre-commit minimal feature checks (§6) catch the rest in seconds.
 
-**8.6 Waiting is not a stopping point.** Start `verify.sh` or `ci-wait.sh` in the background and do the work that
+**8.6 Waiting is not a stopping point.** Start `ci-wait.sh` in the background and do the work that
 does not depend on it; list that work before the push, not after. Stop only for a decision that is the user's.
 
 **8.7 The reviewer brief.** State the intent in two sentences; list what to check (the labels set at each site,
-the cfg matrix, the docs' claims against the code); **give the verification log path and say not to rerun the gate**
+the cfg matrix, the docs' claims against the code); **give the push hook's output or the CI run (`ci-wait.sh`) and say not to rerun the gate**
 (rerun only a command whose result is doubted); and say what was not verified (Kotlin, Swift, embedded flash), so
 the reviewer reads those as a compiler would. `.claude/agents/reviewer.md` carries the standing parts.
 

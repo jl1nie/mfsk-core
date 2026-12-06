@@ -91,7 +91,7 @@ bash scripts/install-hooks.sh     # core.hooksPath → .githooks (pre-commit AND
 # merge gate (tiers A+B, ~90 s):
 MFSK_REQUIRE_CORPUS=1 cargo test -p mfsk-core --features full,internal-testing --release
 # "is it green?" — the lint, the gate on a clean checkout of HEAD, skimmer, embedded (`--all`: also what CI runs).
-# Not a routine step (see "When to run what" below); its LAST line is `VERIFY PASS` / `VERIFY FAIL: <stage>`:
+# Not a routine step: only for the cases in "When to run what" below; its LAST line is `VERIFY PASS` / `VERIFY FAIL: <stage>`:
 scripts/verify.sh
 scripts/ci-wait.sh --need 'Kotlin|Swift'   # after a push: CI for HEAD, one last line `CI PASS` / `CI FAIL: …`
 ```
@@ -100,9 +100,11 @@ scripts/ci-wait.sh --need 'Kotlin|Swift'   # after a push: CI for HEAD, one last
 - **When to run what** (the hooks already run the whole check; do not spend the machine on it twice):
   - **While working**: only the tests that cover the change (`--test <binary>`, a host model, one example). Not the merge gate, not `verify.sh`.
   - **Commit / push**: the hooks run fmt / clippy / rustdoc and the merge gate. Do not run them by hand before. CI runs the rest after the push (`ci-wait.sh`).
-  - **`verify.sh`** only adds the gate on a clean checkout of HEAD (a test reading a gitignored corpus) and the skimmer / embedded builds. Run it only
-    when that matters (new test data, embedded paths) or when asked: **after committing, once, without `--tree`, before the push and never beside it** (it
-    stamps the commit, so the push hook skips the gate; on uncommitted work the stamp is lost, and beside a push both wait on cargo's build lock).
+  - **The verdict** is the push hook's last line and then `ci-wait.sh`'s. **`verify.sh` is not part of the loop**: not per task, not per commit, not
+    before a reviewer, not "to be sure". It adds only the gate on a clean checkout of HEAD and the skimmer / embedded builds, so run it only when one
+    of those is in question: a test newly reads a data file (could it be gitignored?), `embedded-poc/**` or the library's sources an embedded crate
+    compiles changed (host CI never builds them), or the user asks. Then **after committing, once, without `--tree`, before the push and never beside it**
+    (it stamps the commit, so the push hook skips the gate; beside a push both wait on cargo's build lock).
   - `git push` opens its SSH connection before the hook runs; a long hook can leave it idle until it drops (`exit 141`, the remote not moved).
     `install-hooks.sh` sets `core.sshCommand` with a keepalive; still check the remote with `git ls-remote` after a push that printed no ref update.
 - `pre-commit`: fmt, clippy `-D warnings -D clippy::perf` (`--features full,internal-testing`), rustdoc `-D warnings`.

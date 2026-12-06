@@ -43,7 +43,8 @@ Behaviour fixes land first, in their own PRs. The release PR carries:
 - at most one process change proposed from the `AGENT_LOG.md` summary `release-status.sh` printed
   (`docs/notes/AGENT_WORKFLOW.md` §7).
 
-`scripts/verify.sh` before merging (last line `VERIFY PASS`), `scripts/ci-wait.sh` after the push.
+`scripts/ci-wait.sh` on the release PR before merging and on `main` after it (a release PR carries metadata and docs, so
+`scripts/verify.sh` would build nothing: not a step here).
 
 Skimmer release instead: its own version in `apps/skimmer/{core,cli}/Cargo.toml`,
 `apps/skimmer/gui/src-tauri/Cargo.toml`, `apps/skimmer/gui/src-tauri/tauri.conf.json` (checked by

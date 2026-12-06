@@ -67,7 +67,7 @@ sits where it can break, once**; things not on crates.io are checked only when t
 |---|---|---|
 | `pre-commit` | fmt, clippy, rustdoc, four minimal feature checks; the changelog copy equals the root one | tests |
 | `pre-push` | the pre-commit lint unless pre-commit stamped the tree; for a library change the merge gate (tiers A + B, `full,internal-testing`); stamps the commit (`target/verify/pushed-<sha>`) | what CI runs on every push (below; `PREPUSH_FULL=1` runs it locally) |
-| `scripts/verify.sh` | the merge gate on a clean checkout of HEAD, skimmer tests, `cargo check` of the embedded crates (`--all`: also pre-push's full stages) | |
+| `scripts/verify.sh` | the merge gate on a clean checkout of HEAD, skimmer tests, `cargo check` of the embedded crates (`--all`: also pre-push's full stages); **not routine**: a test newly reading a data file, an embedded path, or asked (`CLAUDE.md` §4) | every change (the hook and CI are the verdict) |
 | CI, every push | everything below (a push runs every job: the release gate reads the push run) | |
 | CI, pull request | by path: library (`src`), apps (`apps`), ABI and bindings (`bindings`), hosttest | skimmer installers |
 | `toolchain-canary.yml` | Monday (stable, beta), and when `rust-toolchain.toml` changes; by hand for vectoriser-sensitive code | every push (its 14 red push runs were the repo's own tier A+B failing, not a compiler) |
