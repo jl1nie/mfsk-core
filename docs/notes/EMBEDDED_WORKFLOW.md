@@ -132,3 +132,39 @@ cargo build --release --bin <bin>
 ```
 
 
+
+## Developing a decoder on a board: the method (written after 2026-12-06)
+
+Written after a day on the RP2350 Wi-Fi prototype (`embedded-poc/rp2350-wifi`: SpyServer IQ over Wi-Fi, `IqReceiver` to 8 kHz, the cells flow on two cores) in which
+the method, not the code, cost most of the time. What went wrong, then the order to work in.
+
+### What was wrong
+
+1. **The decoder was developed through the whole live stack.** Every change to the decoder or its memory was tried on live air through Wi-Fi, the SpyServer and the IQ
+   front end. A failure could come from any of them, and the input changed from run to run.
+2. **No fixed input, so no comparison.** Each run decoded different minutes of the band: recall and timing of two builds could not be compared, and every run needed its
+   own `jt9` reference.
+3. **Long runs instead of short repeatable ones.** 20 minutes of air per question, where heap, stack and timing show within a few slots and recall needs the same audio,
+   not more of it.
+4. **Cut and try instead of reading.** Changes were flashed and run to see whether they fit; three in a row died of heap exhaustion. The board's measured peak by phase was
+   known (368 of 380 KB) and every allocation the change added could be read from the code: each failure was predictable before the build.
+5. **Host parts carried to the board with host defaults.** Library parts built for the host (a slot cutter's replay history of 2 400 `f32`, an anchor estimator with an
+   entry a message, `fit_baseline`'s `f64` buffers of every bin, the default hash table) were used as they were, in place of what the boards already had: allocation-free
+   slotting and anchors, the CoreS3's tail without a second search, `ICAP_FIT.md`'s bounded search. A shared part must be sized for its smallest user, or take the size
+   as a required parameter.
+6. **The capture did not detect a dead board.** After a HardFault the board went to BOOTSEL and Windows kept handing the reader the port's stale buffer; the capture recorded
+   it for minutes as data, and it was read as a firmware loop.
+7. **The board's own defaults overflowed.** `HEAP_KB` defaulted to 300 KB against a measured peak of 368 KB; only a flag on every flash kept it running.
+
+### The order
+
+1. **The decoder on recorded audio, on the board, first.** Feed fixed 8 kHz slots (the `DUMP` captures' `dumps/<tag>/*_8k.wav`, or the vendored corpus) at the real
+   pace, from flash or USB, as `embedded-poc/rp2350-pico` does with one slot. The same input every build: per slot the decodes, the heap's peak by phase, both stacks, the
+   emit's and the tail's end. The host runs the same flow on the same audio (`pi3_stream`, `pi3_sweep cells:...`): the board must decode what the host decodes.
+2. **A memory budget from the code before every build**: each allocation the change adds, persistent or per phase, in bytes, against the last measured peak by phase,
+   with the margin it leaves (12 KB or more on the RP2350's 380 KB). Stacks the same way (core 0: the deepest path, a 20 KB FFT frame on the board's planner).
+3. **Short runs that stop on a crash.** A capture checks the USB device (CDC `000A` against BOOTSEL `000F` on the RP2350) and the port's silence, stops at once and reads
+   the stop record (`LAST RUN STOPPED`: the kind, and for a HardFault the PC, the caller and the core).
+4. **The front end last.** Only when the decoder is done: the recorded IQ replayed to the board (`rp2350-wifi/iq_to_pico.py` turns a `live_cells --record-iq` recording into
+   the board's SpyServer stream, `spy_replay.py` serves it on the recording's slot phase; under WSL in mirrored networking the Hyper-V firewall blocks the board's
+   connection until an inbound rule for the port exists), then live air once.

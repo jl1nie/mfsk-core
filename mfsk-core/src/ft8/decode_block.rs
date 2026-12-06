@@ -75,11 +75,11 @@ mod ft8dec_sic;
 #[cfg(feature = "cells-flow")]
 mod pre_bp_gate;
 #[cfg(feature = "cells-ap")]
-pub use ap_context::{ApContext, ApLock, ApStage};
+pub use ap_context::{ApContext, ApLock, ApStage, UnknownApStage};
 #[cfg(feature = "cells-flow")]
 pub use cells_flow::{
-    CELLS_D_MIN_SCORE, CellTables, CellsWorker, Found, Grid, OsdAttempt, SnrBaseline,
-    SnrBaselineAccum, decode_block_cells, rank_osd_attempts,
+    CELLS_D_MIN_SCORE, CellTables, CellsWorker, Found, Grid, OsdAttempt, RETRY_MIN_SHIFT,
+    SnrBaseline, SnrBaselineAccum, decode_block_cells, rank_osd_attempts,
 };
 #[cfg(feature = "cells-flow")]
 pub use cells_options::{CellsOptions, OsdOptions, SicOptions, decode_block_cells_with};
@@ -87,8 +87,9 @@ pub use cells_options::{CellsOptions, OsdOptions, SicOptions, decode_block_cells
 pub use cells_producer::{CellsProducer, gain_shift_for_peak};
 #[cfg(feature = "cells-flow")]
 pub use coarse_lib::{
-    CellsPart, HalfDbCells, candidate_ready, coarse_sync_gated_cells, merge_cells_parts,
-    search_cells, search_cells_after,
+    CellsPart, EMIT_ROWS, HalfDbCells, SAME_PLACE_HZ, SAME_PLACE_S, candidate_ready,
+    coarse_sync_gated_cells, merge_cells_parts, rows_for_dt, same_place, search_cells,
+    search_cells_after,
 };
 #[cfg(feature = "cells-flow")]
 pub use ft8dec_sic::{

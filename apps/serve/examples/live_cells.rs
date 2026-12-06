@@ -23,7 +23,9 @@
 //! `yymmdd_hhmmss.wav` (the slot as cut: a reference decoder run on it sees what the cells flow saw). What the anchor cannot see, the SpyServer's
 //! own fixed latency, makes every boundary late by that much and every DT larger by it: `dt_med` is the check.
 
+use mfsk_core::engine::dsp::resample::Polyphase12To8k;
 use mfsk_core::iq::{AudioRate, IqReceiver, IqSampleFormat, IqStream, IqToAudio};
+use mfsk_core::slotgrid::{OVERLAP_SAMPLES, SlotGrid, SlotLevel};
 use mfsk_serve::{Server, base64_encode};
 use sdr_io::anchor::AnchorEstimate;
 use sdr_io::clock;
@@ -47,89 +49,37 @@ fn now_ns() -> i64 {
 }
 /// 100 ms of 8 kHz.
 const CHUNK: usize = 800;
-/// The level a slot is scaled to (`IqReceiver`'s slots: RMS 2 000 in `i16` units).
-const TARGET_RMS: f32 = 2_000.0;
+/// The 8 kHz slot grid (`SlotGrid`: a slot's first sample is its boundary rounded up, the next slot follows the anchor as it moves).
+const GRID8: SlotGrid = SlotGrid::new(SLOT_NS, 8_000);
 
-/// 12 -> 8 kHz, streamed: up 2, a Kaiser-windowed low-pass at 24 kHz (pass 3 200 Hz, stop 4 000 Hz, 60 dB), down 3. Output `n` is the input's time
-/// `1.5 n` exactly (the filter's delay is taken out by reading ahead).
+/// 12 -> 8 kHz, streamed: the library's [`Polyphase12To8k`] (the batch `resample_to_8k`'s design and delay, so the host model's WAVs and this agree; it replaced this
+/// example's own filter, which took the delay out: DTs here are 1.4 ms later than before 2026-12-06). It starts on a source index that is a multiple of 3, so output `n` is
+/// source time `1.5 n` plus the filter's delay.
 struct Down32 {
-    h: Vec<f32>,
-    x: Vec<f32>,
-    /// global index of `x[0]`
-    x0: u64,
-    /// next output index
-    n: u64,
+    r: Polyphase12To8k,
+    /// source samples still to drop before the first output (a restart off a multiple of 3)
+    skip: usize,
 }
 
 impl Down32 {
     fn new() -> Self {
-        let (taps, fs, fc, beta) = (121usize, 24_000.0f64, 3_600.0f64, 5.653f64);
-        let i0 = |x: f64| {
-            let (mut s, mut t) = (1.0f64, 1.0f64);
-            for k in 1..40 {
-                t *= (x / 2.0 / k as f64).powi(2);
-                s += t;
-            }
-            s
-        };
-        let m = (taps - 1) as f64 / 2.0;
-        let mut h: Vec<f64> = (0..taps)
-            .map(|i| {
-                let t = i as f64 - m;
-                let sinc = if t == 0.0 {
-                    2.0 * fc / fs
-                } else {
-                    (2.0 * std::f64::consts::PI * fc / fs * t).sin() / (std::f64::consts::PI * t)
-                };
-                sinc * i0(beta * (1.0 - (t / m).powi(2)).max(0.0).sqrt()) / i0(beta)
-            })
-            .collect();
-        let sum: f64 = h.iter().sum();
-        h.iter_mut().for_each(|v| *v *= 2.0 / sum);
         Self {
-            h: h.into_iter().map(|v| v as f32).collect(),
-            x: Vec::new(),
-            x0: 0,
-            n: 0,
+            r: Polyphase12To8k::new(),
+            skip: 0,
         }
     }
 
     /// Restart at input index `k` (a break in the audio); the index of the next output.
     fn reset(&mut self, k: u64) -> u64 {
-        self.x.clear();
-        self.x0 = k;
-        self.n = (k * 2).div_ceil(3);
-        self.n
+        self.r = Polyphase12To8k::new();
+        self.skip = ((3 - k % 3) % 3) as usize;
+        (k + self.skip as u64) * 2 / 3
     }
 
     fn push(&mut self, input: &[f32], out: &mut Vec<f32>) {
-        self.x.extend_from_slice(input);
-        let d = (self.h.len() as u64 - 1) / 2;
-        let end = self.x0 + self.x.len() as u64;
-        loop {
-            // the 24 kHz index of output n with the delay taken out, and the input samples it reads
-            let m = 3 * self.n + d;
-            if m / 2 >= end {
-                break;
-            }
-            let lo = m
-                .saturating_sub(self.h.len() as u64 - 1)
-                .div_ceil(2)
-                .max(self.x0);
-            let mut acc = 0.0f32;
-            for j in lo..=m / 2 {
-                acc += self.h[(m - 2 * j) as usize] * self.x[(j - self.x0) as usize];
-            }
-            out.push(acc);
-            self.n += 1;
-        }
-        // keep what the next outputs read
-        let keep_from = (3 * self.n + d).saturating_sub(self.h.len() as u64 - 1) / 2;
-        if keep_from > self.x0 + 4_096 {
-            let drop = (keep_from - self.x0) as usize;
-            self.x.drain(..drop);
-            self.x0 = keep_from;
-        }
+        let s = self.skip.min(input.len());
+        self.skip -= s;
+        self.r.push_f32(&input[s..], out);
     }
 }
 
@@ -606,9 +556,6 @@ struct Cur {
     gain: f32,
     /// its 12 kHz audio (`--wav`, and the level on the 12 kHz path)
     pcm: Vec<i16>,
-    /// the 8 kHz samples sent, as sent: their sum of squares and peak (the level on the `--iq8k` path)
-    s2: f64,
-    peak8: i32,
 }
 
 /// The audio cut into slots on UTC, at 8 kHz (taken down from 12 kHz, or `--iq8k` straight from the IQ), levelled per parity, and handed to
@@ -624,13 +571,10 @@ struct Slicer {
     expect_k: Option<u64>,
     expect_k8: Option<u64>,
     cur: Option<Cur>,
-    /// the start-up level (the first two seconds), then each parity's own: FT8's stations take turns, so the even and the odd slots can differ by
-    /// 15 dB and the slot before is the wrong one to set a slot's level from (measured 2026-12-05 on 7041 kHz: 3 even slots lost 3, 4 and 9 decodes)
-    gain: Option<f32>,
-    /// per parity: the gain to use and the peak the slot had at that gain
-    level: [Option<(f32, i32)>; 2],
-    sum2: f64,
-    nsum: u64,
+    /// the last slot sent whole: its index and the 8 kHz sample after it (`SlotGrid::follow`)
+    last: Option<(i64, u64)>,
+    /// the level per parity (`SlotLevel`, the library's: the start-up two seconds, then each parity from the slot two before)
+    level: SlotLevel,
     /// `--iq8k`: the 8 kHz audio is the receiver's 8 kHz channel ([`Self::push8`], which slices); the 12 kHz runs, when there are any
     /// (`with12`: `--wav`, `--record`), only fill the slot's WAV
     direct8: bool,
@@ -649,22 +593,10 @@ impl Slicer {
             expect_k: None,
             expect_k8: None,
             cur: None,
-            gain: None,
-            level: [None, None],
-            sum2: 0.0,
-            nsum: 0,
+            last: None,
+            level: SlotLevel::new(if direct8 { 8_000 } else { 12_000 }),
             direct8,
             with12,
-        }
-    }
-
-    fn warm_up(&mut self, run: &[f32], rate: f64) {
-        for v in run {
-            self.sum2 += (*v as f64).powi(2);
-        }
-        self.nsum += run.len() as u64;
-        if self.gain.is_none() && self.nsum as f64 >= 2.0 * rate {
-            self.gain = Some(TARGET_RMS / (self.sum2 / self.nsum as f64).sqrt().max(1e-12) as f32);
         }
     }
 
@@ -673,13 +605,15 @@ impl Slicer {
         if self.expect_k8 != Some(k8) {
             // a break: start again here; the slot being fed is lost
             (self.a8, self.k8) = (Vec::new(), k8);
+            self.last = None;
             if self.cur.take().is_some() {
+                self.level.abandon();
                 eprintln!("break in the 8 kHz audio at index {k8}: slot dropped");
             }
         }
         self.expect_k8 = Some(k8 + run.len() as u64);
         self.a8.extend_from_slice(run);
-        self.warm_up(run, 8_000.0);
+        self.level.warm_up(run);
         self.advance(anchor);
     }
 
@@ -691,7 +625,9 @@ impl Slicer {
                 // a break: start again here; the slot being fed is lost
                 self.k8 = self.down.reset(k);
                 self.a8 = Vec::new();
+                self.last = None;
                 if self.cur.take().is_some() {
+                    self.level.abandon();
                     eprintln!("break in the audio at index {k}: slot dropped");
                 }
             }
@@ -703,7 +639,7 @@ impl Slicer {
             self.finish_if_done();
         } else {
             self.down.push(run, &mut self.a8);
-            self.warm_up(run, 12_000.0);
+            self.level.warm_up(run);
             self.advance(anchor);
         }
         self.trim();
@@ -711,26 +647,26 @@ impl Slicer {
 
     /// Open the next slot whose boundary is in the 8 kHz audio, send the chunks that are complete, finish the slot when it is all sent.
     fn advance(&mut self, anchor: Option<i64>) {
-        let (Some(g0), Some(anchor)) = (self.gain, anchor) else {
+        let Some(anchor) = anchor.filter(|_| self.level.ready()) else {
             return;
         };
         let end8 = self.k8 + self.a8.len() as u64;
         if self.cur.is_none() {
-            let utc_first = anchor + (self.k8 as i128 * 1_000_000_000 / 8_000) as i64;
-            let slot = utc_first.div_euclid(SLOT_NS) + 1;
-            let first8 = ((slot * SLOT_NS - anchor) as i128 * 8_000 / 1_000_000_000) as u64;
+            // the slot after the last one sent, on its own boundary as the anchor moves, or the next boundary in the buffer (`SlotGrid`, as `IqReceiver` cuts)
+            let (slot, first8) = self
+                .last
+                .and_then(|(p, e)| GRID8.follow(p, e, anchor, OVERLAP_SAMPLES as u64))
+                .filter(|&(_, f)| f >= self.k8)
+                .unwrap_or_else(|| GRID8.next_start(self.k8, anchor));
             if first8 >= self.k8 && first8 < end8 {
-                let (gain, peak) = self.level[slot.rem_euclid(2) as usize].unwrap_or((g0, 16_000));
+                let (gain, peak) = self.level.open(slot).expect("the level is ready");
                 let _ = self.tx.send(Job::Open { slot, peak });
-                (self.sum2, self.nsum) = (0.0, 0);
                 self.cur = Some(Cur {
                     slot,
                     first8,
                     sent: 0,
                     gain,
                     pcm: Vec::with_capacity(180_000),
-                    s2: 0.0,
-                    peak8: 0,
                 });
             }
         }
@@ -742,10 +678,15 @@ impl Slicer {
                 }
                 let i = (s - self.k8) as usize;
                 let mut bytes = Vec::with_capacity(2 * CHUNK);
-                for v in &self.a8[i..i + CHUNK] {
-                    let x = (v * c.gain).round().clamp(-32_768.0, 32_767.0) as i16;
-                    c.s2 += (x as f64).powi(2);
-                    c.peak8 = c.peak8.max((x as i32).abs());
+                let xs: Vec<i16> = self.a8[i..i + CHUNK]
+                    .iter()
+                    .map(|v| (v * c.gain).round().clamp(-32_768.0, 32_767.0) as i16)
+                    .collect();
+                if self.direct8 {
+                    // the level on the `--iq8k` path: the 8 kHz samples as sent
+                    self.level.observe(&xs);
+                }
+                for x in xs {
                     bytes.extend_from_slice(&x.to_le_bytes());
                 }
                 let due = c.slot * SLOT_NS + (c.sent as i64 + 1) * 100_000_000;
@@ -785,18 +726,12 @@ impl Slicer {
             return;
         }
         let c = self.cur.take().unwrap();
-        let (rms, peak) = if self.direct8 {
-            ((c.s2 / (150 * CHUNK) as f64).sqrt(), c.peak8)
-        } else {
-            (
-                (c.pcm.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / c.pcm.len() as f64)
-                    .sqrt(),
-                c.pcm.iter().map(|v| (*v as i32).abs()).max().unwrap_or(0),
-            )
-        };
-        let k = TARGET_RMS / rms.max(1e-6) as f32;
-        self.level[c.slot.rem_euclid(2) as usize] =
-            Some((c.gain * k, (peak as f32 * k).round() as i32));
+        // the level on the 12 kHz path: the slot's 12 kHz audio (on the `--iq8k` path the samples sent were observed as they went)
+        if !self.direct8 {
+            self.level.observe(&c.pcm);
+        }
+        self.level.close();
+        self.last = Some((c.slot, c.first8 + 150 * CHUNK as u64));
         if c.pcm.len() == 180_000 {
             let _ = self.tx.send(Job::Wav {
                 slot: c.slot,

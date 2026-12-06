@@ -21,17 +21,14 @@ use mfsk_core::ft4::cells::{
 };
 use mfsk_core::ft8::decode_block::{
     ApContext, CellTables, CellsOptions, CellsPart, CellsProducer, CellsWorker, Found,
-    Ft8BpScratch, Ft8Rate, GatedSearch, HalfDbCells, OsdOptions, OsdSeeds, SicOptions, SicStorage,
+    Ft8BpScratch, Ft8Rate, GatedSearch, HalfDbCells, OsdOptions, RETRY_MIN_SHIFT, SicStorage,
     SnrBaseline, SnrBaselineAccum, candidate_ready, gain_shift_for_peak, merge_cells_parts,
-    search_cells, search_cells_after, sic_passes_with_known, sic_signal_capacity,
+    same_place, search_cells, search_cells_after, sic_passes_with_known, sic_signal_capacity,
 };
 use mfsk_core::msg::wsjt77::unpack77;
 
-/// The candidates of the FT8 SIC's third pass (`SicScratch::later_cap`; the second pass's are 15).
-const SIC_LATER_CAP: usize = 8;
-
-/// The row at which the early emit runs (the board's: row pair 87, about 14.1 s).
-pub const EMIT_ROWS: usize = 174;
+/// The row at which the early emit runs: the library's ([`mfsk_core::ft8::decode_block::EMIT_ROWS`], the boards').
+pub use mfsk_core::ft8::decode_block::EMIT_ROWS;
 
 /// One decode, as the slot steps return it.
 pub struct Row {
@@ -153,7 +150,7 @@ fn partner_pass(
     rows: &mut Vec<Row>,
 ) -> usize {
     let mut got = Vec::new();
-    if cw.decode_partner(store, depth, 0.25, &mut got) == 0 {
+    if cw.decode_partner(store, depth, RETRY_MIN_SHIFT, &mut got) == 0 {
         return 0;
     }
     // the baseline over the rows that are in (at `slot_sic` the store is not complete yet: the SIC's own decodes are measured the same way)
@@ -209,14 +206,10 @@ fn worker(cmd_rx: Receiver<Cmd>, reply_tx: Sender<Reply>) {
     // the best configuration measured: the SIC with the OSD at once, 100 candidates searched, 30 decoded; 3 passes, the third at most 8 candidates (a Pi
     // Zero 2 W, the 60 real slots, `jt9`'s 1 458: 2 passes at 14.0 s 1 250, 3 passes 1 281; 3 passes at 13.6 s 1 284, done at worst at 14.45 s;
     // `FT8_REPLY_TIMELINE.md` 8.9; the drivers call it at 13.4 s since: 1 279, done at 14.30 s at worst on live IQ, 8.10)
-    let options = CellsOptions::p0_late()
-        .with_osd(OsdOptions::Inline {
-            seeds: OsdSeeds::Faithful,
-        })
-        .with_sic(Some(SicOptions::new(3)));
+    let options = CellsOptions::p2_late();
     let depth = options.depth();
     let passes = options.sic.map_or(1, |s| s.passes);
-    let search = GatedSearch::new(200.0, 3000.0, 1.3, 100);
+    let search = options.search();
     let tables = CellTables::new();
     let mut cs: Box<[[mfsk_core::engine::scalar::Cmplx<f32>; 8]; 79]> =
         vec![[mfsk_core::engine::scalar::Cmplx::<f32>::default(); 8]; 79]
@@ -334,7 +327,7 @@ fn step(
             for (c, hs) in list.iter().take(options.max_cand) {
                 if candidate_ready(store, c) {
                     s.early_cands.push(c.clone());
-                    if let Some(f) = cw.decode_candidate_hs(store, c, *hs, depth, 0.25) {
+                    if let Some(f) = cw.decode_candidate_hs(store, c, *hs, depth, RETRY_MIN_SHIFT) {
                         if s.told.insert(text(&f)) {
                             rows.push(row(&f, "emit"));
                         }
@@ -364,10 +357,9 @@ fn step(
             let mut list_round: Vec<(SyncCandidate, u8)> = if staged {
                 list.iter()
                     .filter(|(c, _)| {
-                        !emit_cands.iter().any(|e| {
-                            (e.freq_hz - c.freq_hz).abs() <= 3.2
-                                && (e.dt_sec - c.dt_sec).abs() <= 0.12
-                        })
+                        !emit_cands
+                            .iter()
+                            .any(|e| same_place(e.freq_hz, e.dt_sec, c.freq_hz, c.dt_sec))
                     })
                     .cloned()
                     .collect()
@@ -396,14 +388,14 @@ fn step(
                 tables,
                 // the slot is in memory here: the subtraction over the whole slot, signals fitted in turn where they overlap, the start of a decode at +10 dB or
                 // more refined (`SicScratch::whole_slot`; a Pi Zero 2 W, the 60 real slots, 2 passes: 1 253 -> 1 275 decodes, the SIC +48 ms, `FT8_REPLY_TIMELINE.md` 8.8), the
-                // third pass at most `SIC_LATER_CAP` candidates
-                &mut storage
-                    .scratch()
-                    .whole_slot(Some(10.0))
-                    .later_cap(SIC_LATER_CAP),
+                // third pass at most 8 candidates: `CellsOptions::p2_late`'s
+                &mut options
+                    .sic
+                    .expect("p2_late has a SIC")
+                    .scratch(&mut storage),
                 known0,
                 |cells, cands, max_cand, known| {
-                    let _ = cw.decode_round(cells, cands, max_cand, depth, 0.25, known);
+                    let _ = cw.decode_round(cells, cands, max_cand, depth, RETRY_MIN_SHIFT, known);
                 },
             );
             for r in &results {
@@ -445,10 +437,13 @@ fn step(
             let list = merge_cells_parts(&[part], search, rate);
             let before = s.found.len();
             for (c, hs) in list.iter().take(options.max_cand) {
-                let has = s.early_cands.iter().any(|e| {
-                    (e.freq_hz - c.freq_hz).abs() <= 3.2 && (e.dt_sec - c.dt_sec).abs() <= 0.12
-                });
-                if !has && let Some(f) = cw.decode_candidate_hs(&store, c, *hs, depth, 0.25) {
+                let has = s
+                    .early_cands
+                    .iter()
+                    .any(|e| same_place(e.freq_hz, e.dt_sec, c.freq_hz, c.dt_sec));
+                if !has
+                    && let Some(f) = cw.decode_candidate_hs(&store, c, *hs, depth, RETRY_MIN_SHIFT)
+                {
                     s.found.push(f);
                 }
             }

@@ -270,7 +270,7 @@ fn cells(name: &str, audio: &[i16]) -> Vec<String> {
             &GatedSearch::new(200.0, 3000.0, 1.3, 30),
             &CellsOptions::p0_window(),
         ),
-        // `o:c<M>,k<K>,p<P>[,w[<dB>]][,l<N>]`: `p0_window`'s configuration with M candidates (and search size), the OSD capped at K (0 = off), P passes (1 = no subtraction),
+        // `o:c<M>,k<K>,p<P>[,w[<dB>]][,l<N>][,a]` (`a`: the faithful ladder's blind-CQ step; `b`: the board's blind-CQ rung): `p0_window`'s configuration with M candidates (and search size), the OSD capped at K (0 = off), P passes (1 = no subtraction),
         // `w` the subtraction over the whole slot a signal at a time (`w10`: and the frame start of a decode at +10 dB or more refined), `l` a pass after the
         // second at most N candidates
         o if o.starts_with("o:") => {
@@ -279,7 +279,19 @@ fn cells(name: &str, audio: &[i16]) -> Vec<String> {
             // `w`: the subtraction over the whole slot, a signal at a time; `w<dB>`: and the frame start refined from that SNR up
             let mut whole: Option<Option<f32>> = None;
             let mut later: Option<usize> = None;
+            // `a`: the blind-CQ AP rung (`CellsOptions::ladder_ap`, off on the board)
+            let mut blind_ap = false;
+            // `b`: the board's blind-CQ rung (`CellsOptions::blind_cq`, feature `cells-ap`)
+            let mut blind_cq = false;
             for t in o[2..].split(',') {
+                if t == "a" {
+                    blind_ap = true;
+                    continue;
+                }
+                if t == "b" {
+                    blind_cq = true;
+                    continue;
+                }
                 if let Some(v) = t.strip_prefix('c') {
                     m = v.parse().expect("c");
                 } else if let Some(v) = t.strip_prefix('k') {
@@ -294,6 +306,8 @@ fn cells(name: &str, audio: &[i16]) -> Vec<String> {
             }
             let opts = CellsOptions::p0_window()
                 .with_max_cand(m)
+                .with_ladder_ap(blind_ap)
+                .with_blind_cq(blind_cq)
                 .with_osd(if k == 0 {
                     OsdOptions::Off
                 } else {
@@ -1695,6 +1709,47 @@ fn main() {
         tones_of(&args.next().expect("message"));
         return;
     }
+    // `synth8k "MSG" F0 AMP OUT.raw`: the message's FT8 waveform at 8 kHz (`synthesize_i16`, the lead and tail included: the samples a board's
+    // `synthesize_i16_stream` gives), i16 little endian, for adding a partner to recorded slots off the board (`rp2350-wifi/make_bench_slots.py --inject`)
+    // `bench8k FILE "MY HIS stage freq dt"|none`: the RP2350 bench's slots (`make_bench_slots.py` / `make_threshold_bench.py`), as the board reads them (8 kHz, no
+    // resampling), decoded slot by slot with the board's window path (`p0_window`), the QSO context in the rounds and the partner pass when one is given: the host's
+    // prediction of what the board decodes. `P <slot> <pass> <message>` per decode.
+    #[cfg(feature = "cells-ap")]
+    if config == "bench8k" {
+        // a third argument `rounds`: the context in the rounds only, no partner pass
+        let (file, ctx) = (
+            args.next().expect("FILE"),
+            args.next().expect("context or none"),
+        );
+        // `rounds-noosd`: the same with the OSD off everywhere (does the context's rung need its OSD?)
+        let mode = args.next();
+        bench8k(
+            &file,
+            &ctx,
+            mode.is_none(),
+            mode.as_deref() == Some("rounds-noosd"),
+        );
+        return;
+    }
+    if config == "synth8k" {
+        use mfsk_core::msg::wsjt77::pack77;
+        let msg = args.next().expect("message");
+        let f0: f32 = args.next().expect("F0").parse().expect("F0");
+        let amp: i16 = args.next().expect("AMP").parse().expect("AMP");
+        let out = args.next().expect("OUT");
+        let t: Vec<&str> = msg.split(' ').collect();
+        let bits = match t.len() {
+            3 => pack77(t[0], t[1], t[2]),
+            2 => pack77(t[0], t[1], ""),
+            _ => None,
+        }
+        .expect("pack77");
+        let tones = mfsk_core::engine::tx::message_to_tones::<Ft8>(&bits);
+        let w = mfsk_core::engine::tx::synthesize_i16::<Ft8>(&tones, 8_000, f0, amp);
+        let bytes: Vec<u8> = w.iter().flat_map(|v| v.to_le_bytes()).collect();
+        std::fs::write(&out, bytes).expect("OUT");
+        return;
+    }
     #[cfg(feature = "cells-flow")]
     if config == "probe6" {
         let wav = args.next().expect("wav");
@@ -1836,4 +1891,84 @@ fn main() {
         total_ms += ms;
     }
     println!("T {total} {hits} {extras} {total_ms:.0}");
+}
+
+#[cfg(feature = "cells-ap")]
+fn bench8k(file: &str, ctx: &str, partner_pass: bool, no_osd: bool) {
+    use mfsk_core::engine::source::SliceSource;
+    use mfsk_core::ft8::decode_block::{
+        ApContext, ApStage, CellTables, CellsOptions, CellsWorker, Found, Ft8BpScratch, Ft8Rate,
+        OsdOptions, RETRY_MIN_SHIFT, coarse_sync_gated_cells,
+    };
+    use mfsk_core::msg::wsjt77::unpack77;
+    let b = std::fs::read(file).expect("FILE");
+    assert_eq!(&b[..4], b"BNCH");
+    let n = u32::from_le_bytes(b[4..8].try_into().unwrap()) as usize;
+    let qso = (ctx != "none").then(|| {
+        let f: Vec<&str> = ctx.split_whitespace().collect();
+        let st: ApStage = f[2].parse().expect("stage");
+        ApContext::new(f[0], f[1], st, f[3].parse().unwrap(), f[4].parse().unwrap())
+            .expect("context")
+    });
+    let options = if no_osd {
+        CellsOptions::p0_window().with_osd(OsdOptions::Off)
+    } else {
+        CellsOptions::p0_window()
+    };
+    let tables = CellTables::new();
+    for i in 0..n {
+        let a: Vec<i16> = b[16 + i * 240_000..16 + (i + 1) * 240_000]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|v| i16::from_le_bytes(*v))
+            .collect();
+        let (cands, cells) =
+            coarse_sync_gated_cells(&mut SliceSource(&a), Ft8Rate::Hz8000, &options.search(), 1)
+                .expect("8 kHz");
+        let mut cs: Box<[[mfsk_core::engine::scalar::Cmplx<f32>; 8]; 79]> =
+            vec![[mfsk_core::engine::scalar::Cmplx::<f32>::default(); 8]; 79]
+                .try_into()
+                .expect("79 x 8");
+        let mut bp = Box::new(Ft8BpScratch::new());
+        let mut w = CellsWorker::new(&mut cs, &mut bp, &tables)
+            .with_options(&options)
+            .with_ap_context(qso);
+        let mut known: Vec<Found> = Vec::new();
+        match options.osd {
+            OsdOptions::Capped { k, .. } => {
+                w.decode_round_osd(
+                    &cells,
+                    &cands,
+                    options.max_cand,
+                    options.depth(),
+                    RETRY_MIN_SHIFT,
+                    &mut known,
+                    k,
+                );
+            }
+            _ => {
+                w.decode_round(
+                    &cells,
+                    &cands,
+                    options.max_cand,
+                    options.depth(),
+                    RETRY_MIN_SHIFT,
+                    &mut known,
+                );
+            }
+        }
+        if qso.is_some() && partner_pass {
+            w.decode_partner(&cells, options.depth(), RETRY_MIN_SHIFT, &mut known);
+        }
+        for f in &known {
+            if let Some(m) = unpack77(f.res.message77()) {
+                println!(
+                    "P {i} {} {}",
+                    f.res.pass,
+                    m.split_whitespace().collect::<Vec<_>>().join(" ")
+                );
+            }
+        }
+    }
 }

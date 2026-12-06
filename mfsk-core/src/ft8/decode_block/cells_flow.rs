@@ -46,7 +46,7 @@ use crate::engine::sync::SyncCandidate;
 /// Measured (60 slots, 30 candidates): under 0.15 the retry never decoded anything the first try had not, under 0.25 almost nothing (1
 /// of 1 338 `jt9` decodes), and each skipped retry saves its LLRs, BP and OSD (451 -> 400 M instructions at 30 candidates in the experiment of
 /// section 19; the landed flow is 382 M).
-pub(super) const RETRY_MIN_SHIFT: f32 = 0.25;
+pub const RETRY_MIN_SHIFT: f32 = 0.25;
 
 /// The lowest search score (`ft8_lib`'s, 8..127, in 0.5 dB units) at which the cells flow runs the staircase's variant `d` (the second BP, on `llrd`) for a candidate: below it a
 /// candidate gets `llra` only (at the grid and, if the retry applies, at the retry). Measured over 4 780 slots and the SNR ladders (Issue #765, design note section 27):
@@ -441,6 +441,8 @@ pub struct CellsWorker<'a> {
     ap_ctx: Option<ApContext>,
     /// The faithful ladder's AP step ([`with_ladder_ap`](CellsWorker::with_ladder_ap)); off, as on the board.
     ladder_ap: bool,
+    /// The blind-CQ rung ([`with_blind_cq`](CellsWorker::with_blind_cq)); off by default.
+    blind_cq: bool,
 }
 
 /// The half width of the band [`CellsWorker::decode_partner`] searches round the partner's frequency, Hz (8 bins of 3.125 Hz), and how many candidates it keeps.
@@ -521,6 +523,7 @@ impl<'a> CellsWorker<'a> {
             #[cfg(feature = "cells-ap")]
             ap_ctx: None,
             ladder_ap: false,
+            blind_cq: false,
         }
     }
 
@@ -532,6 +535,15 @@ impl<'a> CellsWorker<'a> {
     /// (`with_ap_context`, feature `cells-ap`).
     pub fn with_ladder_ap(mut self, ladder_ap: bool) -> Self {
         self.ladder_ap = ladder_ap;
+        self
+    }
+
+    /// This worker running the **blind-CQ rung** on a candidate the staircase fails (`ft8b.f90`'s `iaptype 1`, pass 12: `CQ` and i3 locked, 32 bits, no call known), anywhere in the
+    /// band, in the stages upstream tries it in (no context, or a context whose stage [`allows_blind_cq`](super::ApStage::allows_blind_cq): `Calling`, `Signoff`), on the board's numeric path: the one-symbol LLRs `a` and `d`, NMS BP and, with the OSD on, the masked OSD (the QSO-context rung's machinery, `with_ap_context`, which runs first
+    /// when the candidate is near the partner). **Off by default.** Needs the feature `cells-ap` (without it the flag has no effect); in an `fft-rustfft` build with
+    /// [`with_ladder_ap`](Self::with_ladder_ap) on, the faithful step 4 runs pass 12 instead. Divergences from WSJT-X: those of the QSO rung (`a` / `d` instead of `llra` / `llrc`, NMS BP).
+    pub fn with_blind_cq(mut self, blind_cq: bool) -> Self {
+        self.blind_cq = blind_cq;
         self
     }
 
@@ -684,7 +696,9 @@ impl<'a> CellsWorker<'a> {
             .with_osd_mode(mode, hs.unwrap_or(0))
             .with_gate(gate);
         #[cfg(feature = "cells-ap")]
-        let pass = pass.with_ap_context(self.ap_ctx);
+        let pass = pass
+            .with_ap_context(self.ap_ctx)
+            .with_blind_cq(self.blind_cq);
         process_candidate_with_scratch_ctx(
             self.cs,
             self.bp,

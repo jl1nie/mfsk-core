@@ -119,9 +119,11 @@ pub fn fit_baseline_with(
     }
     let i0 = (n / 2) as i32;
 
-    // Collect lower-envelope (x, y) points across all segments.
-    let mut xs: Vec<f64> = Vec::with_capacity(n);
-    let mut ys: Vec<f64> = Vec::with_capacity(n);
+    // Collect lower-envelope (x, y) points across all segments: about `npct` % of each segment's bins (more where values tie), so reserved for that, not for
+    // all `n` (two `f64` buffers of every bin were 14 KB of the cells flow's SNR at 200-3000 Hz, the heap's peak on an RP2350; they grow if ties need it).
+    let cap = n * npct / 100 + nseg;
+    let mut xs: Vec<f64> = Vec::with_capacity(cap);
+    let mut ys: Vec<f64> = Vec::with_capacity(cap);
     for seg in 0..nseg {
         let ja = seg * nlen;
         let jb = (ja + nlen).min(n);

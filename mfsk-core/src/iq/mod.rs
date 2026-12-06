@@ -178,7 +178,10 @@ const MIN_INTERMEDIATE_HZ: u32 = 24_000;
 /// is `32 * L` floats.
 const MAX_L: u32 = 2_048;
 /// Interleaved I/Q converted per pass.
-const BLOCK: usize = 8_192;
+/// The block of input samples the chain works in, and the slack each filter stage keeps after its taps so that it compacts its history once a block
+/// (`FirStage::from_taps`'s `hist_margin`): about 64 KB a stage at this size, 136 KB for an 8 kHz chain from 23 kS/s. A small target sets a smaller one
+/// ([`IqToAudio::with_audio_rate_block`], [`IqReceiver::with_block`]); the output does not depend on it.
+pub const DEFAULT_BLOCK: usize = 8_192;
 /// Renormalise the NCO phasor this often.
 const RENORM_EVERY: usize = 1_024;
 
@@ -522,6 +525,8 @@ pub struct IqToAudio {
     dial_hz: f64,
     /// The rate it puts out and that rate's window.
     audio_rate: AudioRate,
+    /// Input samples a step works in, and each stage's history slack ([`Self::with_audio_rate_block`]).
+    block: usize,
     window: Window,
     nco: Nco,
     stages: Vec<FirStage>,
@@ -588,7 +593,33 @@ impl IqToAudio {
             dial_hz - stream.center_hz,
             2.0 * w.centre_hz,
         )?;
-        Self::build_at(stream, dial_hz, rate)
+        Self::build_at(stream, dial_hz, rate, DEFAULT_BLOCK)
+    }
+
+    /// [`Self::with_audio_rate`] working in blocks of `block` input samples (at least 1) instead of [`DEFAULT_BLOCK`]: the filters' history slack and
+    /// the chunks `push_*` cuts its input into. **The output is the same** (to the bit) for any block; the memory is about `16 B x block` a filter stage,
+    /// so a microcontroller that pushes a few hundred samples at a time takes a block of that order (measured on the host, to 8 kHz, the default block
+    /// against 256: 136 -> 12 KB from 23 040 S/s, 195 -> 9 KB from 48 000; from 184 375 S/s 311 -> 125 KB, the cascade's own taps; the test
+    /// `a_small_block_gives_the_same_audio_in_less_memory`). A smaller block compacts more often: about `taps / block` more copies per sample.
+    pub fn with_audio_rate_block(
+        stream: IqStream,
+        dial_hz: f64,
+        rate: AudioRate,
+        block: usize,
+    ) -> Result<Self, IqError> {
+        plan_to(stream.sample_rate, rate.hz())?;
+        let w = rate.window();
+        check_placement_width(
+            stream.sample_rate as f64,
+            dial_hz - stream.center_hz,
+            2.0 * w.centre_hz,
+        )?;
+        Self::build_at(stream, dial_hz, rate, block.max(1))
+    }
+
+    /// The block this chain works in ([`Self::with_audio_rate_block`]).
+    pub fn block(&self) -> usize {
+        self.block
     }
 
     /// The rate the audio comes out at.
@@ -601,10 +632,15 @@ impl IqToAudio {
     /// the sub-band's centre is not an SDR's DC.
     #[cfg(any(feature = "fft-rustfft", feature = "fft-extern"))]
     pub(crate) fn build(stream: IqStream, dial_hz: f64) -> Result<Self, IqError> {
-        Self::build_at(stream, dial_hz, AudioRate::Hz12000)
+        Self::build_at(stream, dial_hz, AudioRate::Hz12000, DEFAULT_BLOCK)
     }
 
-    fn build_at(stream: IqStream, dial_hz: f64, audio_rate: AudioRate) -> Result<Self, IqError> {
+    fn build_at(
+        stream: IqStream,
+        dial_hz: f64,
+        audio_rate: AudioRate,
+        block: usize,
+    ) -> Result<Self, IqError> {
         let w = audio_rate.window();
         let (out_hz, centre, pass, stop) = (w.rate as f64, w.centre_hz, w.pass_hz, w.stop_hz);
         let fs = stream.sample_rate;
@@ -625,7 +661,7 @@ impl IqToAudio {
             stages.push(FirStage::from_taps(
                 &design_lowpass_kaiser(n, fc, beta),
                 f as usize,
-                BLOCK,
+                block,
             ));
             rate = out;
         }
@@ -644,19 +680,20 @@ impl IqToAudio {
                 l,
                 m,
                 &design_lowpass_kaiser(n, fc, beta),
-                BLOCK,
+                block,
             ))
         };
         let skip = resampler
             .as_ref()
             .map_or(0, PolyphaseResampler::group_delay_output);
         let (n, beta, fc) = kaiser(pass, stop, out_hz);
-        let sharp = FirStage::from_taps(&design_lowpass_kaiser(n, fc, beta), 1, BLOCK);
+        let sharp = FirStage::from_taps(&design_lowpass_kaiser(n, fc, beta), 1, block);
 
         Ok(Self {
             stream,
             dial_hz,
             audio_rate,
+            block,
             window: w,
             nco: Nco::new(off + centre, fs as f64),
             mix_hz: off + centre,
@@ -753,7 +790,7 @@ impl IqToAudio {
     /// Push `f32` I/Q, interleaved (`i0 q0 i1 q1 …`); a trailing odd value
     /// is ignored.
     pub fn push_cf32(&mut self, iq: &[f32], out: &mut Vec<f32>) {
-        for chunk in iq.chunks(2 * BLOCK) {
+        for chunk in iq.chunks(2 * self.block) {
             let n = chunk.len() / 2;
             self.bi.clear();
             self.bq.clear();
@@ -768,7 +805,7 @@ impl IqToAudio {
     /// Push `i16` I/Q, interleaved, full scale 32768.
     pub fn push_cs16(&mut self, iq: &[i16], out: &mut Vec<f32>) {
         const S: f32 = 1.0 / 32_768.0;
-        for chunk in iq.chunks(2 * BLOCK) {
+        for chunk in iq.chunks(2 * self.block) {
             let n = chunk.len() / 2;
             self.bi.clear();
             self.bq.clear();
@@ -787,7 +824,7 @@ impl IqToAudio {
         self.pending.extend_from_slice(bytes);
         let usable = self.pending.len() / w * w;
         let taken: Vec<u8> = self.pending.drain(..usable).collect();
-        for chunk in taken.chunks(w * BLOCK) {
+        for chunk in taken.chunks(w * self.block) {
             self.bi.clear();
             self.bq.clear();
             self.stream

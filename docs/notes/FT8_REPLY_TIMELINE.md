@@ -610,6 +610,22 @@ the cells flow 570 (572 with the blind AP). So the faithful Deep makes `jt9`'s l
 1/28 (the aarch64 `jt9`, about 29 300 M, estimated through the faithful Deep's aarch64 / x86 ratio, 1.08). (Corrected 2026-12-05: a first version of this paragraph took the three-run
 counts for one slot.)
 
+### 8.11 The RP2350 (class 1) on live IQ: emit and tail against the boundary (Pico 2 W, two cores, 150 MHz; measured 2026-12-06)
+
+`embedded-poc/rp2350-wifi`: the emit at `EMIT_ROWS` (174 rows, 14.1 s; core 1 searches the store as it is, both cores decode the ready candidates), the tail after the
+slot's end decodes only the candidates the emit found not ready (the CoreS3's tail), then the capped OSD. Every decode carries the time it was out against the boundary.
+
+| | emit done (median / max) | tail done (median / max) | slots |
+|---|---|---|---|
+| recorded slots from flash (`BENCH`, no Wi-Fi) | -0.23 / -0.11 s | +0.27 / +0.31 s | 10 |
+| the same with the QSO context (partner at -18..-24 dB) | -0.20 / **+0.09 s** | +0.28 / +0.62 s | 10 |
+| a recorded 7041 kHz IQ replayed over Wi-Fi (`spy_replay.py`) | -0.16 / -0.07 s | +0.45 / +1.15 s | 24 |
+| live 7074 kHz, quiet (noon) | -0.28 / -0.18 s | +0.51 / +0.67 s | 38 |
+
+The emit's decodes are in hand before the boundary (the reply deadline, section 0 of `PROFILES.md`) in every slot but one heavy slot with the QSO context (many failing
+candidates near the partner run the rung's OSD: 1 006 ms against 685 without the context). The tail's later numbers on IQ include the stream's own latency (the last
+samples arrive after the boundary). Details and the decodes: `PROFILES.md` section 0, "Update 2026-12-06".
+
 ## 9. Not measured
 
 - **E**, the encode time on the Pi. **L**, the output chain: the Pi's USB audio to the IC-705 and its VOX turnaround (no IC-705 was on the Pi).

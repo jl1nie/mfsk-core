@@ -42,7 +42,9 @@ The recall each board reaches by the boundary and after it, the instruction coun
   | with the QSO partner pass | 1.34 s | 1.25 s | 0.86 s | **0.67 s** |
 
   One core gains 9 % (BP 589 -> 528 ms, OSD 169 -> 144 ms; the search stays at 269 ms), more than the misses' count times 350 ns predicted (6 %). On two cores the partner pass costs 329 ms against 310 alone (+6 %, against +36 % from flash). The decodes do not change.
-- Against the 1.86 s from the signals' end (13.14 s) to the boundary used in `rp2350-qemu/README.md`: two cores with the code in SRAM leave about 1.35 s (window path) and 1.2 s (with the partner pass) at DT = 0.
+- ~~Against the 1.86 s from the signals' end (13.14 s) to the boundary: two cores leave about 1.35 s.~~ **Corrected 2026-12-06**: that sum assumed the decode starts at the
+  signals' end, as an emit would; this bench decodes after the whole slot has been produced (no emit). The board with an emit is the Wi-Fi prototype below: its decodes
+  are out 0.16-0.28 s before the boundary at the median.
 - **The Pico is a QSO terminal, not a skimmer** (owner, 2026-12-05). The band baseband's whole-band SIC (`band_bb`, method C of `MIDRANGE_EMBEDDED_EVAL.md`) was run on the board for the record: the host's 19 decodes, peak heap 338 KB, but **98 s for three passes** (a pass: the 960-point FFT 22 s, done again for each of the 16 coarse bands, 3.7 ms each with the firmware's plain mixed-radix FFT; the subtraction 7.3 s for 14 signals): not a reply-deadline path.
 - **A targeted SIC fits (2026-12-05)**: the QSO partner's reply beside a strong signal is decoded only after the neighbour is subtracted (no SIC: 0 hits), and the
   whole-band late path does not fit. The board subtracts only the window's decodes within 60 Hz of the partner, from a 1 kHz baseband round the partner made
@@ -56,6 +58,29 @@ The recall each board reaches by the boundary and after it, the instruction coun
   there, one hit of 470 on the host) and decoding every candidate near the subtracted signal (1.47 s of rounds). Logs: `embedded-poc/rp2350-pico/logs/inj*_r25_*`.
 - **Not measured**: other slots (one recording only), a live audio input (the slot is read from flash), the whole-band late path (does not fit 520 KB), a clock
   above 150 MHz.
+
+**Update 2026-12-06: the RP2350 on live IQ (`embedded-poc/rp2350-wifi`, uncommitted prototype):** a SpyServer's IQ over Wi-Fi, `IqReceiver` straight to 8 kHz, the
+cells flow on two cores: the emit at 174 rows (`EMIT_ROWS`; core 1 searches, both cores decode the ready candidates), the tail decodes the emit's not-ready list (the
+CoreS3's tail, no second search), the OSD capped at 6, the QSO context on core 1's rounds, the partner pass in the tail only when the partner was not heard. Decoder work
+on recorded slots replayed from flash (`BENCH`, `docs/notes/EMBEDDED_WORKFLOW.md`, "Developing a decoder on a board"):
+- **The board decodes what the host decodes** on the same audio: 178 against the host's 172 of `jt9`'s 270 (10 slots); on a recorded 7041 kHz IQ replayed over Wi-Fi
+  392 against 395 of 508 (22 slots; the Zero 2 W with its SIC 500 of 540 on the same IQ). Live 7074 kHz (quiet at noon): 20 = 20.
+- **Times** (bench / IQ replay / live): emit -0.23 / -0.16 / -0.28 s median, all before the boundary; tail +0.27 / +0.45 / +0.51 s median (the IQ's own latency in the
+  last two). **Heap** arena 380 KB: 331-339 KB between slots, peak 361-372 KB (the emit); the callsign table at 64 entries (1.8 KB; 256 left 8 KB) and nothing
+  allocated per slot but bounded temporaries. Stacks: core 1 22-27 of 32 KB, core 0 29 of 36 KB (`MSPLIM` guard on both).
+- **The QSO context** (partner injected at -18..-24 dB, `jt9`-calibrated): the partner in the same slots as the host predicts, at the emit, -24 dB only with the context
+  (the RR73 lock in the rounds; the rung needs its OSD). Its cost: one heavy slot in 10 (many failing candidates near the partner) had its emit +0.09 s after the boundary;
+  kept (owner). The partner pass at the emit (260-280 ms where the partner is absent) put 3 of 10 emits past the boundary: moved to the tail.
+- **The blind-CQ rung does not fit**: on both cores the emit went 0.65 -> 1.44 s and 28 of 79 slots were dropped; in the tail only it decoded nothing in 80 slots.
+- **Time varies between builds of the same code**: the bench's emit took 765 / 652 / 1 006 ms (slots 1-3, one build) and 878 / 766 / 1 135 ms (a later build whose
+  changes do not touch core 1's work; the decodes identical). The XIP cache counters (now in the report): 310 000-500 000 misses an emit, at the measured 350 ns
+  about 0.11-0.18 s (15 % of the emit), 0.3 % of the accesses. That is not the whole 110 ms difference unless the earlier build missed almost never (it had no
+  counters); the rest is **not explained**. Kept as it is (owner): the Wi-Fi builds' emits were all before the boundary (-0.004 s and -0.007 s at most). The hot
+  code in SRAM (`rp2350-pico`'s 15 KB of loops) would take the misses out, and needs SRAM this build does not have spare: a design item of its own.
+- Live 7041 kHz (busy, daytime, 47 slots, after the review fixes): the board 492 of `jt9`'s 562, the host's cells 494, 0 not in `jt9`'s list (hashed calls compared
+  as `<...>`: the board learns them across slots, `jt9` on one slot's WAV cannot); emit -0.17 s median, -0.007 s at most; heap peak 365 KB. SNTP again after 605 s:
+  the offset moved +2.3 ms, the crystal +3.9 ppm (14 ms an hour).
+- Not measured: a long run, the targeted SIC on this build (60 KB).
 
 **The reply deadline is the slot boundary, not boundary + 0.5 s** (`embedded-poc/embedded-shared/src/dual_core.rs` 448-500, `embedded-poc/m5stack-cores3-app/src/decode_pipeline.rs` 296-317): WSJT-X commits the next message at the boundary, the 0.5 s after it is the transceiver's (PTT, rig turnaround,
 modulator padding), and the CoreS3's 500 ms is its audio pipeline's allowance ("the number to watch once the board transmits is `post_slotend` against 0"). On air the CoreS3's window path ends 0.3-0.5 s **after** the boundary (median 332 ms, 2026-09-19): by this reading it is a decode for the log today, and the board does not transmit.

@@ -393,11 +393,7 @@ static SLOT: &[u8] = include_bytes!("../qso3_busy_8k.raw");
 fn qso_context() -> Option<ApContext> {
     let s = option_env!("PICO_QSO")?;
     let f: Vec<&str> = s.split_whitespace().collect();
-    let stage = match f[2] {
-        "replying" => ApStage::Replying,
-        "rogers" => ApStage::Rogers,
-        _ => ApStage::Signoff,
-    };
+    let stage: ApStage = f[2].parse().expect("the QSO stage is calling, replying, rogers or signoff");
     ApContext::new(f[0], f[1], stage, f[3].parse().unwrap(), f[4].parse().unwrap())
 }
 

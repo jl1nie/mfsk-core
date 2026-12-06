@@ -140,6 +140,9 @@ RUSTFLAGS="-D warnings" MFSK_REQUIRE_CORPUS=1 cargo test -p mfsk-core --release 
 # which no CI job runs with `--lib`; this is where they run (the cells flows' unit tests run in the whole-suite line above).
 RUSTFLAGS="-D warnings" MFSK_REQUIRE_CORPUS=1 cargo test -p mfsk-core --release --no-default-features \
   --features full,fixed-point,old-s3-flow,internal-testing --lib
+# `hash-table-small` (the boards' callsign table: one LRU of `CallsignHashTable::with_capacity22`'s size) is built by the feature matrix but its unit tests ran
+# nowhere (a reviewer, 2026-12-06): the table's tests under the feature, a second.
+RUSTFLAGS="-D warnings" cargo test -p mfsk-core --release --features full,hash-table-small,internal-testing --lib hash_table
 # The `not(fft-rustfft)` sibling: the driver that actually ships
 # (`decode_block_multipass` has two `#[cfg]`-gated bodies split on
 # that flag — see `ft8_embedded_driver_recall.rs`'s module doc).

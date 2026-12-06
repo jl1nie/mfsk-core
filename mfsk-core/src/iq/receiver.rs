@@ -51,13 +51,13 @@ use crate::slotgrid::{ClockChange, SampleClock, SlotCutter, SlotGrid};
 #[allow(unused_imports)]
 use num_traits::Float;
 
-/// Interleaved I/Q converted per pass.
-const BLOCK: usize = 8_192;
+// the samples converted a pass, by default
+use super::DEFAULT_BLOCK;
 /// The finest grid a learned rate offset is applied on, ns: 15 s, a whole number of FT8 and FT4 slots.
 /// With longer-slotted channels active it is their common boundary ([`IqReceiver::rate_grid_ns`]).
 const SLOT_GRID_NS: i64 = 15_000_000_000;
-/// RMS the slot is scaled to, in `i16` units.
-const TARGET_RMS: f32 = 2_000.0;
+// the RMS a slot is scaled to, in `i16` units: the one level every slot consumer uses
+use crate::slotgrid::TARGET_RMS;
 /// How an [`IqReceiver`] turns IQ into each channel's audio. Both meet the
 /// same 120 dB selectivity and give the decoders the same audio (the IQ
 /// decode tests run through each); they differ in how cost grows.
@@ -408,6 +408,8 @@ impl Channel {
 /// N channels of one IQ stream. See the [module docs](self).
 pub struct IqReceiver {
     stream: IqStream,
+    /// Input samples a push works in, and the history slack of each channel's filters ([`Self::with_block`]).
+    block: usize,
     channels: Vec<Channel>,
     /// The shared bank, on the [`Channelizer::Pfb`] path.
     bank: Option<PfbChannelizer>,
@@ -453,6 +455,7 @@ impl IqReceiver {
     pub fn new(stream: IqStream) -> Self {
         Self {
             stream,
+            block: DEFAULT_BLOCK,
             channels: Vec::new(),
             bank: None,
             bank_out: Vec::new(),
@@ -496,6 +499,15 @@ impl IqReceiver {
     /// [`SampleClock`].
     pub fn with_clock(mut self, clock: SampleClock) -> Self {
         self.clock = clock;
+        self
+    }
+
+    /// Work in blocks of `block` input samples (at least 1) instead of [`DEFAULT_BLOCK`]: the chunks a push is cut into and
+    /// the history slack of each `Direct` channel's filters ([`IqToAudio::with_audio_rate_block`]), for a receiver on a microcontroller that pushes a
+    /// few hundred samples at a time. Set it before adding a channel: a channel takes the block in force when it is placed (a retune or a gap rebuilds
+    /// it with the one in force then). **The audio and the slots are the same for any block.** The `Pfb` path's bank is not changed by it.
+    pub fn with_block(mut self, block: usize) -> Self {
+        self.block = block.max(1);
         self
     }
 
@@ -605,7 +617,7 @@ impl IqReceiver {
 
     /// A front end for `dial_hz` in the stream, with the rate offset in force.
     fn front_end(&self, dial_hz: f64, rate: AudioRate) -> Result<IqToAudio, IqError> {
-        let mut fe = IqToAudio::with_audio_rate(self.stream, dial_hz, rate)?;
+        let mut fe = IqToAudio::with_audio_rate_block(self.stream, dial_hz, rate, self.block)?;
         if self.ppm != 0.0 {
             fe.set_rate_offset_ppm(self.ppm);
         }
@@ -1148,7 +1160,7 @@ impl IqReceiver {
     /// Push `f32` I/Q, interleaved. Slots that complete are appended to
     /// `out`.
     pub fn push_cf32(&mut self, iq: &[f32], out: &mut Vec<CompletedSlot>) {
-        for chunk in iq.chunks(2 * BLOCK) {
+        for chunk in iq.chunks(2 * self.block) {
             self.bi.clear();
             self.bq.clear();
             for &[i, q] in chunk.as_chunks::<2>().0 {
@@ -1162,7 +1174,7 @@ impl IqReceiver {
     /// Push `i16` I/Q, interleaved, full scale 32768.
     pub fn push_cs16(&mut self, iq: &[i16], out: &mut Vec<CompletedSlot>) {
         const S: f32 = 1.0 / 32_768.0;
-        for chunk in iq.chunks(2 * BLOCK) {
+        for chunk in iq.chunks(2 * self.block) {
             self.bi.clear();
             self.bq.clear();
             for &[i, q] in chunk.as_chunks::<2>().0 {
@@ -1180,7 +1192,7 @@ impl IqReceiver {
         self.pending.extend_from_slice(bytes);
         let usable = self.pending.len() / w * w;
         let taken: Vec<u8> = self.pending.drain(..usable).collect();
-        for chunk in taken.chunks(w * BLOCK) {
+        for chunk in taken.chunks(w * self.block) {
             self.bi.clear();
             self.bq.clear();
             self.stream

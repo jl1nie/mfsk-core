@@ -46,6 +46,42 @@ impl ApStage {
             ApStage::Signoff => &[8, 5],
         }
     }
+
+    /// Whether the blind-CQ hypothesis (`iaptype 1`, pass 12; [`ApLock::blind_cq`]) belongs to this stage: `ft8b.f90:77-82`'s `naptypes` has it in rows 0 (the operator called CQ) and 5
+    /// (the QSO is closing) only; in a QSO's middle stages a `CQ` is not what is expected, and upstream does not try it.
+    pub const fn allows_blind_cq(self) -> bool {
+        matches!(self, ApStage::Calling | ApStage::Signoff)
+    }
+}
+
+/// An [`ApStage`] name that is none of `calling`, `replying`, `rogers`, `signoff`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnknownApStage;
+
+impl core::fmt::Display for UnknownApStage {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("the QSO stage is one of calling, replying, rogers, signoff")
+    }
+}
+
+/// A stage by its name (`calling`, `replying`, `rogers`, `signoff`, any case), so that an unknown name is an error instead of a stage chosen silently (the RP2350
+/// boards' build strings mapped every unknown name to `Signoff`). `mfsk-serve`'s JSON has its own match, which refuses `calling` (no pass to run).
+impl core::str::FromStr for ApStage {
+    type Err = UnknownApStage;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let s = s.trim();
+        [
+            ("calling", ApStage::Calling),
+            ("replying", ApStage::Replying),
+            ("rogers", ApStage::Rogers),
+            ("signoff", ApStage::Signoff),
+        ]
+        .into_iter()
+        .find(|(n, _)| s.eq_ignore_ascii_case(n))
+        .map(|(_, st)| st)
+        .ok_or(UnknownApStage)
+    }
 }
 
 /// The two callsigns of a QSO, the stage it is in and where the partner is: the cells flow's AP rung runs the stage's passes on the candidates near that frequency.
@@ -70,6 +106,31 @@ pub struct ApLock {
     pub value: [bool; N],
     /// How many bits are locked (32, 61 or 77).
     pub locked: usize,
+}
+
+impl ApLock {
+    /// The blind-CQ hypothesis, `ft8b.f90`'s `iaptype 1` (`mcq`: the `CQ` token's c28 and the flag bit after it, and i3 = 001): 32 bits, with no call known. Pass 12 of the
+    /// faithful ladder (`msg::ap::ApHint::blind_cq`), here fixed-size for a board's rung (`CellsWorker::with_blind_cq`).
+    pub fn blind_cq() -> Self {
+        let mut mask = [false; N];
+        let mut value = [false; N];
+        // `pack28("CQ")` is the special token 2
+        let cq: u32 = 2;
+        for (i, (m, v)) in mask.iter_mut().zip(value.iter_mut()).take(28).enumerate() {
+            *m = true;
+            *v = (cq >> (27 - i)) & 1 == 1;
+        }
+        mask[28] = true;
+        mask[74] = true;
+        mask[75] = true;
+        mask[76] = true;
+        value[76] = true;
+        Self {
+            mask,
+            value,
+            locked: 32,
+        }
+    }
 }
 
 impl ApContext {
@@ -135,6 +196,17 @@ impl ApContext {
     pub fn is_near(&self, freq_hz: f32, dt_sec: f32) -> bool {
         (freq_hz - self.freq_hz()).abs() <= Self::WINDOW_HZ
             && (dt_sec - self.dt_sec()).abs() <= Self::WINDOW_DT_S
+    }
+
+    /// Whether the blind-CQ rung may run while this context is set ([`ApStage::allows_blind_cq`] of its stage).
+    pub fn allows_blind_cq(&self) -> bool {
+        self.stage.allows_blind_cq()
+    }
+
+    /// The rows of the store the partner pass needs written before it can read every candidate the context admits ([`Self::WINDOW_DT_S`] past the partner's DT):
+    /// [`rows_for_dt`](super::rows_for_dt) at that DT and one row more, the CoreS3's count (`ap_rows_needed`, the board this was set on: the margin is its).
+    pub fn rows_needed(&self, rate: super::Ft8Rate) -> usize {
+        super::rows_for_dt(rate, self.dt_sec() + Self::WINDOW_DT_S) + 1
     }
 
     /// The pass ids of this context's stage, in the order they are tried.
@@ -245,6 +317,34 @@ mod tests {
         }
     }
 
+    /// **Fails if** the blind-CQ lock differs, in any of the 174 bits, from the faithful pipeline's pass 12 (`ApHint::blind_cq(None)`): the token's c28, the flag bit, the i3
+    /// lock or the locked count (32).
+    #[test]
+    fn the_blind_cq_lock_is_the_faithful_hypothesis() {
+        let lock = ApLock::blind_cq();
+        let (m, v) = ApHint::blind_cq(None).unwrap().build_bits(N);
+        assert_eq!(lock.locked, 32);
+        assert_eq!(lock.mask.iter().filter(|&&b| b).count(), 32);
+        for i in 0..N {
+            assert_eq!(lock.mask[i], m[i] != 0, "mask {i}");
+            if lock.mask[i] {
+                assert_eq!(lock.value[i], v[i] != 0, "value {i}");
+            }
+        }
+        assert_eq!(pack28("CQ"), Some(2));
+    }
+
+    /// **Fails if** a stage other than upstream's rows 0 and 5 of `naptypes` (`ft8b.f90:77-82`: Tx6 `(1,2,0,0)`, Tx5 `(3,1,2,0)`; Tx1-Tx4 have no 1) allows the blind-CQ pass.
+    #[test]
+    fn blind_cq_belongs_to_the_stages_upstream_tries_it_in() {
+        assert!(ApStage::Calling.allows_blind_cq());
+        assert!(ApStage::Signoff.allows_blind_cq());
+        assert!(!ApStage::Replying.allows_blind_cq());
+        assert!(!ApStage::Rogers.allows_blind_cq());
+        let ctx = |st| ApContext::new("K1JT", "HA0DU", st, 1500.0, 0.0).unwrap();
+        assert!(ctx(ApStage::Signoff).allows_blind_cq() && !ctx(ApStage::Rogers).allows_blind_cq());
+    }
+
     #[test]
     fn a_context_is_a_small_copy_value_and_knows_who_is_near() {
         assert!(core::mem::size_of::<ApContext>() <= 24);
@@ -270,5 +370,40 @@ mod tests {
             assert!(ApContext::new("K1JT", token, ApStage::Rogers, 1500.0, 0.0).is_none());
         }
         assert!(ctx.lock(6).is_none() && ctx.lock(12).is_none());
+    }
+
+    /// The partner pass's rows are the CoreS3's `ap_rows_needed` (at 8 kHz `round((dt + 0.4 + 0.5) / 0.08) + 159`: a candidate at the latest DT the context admits, and
+    /// one row of margin). **Fails if** the window, the row step, the rows read or the margin move.
+    #[test]
+    fn the_partner_pass_waits_for_the_latest_candidate_it_admits() {
+        for dt in [-0.5f32, 0.0, 0.17, 0.6, 1.2] {
+            let ctx = ApContext::new("K1JT", "HA0DU", ApStage::Rogers, 1500.0, dt).unwrap();
+            let cores3 = num_traits::Float::round((dt + ApContext::WINDOW_DT_S + 0.5) / 0.08)
+                .max(0.0) as usize
+                + 2 * 78
+                + 3;
+            assert_eq!(
+                ctx.rows_needed(super::super::Ft8Rate::Hz8000),
+                cores3,
+                "dt {dt}"
+            );
+        }
+    }
+
+    /// **Fails if** a stage's name does not parse to it, or a name that is no stage parses (the boards' parsers mapped every unknown name to `Signoff`).
+    #[test]
+    fn a_stage_parses_from_its_name_and_nothing_else_does() {
+        use core::str::FromStr;
+        for (n, st) in [
+            ("calling", ApStage::Calling),
+            ("Replying", ApStage::Replying),
+            ("ROGERS", ApStage::Rogers),
+            (" signoff ", ApStage::Signoff),
+        ] {
+            assert_eq!(ApStage::from_str(n), Ok(st), "{n}");
+        }
+        for n in ["", "roger", "73", "cq", "sign off"] {
+            assert_eq!(ApStage::from_str(n), Err(UnknownApStage), "{n:?}");
+        }
     }
 }

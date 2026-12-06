@@ -2890,7 +2890,9 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
         && ctx.is_near(cand.freq_hz, refined_dt)
     {
         accepted = ap_rung_cells(
-            &ctx,
+            ctx.passes()
+                .iter()
+                .filter_map(|&id| ctx.lock(id).map(|l| (id, l))),
             [&llr_a_fast.llra, &llr_a_fast.llrd],
             bp_scratch,
             bp_max_iter,
@@ -2900,6 +2902,34 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
             pass,
         );
         // an AP decode is a decode: the blind OSD attempt this candidate queued (`OsdMode::Defer`, above) must not take one of the slot's `k` places
+        #[cfg(any(feature = "fft-rustfft", feature = "osd"))]
+        if accepted.is_some() && depth.osd && pass.osd_mode == super::types::OsdMode::Defer {
+            bp_scratch.osd_work().deferred = None;
+        }
+    }
+
+    // The cells flow's blind-CQ rung (`ft8b.f90` `iaptype 1`, pass 12; the faithful ladder's last AP pass): `CQ` locked on every candidate the staircase (and the QSO's rung) failed,
+    // anywhere in the band, in the QSO stages upstream tries it in (`naptypes`, `ft8b.f90:77-82`: no QSO, or the operator calling CQ, or the QSO closing; never with a context of
+    // `Replying` or `Rogers`). Off unless the worker asks (`CellsWorker::with_blind_cq`); not where the faithful ladder's step 4 runs (`ladder_ap` in an `fft-rustfft` build: it
+    // has its own pass 12, gated by the hint's `ApPassMask`).
+    #[cfg(feature = "cells-ap")]
+    if accepted.is_none()
+        && pass.ap
+        && pass.blind_cq
+        && pass.ap_ctx.is_none_or(|c| c.allows_blind_cq())
+        && !(cfg!(feature = "fft-rustfft") && pass.ladder_ap)
+        && pass.osd_mode != super::types::OsdMode::Only
+    {
+        accepted = ap_rung_cells(
+            core::iter::once((12u8, super::ap_context::ApLock::blind_cq())),
+            [&llr_a_fast.llra, &llr_a_fast.llrd],
+            bp_scratch,
+            bp_max_iter,
+            depth.osd,
+            strictness,
+            policy,
+            pass,
+        );
         #[cfg(any(feature = "fft-rustfft", feature = "osd"))]
         if accepted.is_some() && depth.osd && pass.osd_mode == super::types::OsdMode::Defer {
             bp_scratch.osd_work().deferred = None;
@@ -2948,7 +2978,7 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
     })
 }
 
-/// The cells flow's AP rung (`ft8b.f90` `ipass` 5..11, the passes that need a known partner): for each pass of the QSO's stage, the pass's bits locked to `+-apmag` in the one-symbol
+/// The cells flow's AP rung (`ft8b.f90` `ipass` 5..12: the passes that need a known partner, `passes` the QSO stage's, and the blind-CQ pass 12): for each pass, its bits locked to `+-apmag` in the one-symbol
 /// LLRs `a` and `d` (`apmag = 1.1 * max |llr|`; **a divergence**: `ft8b.f90` starts a pass from `llra` and `llrc`, and `c` is the nsym = 3 metric `LlrEffort::Minimal` does not make), then
 /// the masked NMS BP, and with `osd` the masked OSD of the BP sum after one and two iterations (`decode174_91`'s order). An accept needs the hard errors under
 /// [`DecodeStrictness::ap_max_errors`], every locked bit to come out as locked, a message that unpacks and the acceptance policy. **The ceiling does not separate the false accepts of a
@@ -2960,7 +2990,7 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 fn ap_rung_cells<Pol: MessagePolicy>(
-    ctx: &super::ap_context::ApContext,
+    passes: impl Iterator<Item = (u8, super::ap_context::ApLock)>,
     llrs: [&[LlrT; LDPC_N]; 2],
     bp_scratch: &mut crate::fec::ldpc::bp::BpScratch<
         crate::fec::ldpc::params::Ldpc174_91Params,
@@ -2973,10 +3003,7 @@ fn ap_rung_cells<Pol: MessagePolicy>(
     pass: PassCtx,
 ) -> Option<(crate::fec::ldpc::bp::BpResult, u8)> {
     use crate::engine::scalar::LlrScalar;
-    for &pass_id in ctx.passes() {
-        let Some(lock) = ctx.lock(pass_id) else {
-            continue;
-        };
+    for (pass_id, lock) in passes {
         let max_errors = strictness.ap_max_errors(lock.locked);
         let validate = |msg77: &[u8; 77], hard_errors: u32| -> bool {
             if hard_errors >= max_errors {

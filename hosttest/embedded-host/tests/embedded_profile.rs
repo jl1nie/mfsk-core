@@ -375,6 +375,7 @@ fn p0_on_the_recordings(
     what: &str,
     floor: usize,
     max_extras: usize,
+    debt: &[(&str, &str)],
 ) {
     let mut runs = BTreeMap::new();
     for stem in profile::stems() {
@@ -399,7 +400,8 @@ fn p0_on_the_recordings(
     );
     for u in &s.unexplained_list {
         assert!(
-            S3_DEBT.contains(&(u.0.as_str(), u.1.as_str())),
+            S3_DEBT.contains(&(u.0.as_str(), u.1.as_str()))
+                || debt.contains(&(u.0.as_str(), u.1.as_str())),
             "{what}: a decode jt9 lacks that is not attested and not pinned debt: {u:?}"
         );
     }
@@ -413,6 +415,7 @@ fn the_p0_window_configuration_meets_its_floor() {
         "P0 window",
         P0_WINDOW_FLOOR,
         P0_WINDOW_MAX_EXTRAS,
+        &[],
     );
 }
 
@@ -424,8 +427,45 @@ fn the_p0_late_configuration_meets_its_floor() {
         "P0 late",
         P0_LATE_FLOOR,
         P0_LATE_MAX_EXTRAS,
+        &[],
     );
 }
+
+/// The CoreS3's window path as it runs (24 candidates, `CellsOptions::p0_window_esp32s3`) and the P2 configuration (`CellsOptions::p2_late`, `mfsk-serve`'s): each with its floor and ceiling.
+#[cfg(feature = "fixed-point")]
+#[test]
+fn the_esp32s3_window_and_p2_configurations_meet_their_floors() {
+    use mfsk_core::ft8::decode_block::CellsOptions;
+    p0_on_the_recordings(
+        &CellsOptions::p0_window_esp32s3(),
+        "P0 window, ESP32-S3",
+        P0_WINDOW_ESP32S3_FLOOR,
+        P0_WINDOW_ESP32S3_MAX_EXTRAS,
+        &[],
+    );
+    p0_on_the_recordings(
+        &CellsOptions::p2_late(),
+        "P2 late",
+        P2_LATE_FLOOR,
+        P2_LATE_MAX_EXTRAS,
+        &P2_DEBT,
+    );
+}
+
+/// Measured 2026-12-06, `jt9`'s 402: the ESP32-S3's window 276 (extras 2; `p0_window`'s 30 candidates 280); P2 338 (extras 9).
+#[cfg(feature = "fixed-point")]
+const P0_WINDOW_ESP32S3_FLOOR: usize = 276;
+#[cfg(feature = "fixed-point")]
+const P0_WINDOW_ESP32S3_MAX_EXTRAS: usize = 2;
+#[cfg(feature = "fixed-point")]
+const P2_LATE_FLOOR: usize = 338;
+#[cfg(feature = "fixed-point")]
+const P2_LATE_MAX_EXTRAS: usize = 9;
+/// **Debt, not judged**: the one output of the P2 configuration that `jt9` lacks and that is neither attested (`profile::ATTESTED_EXTRAS`) nor in `S3_DEBT`, found 2026-12-06 when
+/// the configuration `mfsk-serve` ships was first put under this guard (it had run on the Pi since 2026-12-04 without one). Whether it is a real station `jt9` misses or a
+/// phantom of the whole-slot SIC is not established.
+#[cfg(feature = "fixed-point")]
+const P2_DEBT: [(&str, &str); 1] = [("websdr_test9", "VE6BTC W1JGM R-22")];
 
 /// Measured 2026-11-27, `jt9`'s 402: window 280 (extras 2), late 324 (extras 5). The plain cells flow with the faithful inline OSD gets 286 / 332 (the gate, seeds `a` and `d` and the cap of 6 cost 6 and 8
 /// on these 22 recordings: 2 %, against 0.6 % on the 4 780 slots of design note section 29).
@@ -467,6 +507,8 @@ fn the_p0_configurations_decode_nothing_from_noise() {
     for (i, (name, options)) in [
         ("window", CellsOptions::p0_window()),
         ("late", CellsOptions::p0_late()),
+        ("window, ESP32-S3", CellsOptions::p0_window_esp32s3()),
+        ("P2 late", CellsOptions::p2_late()),
     ]
     .into_iter()
     .enumerate()

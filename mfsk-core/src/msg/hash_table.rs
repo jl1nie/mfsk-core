@@ -194,6 +194,9 @@ pub struct CallsignHashTable {
     /// The unified LRU, most recent first.
     #[cfg(feature = "hash-table-small")]
     entries: Option<Vec<Entry>>,
+    /// Entries the unified table holds ([`Self::with_capacity22`]; [`N_ENTRIES`] by default).
+    #[cfg(feature = "hash-table-small")]
+    cap: usize,
     /// Live entries — upstream's `nzhash`.
     n22: usize,
 }
@@ -212,7 +215,20 @@ impl CallsignHashTable {
             hash22: None,
             #[cfg(feature = "hash-table-small")]
             entries: None,
+            #[cfg(feature = "hash-table-small")]
+            cap: N_ENTRIES,
             n22: 0,
+        }
+    }
+
+    /// An empty table of `entries` callsigns (at least 1) instead of [`N_ENTRIES`] (256, 7.2 KB): for a board whose heap is sized to the byte, the profile chooses
+    /// (`hash-table-small` only; each entry is 28 B, a call and its three hashes). The LRU is the same; fewer entries forget a station sooner (the CoreS3 on 40 m saw
+    /// 100 distinct callsigns in its first 15 minutes, 2026-09-20).
+    #[cfg(feature = "hash-table-small")]
+    pub fn with_capacity22(entries: usize) -> Self {
+        Self {
+            cap: entries.max(1),
+            ..Self::new()
         }
     }
 
@@ -303,7 +319,7 @@ impl CallsignHashTable {
                         h12: 0,
                         h22: 0,
                     };
-                    N_ENTRIES
+                    self.cap
                 ]
             });
             let new = Entry {
@@ -320,7 +336,7 @@ impl CallsignHashTable {
                 t[..=pos].rotate_right(1);
                 return;
             }
-            if self.n22 < N_ENTRIES {
+            if self.n22 < self.cap {
                 self.n22 += 1;
             }
             t[..self.n22].rotate_right(1);
@@ -445,7 +461,7 @@ impl CallsignHashTable {
         }
         #[cfg(feature = "hash-table-small")]
         {
-            N_ENTRIES
+            self.cap
         }
     }
 }
@@ -606,6 +622,24 @@ mod tests {
         }
         #[cfg(feature = "hash-table-small")]
         assert_eq!(t.entries.as_ref().unwrap().len(), N_ENTRIES);
+    }
+
+    /// A board's own size (`with_capacity22`): the table holds that many entries and allocates no more, the LRU evicting the oldest past it. **Fails if** the
+    /// size is ignored (the default's 256 allocated), or the LRU keeps more than it or evicts the newest.
+    #[cfg(feature = "hash-table-small")]
+    #[test]
+    fn a_table_of_a_chosen_size_holds_that_many() {
+        let mut t = CallsignHashTable::with_capacity22(64);
+        assert_eq!(t.capacity22(), 64);
+        for i in 0..100 {
+            t.insert(&alloc::format!("A{i}BC"));
+        }
+        assert_eq!(t.len22(), 64);
+        assert_eq!(t.entries.as_ref().unwrap().len(), 64);
+        // the newest 64 resolve, the oldest 36 are gone
+        assert_eq!(t.lookup22(ihashcall("A99BC", 22)), Some("A99BC"));
+        assert_eq!(t.lookup22(ihashcall("A36BC", 22)), Some("A36BC"));
+        assert_eq!(t.lookup22(ihashcall("A35BC", 22)), None);
     }
 
     /// The whole point of `hash-table-small`: one entry answers all

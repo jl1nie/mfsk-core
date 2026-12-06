@@ -894,9 +894,31 @@ const ROWS_READ: i32 = 2 * 78 + 1;
 /// Whether every row the decode of `cand` reads is already written in `store` (`j0 + 157 < filled_rows`): the early / late split of the board's emit, which decodes the
 /// candidates whose symbols have all arrived and defers the rest to the slot's end.
 pub fn candidate_ready(store: &HalfDbCells, cand: &SyncCandidate) -> bool {
-    let tstep = store.rate.cells_nstep() as f32 / store.rate.hz() as f32;
-    let j0 = ((cand.dt_sec + 0.5) / tstep).round() as i32;
-    j0 + ROWS_READ < store.filled as i32
+    rows_for_dt(store.rate, cand.dt_sec) <= store.filled
+}
+
+/// The row count of a board's **emit** (`pi3_stream`'s, the CoreS3's, the RP2350's, `mfsk-serve`'s `slot_emit`): the decodes that must be out before the reply deadline start
+/// when this many rows are written (row `r` at about `r x 80 ms` of the slot: 14.1 s), on the candidates [`candidate_ready`] then. It is [`rows_for_dt`] at a DT of 0.8 s: every
+/// candidate up to that DT is decoded at the emit, a later one waits for the slot's end (`FT8_REPLY_TIMELINE.md` sections 6-8).
+pub const EMIT_ROWS: usize = 174;
+
+/// Two search positions this close in frequency (one carrier cell of 3.125 Hz, and its rounding) and in DT (a row and a half of 80 ms) are one signal: a later search's
+/// candidate at the place of one already tried is not tried again (`pi3_stream`'s tail, `mfsk-serve`'s SIC and tail).
+pub const SAME_PLACE_HZ: f32 = 3.2;
+/// See [`SAME_PLACE_HZ`].
+pub const SAME_PLACE_S: f32 = 0.12;
+
+/// Whether positions (`f1`, `dt1`) and (`f2`, `dt2`) are one signal's ([`SAME_PLACE_HZ`], [`SAME_PLACE_S`]).
+pub fn same_place(f1: f32, dt1: f32, f2: f32, dt2: f32) -> bool {
+    (f1 - f2).abs() <= SAME_PLACE_HZ && (dt1 - dt2).abs() <= SAME_PLACE_S
+}
+
+/// The rows of the store a candidate at `dt_sec` needs written before its decode reads them all (the count [`candidate_ready`] waits for): its first symbol's row
+/// (`(dt + 0.5 s)` over the row step), the 157 after it (79 symbols every second row and the retry's row), and that row itself.
+pub fn rows_for_dt(rate: Ft8Rate, dt_sec: f32) -> usize {
+    let tstep = rate.cells_nstep() as f32 / rate.hz() as f32;
+    let j0 = num_traits::Float::round((dt_sec + 0.5) / tstep) as i32;
+    (j0 + ROWS_READ + 1).max(0) as usize
 }
 
 /// The search of a **residual** (the audio minus the signals decoded so far: `ft8dec_sic::ResidualSource`) restricted to the carriers within
@@ -1886,5 +1908,50 @@ mod tests {
             }
             assert!(checked > 50_000, "{name}: {checked} positions checked");
         }
+    }
+
+    /// `rows_for_dt` is the split the board's emit was measured with (`j0 + 157 < filled`, `j0 = round((dt + 0.5 s) / 80 ms)`: a candidate's 79 symbols every second row and
+    /// the retry's row after the last), at every DT the search gives (-2.5 .. +2.5 s, on the 80 ms grid and off it), and `candidate_ready` follows it. **Fails if** the row
+    /// step, the rows read or the rounding move (the emit's early / late split and the partner pass's wait would move with them).
+    #[test]
+    fn rows_for_dt_is_the_emits_measured_split() {
+        let mut store = HalfDbCells::new(Ft8Rate::Hz8000, 64, 8, 184);
+        for i in -250..=250 {
+            let dt = i as f32 * 0.01;
+            let j0 = num_traits::Float::round((dt + 0.5) / 0.08) as i32;
+            let n = rows_for_dt(Ft8Rate::Hz8000, dt);
+            assert_eq!(n as i32, (j0 + 158).max(0), "dt {dt}");
+            if n == 0 || n > 184 {
+                continue;
+            }
+            let cand = SyncCandidate {
+                freq_hz: 1_000.0,
+                dt_sec: dt,
+                score: 1.0,
+            };
+            store.mark_filled(n);
+            assert!(
+                candidate_ready(&store, &cand),
+                "dt {dt}: not ready at {n} rows"
+            );
+            store.mark_filled(n - 1);
+            assert!(
+                !candidate_ready(&store, &cand),
+                "dt {dt}: ready at {} rows",
+                n - 1
+            );
+        }
+    }
+
+    /// The emit's row count is the rows a candidate at DT 0.8 s needs: **fails if** either moves without the other.
+    #[test]
+    fn the_emit_is_where_a_candidate_at_0_8_s_is_ready() {
+        assert_eq!(rows_for_dt(Ft8Rate::Hz8000, 0.8), EMIT_ROWS);
+        assert!(rows_for_dt(Ft8Rate::Hz8000, 0.85) > EMIT_ROWS);
+        assert!(
+            same_place(1000.0, 0.1, 1003.1, 0.21)
+                && !same_place(1000.0, 0.1, 1003.3, 0.1)
+                && !same_place(1000.0, 0.1, 1000.0, 0.23)
+        );
     }
 }

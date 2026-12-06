@@ -773,13 +773,8 @@ pub fn run_slot_s3_options(
     use mfsk_core::ft8::decode_block::decode_block_cells_with;
     let base = heap::reset_peak();
     let t = Instant::now();
-    let out = decode_block_cells_with(
-        slot,
-        rate,
-        &GatedSearch::new(200.0, 3000.0, SYNC_MIN, GATE_KEEP.max(options.max_cand)),
-        options,
-    )
-    .expect("the cells flow runs at 8 kHz in the fixed-point build");
+    let out = decode_block_cells_with(slot, rate, &options.search(), options)
+        .expect("the cells flow runs at 8 kHz in the fixed-point build");
     let ms = t.elapsed().as_secs_f64() * 1e3;
     let peak_heap = heap::peak().saturating_sub(base);
     let decodes = out
