@@ -469,6 +469,12 @@ required-features = ["cells-ap"]
 name              = "pi3_sic_split"
 required-features = ["cells-flow"]
 
+# The Pico 2 W's FT4 receiver modelled on the host (4734ba1): the whole example is the FT4 cells flow. Without this the merge gate
+# (`full,internal-testing`) compiled it and failed (E0432), red on main from 07a49dbb.
+[[example]]
+name              = "pico_ft4"
+required-features = ["cells-flow"]
+
 # The QSO-context AP together with the SIC in a busy band (docs/notes/FT8_REPLY_TIMELINE.md): the cells flow and its AP rung.
 [[example]]
 name              = "ap_busy_cells"
