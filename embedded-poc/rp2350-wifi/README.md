@@ -24,6 +24,8 @@ CI-V, one transmitted frame).
 | `parity 0` / `1` / `any` | the slots the context applies in (the partner's) |
 | `blind off` / `tail` / `all` | the blind-CQ rung (`off`: measured not to fit the emit) |
 | `dump on` / `off` | the slots' audio as `A` lines, for the comparison with `jt9` |
+| `proto ft8` / `ft4` | the protocol decoded, one at a time (`rx.rs`: the switch waits for the decode in flight, frees one before making the other) |
+| `ft4cand N` | FT4's candidates a slot, 1-30 (30: the preset; 24 and 20 trade 0.9 % and 2.3 % of the decodes for time, `PROFILES.md` section 0) |
 | `show` | the settings |
 
 A packet that is exactly `B` (one byte) reboots to BOOTSEL (`flash.sh`).
@@ -43,4 +45,6 @@ knob, 167 KB), `NTP_HOST`. `DIAL_HZ`, `SPY_ADDR`, `QSO`, `QSO_PARITY`, `BLIND_CQ
 - `make_bench_slots.py`, `make_threshold_bench.py` (a partner added at `jt9`-calibrated SNRs), `score_bench.py`.
 - `iq_to_pico.py` + `spy_replay.py`: a `live_cells --record-iq` recording turned into this board's SpyServer stream and replayed on its slot phase (under WSL in mirrored
   networking the Hyper-V firewall needs an inbound rule for the port).
+- `synth_iq.py OUT SLOT_S DIAL slot.wav...`: slots of 12 kHz audio (FT4's or FT8's) turned into this board's SpyServer stream on the UTC grid, for
+  `spy_replay.py` (many stations where the air has none). FT4's bench file: `mfsk-core/examples/pico_ft4.rs --bench OUT` (`BENCH=OUT PROTO=ft4`).
 - `get-firmware.sh`: the cyw43 firmware blobs into `fw/` (not committed).

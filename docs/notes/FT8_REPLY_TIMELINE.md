@@ -626,6 +626,11 @@ The emit's decodes are in hand before the boundary (the reply deadline, section 
 candidates near the partner run the rung's OSD: 1 006 ms against 685 without the context). The tail's later numbers on IQ include the stream's own latency (the last
 samples arrive after the boundary). Details and the decodes: `PROFILES.md` section 0, "Update 2026-12-06".
 
+**FT4 on the same board (2026-12-07)**: a 7.5 s slot whose capture closes at 6.775 s (the frames end at 5.54 s + DT); the decode, both cores, is done
+0.67-1.20 s after the close on recorded slots and 0.72-1.46 s over Wi-Fi (14 synthesized slots; 20 to 30 candidates), i.e. -0.03 to +0.78 s from the slot's
+end. A reply's audio starts 0.5 s after the boundary (sent 150 ms earlier into the IC-705): the decision is due 1.075 s after the close. Measured, not yet a
+transmitter: `PROFILES.md` section 0, "Update 2026-12-07".
+
 ## 9. Not measured
 
 - **E**, the encode time on the Pi. **L**, the output chain: the Pi's USB audio to the IC-705 and its VOX turnaround (no IC-705 was on the Pi).

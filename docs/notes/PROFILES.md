@@ -104,6 +104,25 @@ on recorded slots replayed from flash (`BENCH`, `docs/notes/EMBEDDED_WORKFLOW.md
   (-234 at worst), tail +351 ms, heap peak 346 KB (20 KB under the IQ's); the frequency and mode set over CI-V when asked. Transmitting through the same
   protocol (host client) and what it showed: `docs/notes/IC705_NETWORK_REMOTE.md`.
 
+**Update 2026-12-07: FT4 on the RP2350 (P0, `embedded-poc/rp2350-wifi/src/ft4.rs`).** The library's FT4 cells flow at 8 kHz (`Ft4Rate::Hz8000`,
+`p0_for`), modelled first on the host (`mfsk-core/examples/pico_ft4.rs`: the board's slot buffer, producer, periodogram and worker made once; the same
+decodes as `decode_slot_at` on 250 `ft4_mult` scenes and the WSJT-X sample, 2 384 of their 3 624, none outside the truth; closing the capture at 6.775 s
+as the CoreS3 does decodes the same as 7.5 s; heap peak 268 KB). On the board, both cores dealing the 30 candidates through one counter (core 0 between
+its network messages), the slot switched at run time (`proto ft4`, `rx.rs`: one protocol's memory at a time):
+
+| input | decodes | after the capture's close (median / max) | heap peak | core 0 stack |
+|---|---|---|---|---|
+| 8 recorded slots from flash (`BENCH`, no Wi-Fi), one core | 84 of 7 slots (host 85) | 1.47 / 2.37 s | 311 KB | 4 KB |
+| the same, two cores | 96 of 8 (host 97), none dropped | 0.67 / 1.20 s | 339 KB | 23.8 KB |
+| 14 synthesized slots over Wi-Fi (`synth_iq.py` + `spy_replay.py`), 30 candidates | 143 of 205, all in the truth | 1.06 / 1.46 s | 362 KB | 27.3 of 33.2 KB |
+| the same, 24 candidates (`ft4cand 24`) | 138 | 0.89 / 1.43 s | 362 KB | |
+| the same, 20 candidates | 134 | 0.72 / 1.11 s | 362 KB | |
+
+A candidate was 41 ms at first, 19 of them the refinement's ~1 000 `cosf` / `sinf` (double precision in software on the M33): the library now makes its
+coarse grid once (bit for bit the same results, CHANGELOG). The CoreS3's budget (1 025 ms after the close) is met by 6, 11 and 12 of the 14 slots at 30,
+24 and 20 candidates; the count stays 30 until FT4's transmitter sets the deadline. On air: one real station decoded (7 047.5 kHz); our own FT4 frames
+into the dummy load did not leave the radio (PTT answered, ALC 0, Po 4: the radio's state, not checked yet).
+
 **Update 2026-12-06: the CoreS3 (P1) onto the same named parts.** `m5stack-cores3-app/src/cells_pipeline.rs` and `cells_sic.rs` now take the library's
 `CellsOptions::p1_window()` (then named `p0_window_esp32s3`), `options.search()`, `EMIT_ROWS` (the `MFSK_EMIT_ROWS` knob kept) and `ApContext::rows_needed` in place of literals that equalled
 them, and **12 -> 8 kHz through `Polyphase12To8k`** in place of `LinearResamplerI16To8k` (the images at `4000 - f`, `FT8_REPLY_TIMELINE.md` 8.8), its buffers kept

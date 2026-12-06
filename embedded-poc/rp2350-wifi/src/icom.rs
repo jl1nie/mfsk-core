@@ -169,7 +169,7 @@ pub struct Stats {
 
 /// One session with the radio: log in, ask for the 8 kHz audio, feed the slotter until the stream stops or the host changes the source or the radio's address
 /// (`config::GEN`). `audio_buf` is the audio socket's receive buffer.
-pub async fn session(stack: embassy_net::Stack<'static>, radio: [u8; 4], audio_buf: &mut [u8], slotter: &mut ft8::Slotter, stats: &mut Stats) {
+pub async fn session(stack: embassy_net::Stack<'static>, radio: [u8; 4], audio_buf: &mut [u8], slotter: &mut crate::rx::Slotter, stats: &mut Stats) {
     if USER.is_empty() {
         info!("icom: no account in the build (ICOM_USER / ICOM_PASS from .icom.env)");
         Timer::after(Duration::from_secs(5)).await;
@@ -517,7 +517,6 @@ pub async fn session(stack: embassy_net::Stack<'static>, radio: [u8; 4], audio_b
             _ => {}
         }
         slotter.poll();
-        ft8::core0_help();
         if now - t_rep >= Duration::from_secs(15) {
             crate::report(stats.bytes / 15, stats.lost, slotter);
             stats.bytes = 0;
@@ -565,7 +564,7 @@ async fn civ_send(civ: &UdpSocket<'_>, to: IpEndpoint, v: &mut Ids, seq_b: &mut 
 
 /// `samples` of audio to the slotter as indices `k..`, the anchor from their arrival (the radio's first 1.4 s come in a burst: their `arrival - elapsed` falls
 /// until the stream settles, and the 30 s minimum takes the settled one).
-fn feed(slotter: &mut ft8::Slotter, est: &mut mfsk_core::slotgrid::AnchorEstimate, k: &mut u64, samples: &[f32], arrival: i64) {
+fn feed(slotter: &mut crate::rx::Slotter, est: &mut mfsk_core::slotgrid::AnchorEstimate, k: &mut u64, samples: &[f32], arrival: i64) {
     let n = *k + samples.len() as u64;
     let best = est.push_elapsed(n, (n as i64) * 125_000, arrival);
     slotter.push(*k, samples, (n >= 16_000).then_some(best));

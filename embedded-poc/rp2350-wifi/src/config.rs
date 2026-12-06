@@ -42,6 +42,13 @@ pub struct Qso {
     pub his: Call,
 }
 
+/// The protocol the board decodes (`proto ft8|ft4`): one at a time, the other's memory freed (`rx.rs`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Proto {
+    Ft8,
+    Ft4,
+}
+
 /// Where the audio comes from: a SpyServer's IQ (`spy`, the dial set there) or an Icom radio's own audio over its network remote (`icom`, the radio's frequency).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Source {
@@ -66,6 +73,7 @@ pub struct Config {
     pub dial_set: bool,
     /// The radio's mode (`icom`, CI-V 0x06 and the data mode 0x1A 06), when asked for: `None` leaves the radio's own.
     pub mode: Option<Mode>,
+    pub proto: Proto,
 }
 
 /// A radio mode as CI-V 0x06 names it (`code`), with the data mode (`-D`) on or off.
@@ -143,6 +151,7 @@ pub fn init() {
         blind,
         dial_set: option_env!("DIAL_HZ").is_some(),
         mode: None,
+        proto: if option_env!("PROTO") == Some("ft4") { Proto::Ft4 } else { Proto::Ft8 },
     };
     DUMP.store(option_env!("DUMP").is_some(), Ordering::Relaxed);
     CFG.lock(|v| v.set(Some(c)));
@@ -178,6 +187,20 @@ pub fn apply(line: &str) -> Result<(), &'static str> {
             c.icom = parse_addr(a.as_str()).ok_or("icom: a.b.c.d")?.0;
         }
         "spy" => c.spy = parse_addr(arg).ok_or("spy: a.b.c.d:port")?,
+        "ft4cand" => {
+            let n: usize = arg.parse().map_err(|_| "ft4cand: candidates a slot, 1-30")?;
+            if !(1..=30).contains(&n) {
+                return Err("ft4cand: candidates a slot, 1-30");
+            }
+            crate::ft4::MAX_CAND.store(n, Ordering::Relaxed);
+        }
+        "proto" => {
+            c.proto = match arg {
+                "ft8" => Proto::Ft8,
+                "ft4" => Proto::Ft4,
+                _ => return Err("proto: ft8 or ft4"),
+            }
+        }
         "qso" if arg == "off" => c.qso = None,
         "qso" => c.qso = Some(parse_qso(arg)?),
         "parity" => {
@@ -206,7 +229,7 @@ pub fn apply(line: &str) -> Result<(), &'static str> {
                 Ordering::Relaxed,
             );
         }
-        _ => return Err("commands: source, dial, mode, spy, icom, qso, parity, blind, dump, show"),
+        _ => return Err("commands: proto, ft4cand, source, dial, mode, spy, icom, qso, parity, blind, dump, show"),
     }
     CFG.lock(|v| v.set(Some(c)));
     GEN.fetch_add(1, Ordering::Release);
@@ -227,7 +250,9 @@ pub fn show() {
     }
     let (o, port) = c.spy;
     crate::info!(
-        "config: source={} dial={}{} mode={}{} spy={}.{}.{}.{}:{} icom={}.{}.{}.{} qso={} parity={} blind={} dump={}",
+        "config: proto={} ft4cand={} source={} dial={}{} mode={}{} spy={}.{}.{}.{}:{} icom={}.{}.{}.{} qso={} parity={} blind={} dump={}",
+        if c.proto == Proto::Ft4 { "ft4" } else { "ft8" },
+        crate::ft4::MAX_CAND.load(Ordering::Relaxed),
         if c.source == Source::Icom { "icom" } else { "spy" },
         c.dial,
         if c.dial_set { "" } else { " (the radio's own with icom)" },

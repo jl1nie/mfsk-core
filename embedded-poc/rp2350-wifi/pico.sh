@@ -8,6 +8,7 @@
 #   ./pico.sh watch [FILE]             show a capture (the newest by default) without touching the board
 #
 # settings (sent at the start; the board keeps them until it reboots, then the build's defaults):
+#   --proto ft8|ft4    the protocol decoded (one at a time; the switch waits for the decode in flight)
 #   --source spy|icom  the audio: a SpyServer's IQ (spy), or an Icom radio's own audio over its network remote (icom; its account from .icom.env)
 #   --icom A.B.C.D     the Icom radio
 #   --dial HZ          the dial frequency (spy: the IQ asked for; icom: the radio tuned to it over CI-V, otherwise the radio keeps its own)
@@ -56,6 +57,8 @@ if [ "$cmd" = bench ]; then
 fi
 while [ $# -gt 0 ]; do
     case "$1" in
+        --proto) cmds+=("proto $2"); shift 2 ;;
+        --ft4cand) cmds+=("ft4cand $2"); shift 2 ;;
         --source) cmds+=("source $2"); shift 2 ;;
         --icom) cmds+=("icom $2"); shift 2 ;;
         --dial) cmds+=("dial $2"); shift 2 ;;

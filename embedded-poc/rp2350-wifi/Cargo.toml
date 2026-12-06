@@ -9,7 +9,7 @@ description = "Prototype: a Pico 2 W takes IQ from a SpyServer over Wi-Fi and de
 [workspace]
 
 [dependencies]
-mfsk-core = { path = "../../mfsk-core", default-features = false, features = ["alloc", "ft8", "fft-extern", "cells-flow", "cells-ap", "osd", "hash-table-small"] }
+mfsk-core = { path = "../../mfsk-core", default-features = false, features = ["alloc", "ft8", "ft4", "fft-extern", "cells-flow", "cells-ap", "osd", "hash-table-small"] }
 cortex-m = "0.7.10"
 cortex-m-rt = "0.7.7"
 cyw43 = "0.7.0"

@@ -11,9 +11,11 @@
 
 extern crate alloc;
 mod config;
+mod ft4;
 mod ft8;
 mod icom;
 mod qso;
+mod rx;
 mod tx;
 // the QSO machines and their arithmetic, from the boards' shared crate (pure: `heapless` and `alloc`; tested on the host by `hosttest/mfsk-app-shared`)
 #[path = "../../mfsk-app-shared/src/activator.rs"]
@@ -408,7 +410,8 @@ async fn main(spawner: Spawner) {
         CORE1_STACK_LO.store(st.mem.as_ptr() as usize, core::sync::atomic::Ordering::Relaxed);
         CORE1_STACK_LEN.store(st.mem.len(), core::sync::atomic::Ordering::Relaxed);
     }
-    embassy_rp::multicore::spawn_core1(p.CORE1, unsafe { &mut *core::ptr::addr_of_mut!(CORE1_STACK) }, || ft8::core1_loop());
+    // core 1: the protocol's decode loop (`proto ft8|ft4` at run time, `PROTO` the build's default; `rx.rs`)
+    embassy_rp::multicore::spawn_core1(p.CORE1, unsafe { &mut *core::ptr::addr_of_mut!(CORE1_STACK) }, || rx::core1_main());
 
     // USB CDC for the report
     let driver = Driver::new(p.USB, Irqs);
@@ -467,7 +470,11 @@ async fn main(spawner: Spawner) {
 
     // the bench never returns; what follows is the Wi-Fi build's
     #[cfg(bench)]
-    bench_run().await;
+    if option_env!("PROTO") == Some("ft4") {
+        bench_run4().await;
+    } else {
+        bench_run().await;
+    }
 
     // Wi-Fi
     let fw = cyw43::aligned_bytes!("../fw/43439A0.bin");
@@ -535,7 +542,7 @@ async fn main(spawner: Spawner) {
     // the slotter (and the producer it owns, lent to core 1 for an emit or a tail) lives across reconnections: a new stream's audio starts again at index 0, which
     // the slotter takes as a break (the open slot dropped, `Slotter::push`) while core 1 finishes what it holds. It was made per stream until 2026-12-06, and a
     // reconnection then freed a producer core 1 could still be reading (the first dial change from the host ended in a reboot)
-    let mut slotter = ft8::Slotter::new();
+    let mut slotter = rx::Slotter::new();
     loop {
         let cfg = config::get();
         // the radio's own audio over its network remote (`icom`): 8 kHz PCM straight to the slotter, the audio socket receiving into the TCP socket's buffer
@@ -698,7 +705,6 @@ async fn main(spawner: Spawner) {
                 rx.set_time(best + elapsed, n);
             }
             slotter.poll();
-            ft8::core0_help();
             // a socket with data waiting never yields (its read returns at once): let the USB task drain the log, or the pipe fills and the audio lines are
             // dropped (`DUMP`: 19 lines in 60 s before this)
             embassy_futures::yield_now().await;
@@ -721,15 +727,15 @@ async fn main(spawner: Spawner) {
 }
 
 /// The report line every 15 s (both sources): the stream's bytes a second and its losses, the dump and report pipes, the slots, both cores, the heap.
-pub fn report(bytes_per_s: usize, lost: u32, slotter: &ft8::Slotter) {
+pub fn report(bytes_per_s: usize, lost: u32, slotter: &rx::Slotter) {
     info!(
         "net: {} B/s, lost {}; dump lines dropped {}, report lines dropped {}; slots decoded {}, dropped {}; core 1: phase {}, waiting for a store {}, steps {}, stack {} B of {}; core 0 stack {} B of {}; slotter {}; heap {} KB (peak {} KB)",
         bytes_per_s,
         lost,
         DUMP_DROPPED.load(core::sync::atomic::Ordering::Relaxed),
         LOG_DROPPED.load(core::sync::atomic::Ordering::Relaxed),
-        slotter.slots_done,
-        slotter.slots_dropped,
+        slotter.slots_done(),
+        slotter.slots_dropped(),
         ft8::PHASE.load(core::sync::atomic::Ordering::Relaxed),
         ft8::CORE1_WAITING.load(core::sync::atomic::Ordering::Relaxed),
         ft8::CORE1_STEP.load(core::sync::atomic::Ordering::Relaxed),
@@ -737,7 +743,7 @@ pub fn report(bytes_per_s: usize, lost: u32, slotter: &ft8::Slotter) {
         CORE1_STACK_LEN.load(core::sync::atomic::Ordering::Relaxed),
         core0_stack_used(),
         core0_stack_size(),
-        slotter.state(),
+        slotter,
         ft8::LIVE.load(core::sync::atomic::Ordering::Relaxed) / 1024,
         ft8::PEAK.load(core::sync::atomic::Ordering::Relaxed) / 1024
     );
@@ -865,6 +871,59 @@ static BENCH_SLOTS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bench.raw"
 /// build (`docs/notes/EMBEDDED_WORKFLOW.md`, "Developing a decoder on a board"). The receiver is built as on air (its heap is the run's) and not fed. The audio is given
 /// in pieces of 256 samples every 32 ms (about the IQ messages' cadence), each followed by the network loop's `poll` and core 0's emit share; the slots keep their recorded
 /// UTC (the clock is set so that the first slot starts 2 s after the audio, which warms the level up on that slot's first 2 s), and are played again and again.
+/// The FT4 bench (`BENCH=<file>` with `PROTO=ft4`; the file from `mfsk-core/examples/pico_ft4.rs --bench`): 7.5 s slots of 8 kHz audio from flash at the pace of
+/// the air, as [`bench_run`] does for FT8. Layout: `b"BNC4"`, u32 slots, i64 UTC of the first slot (ms, on the 7.5 s grid), each slot's 60 000 samples.
+#[cfg(bench)]
+async fn bench_run4() -> ! {
+    use core::sync::atomic::Ordering::Relaxed;
+    let n = u32::from_le_bytes(BENCH_SLOTS[4..8].try_into().unwrap()) as usize;
+    let first_ms = i64::from_le_bytes(BENCH_SLOTS[8..16].try_into().unwrap());
+    let audio = &BENCH_SLOTS[16..];
+    assert!(&BENCH_SLOTS[..4] == b"BNC4" && audio.len() == n * 120_000, "BENCH: an FT4 slots file");
+    let sample = |k: usize| -> f32 {
+        let i = 2 * (k % (n * 60_000));
+        let v = i16::from_le_bytes([audio[i], audio[i + 1]]) as f32;
+        if option_env!("BENCH_FIXED").is_some() { v } else { v / 32_768.0 }
+    };
+    info!("bench: {} FT4 slots from UTC {} ms, heap {} KB", n, first_ms, ft8::LIVE.load(Relaxed) / 1024);
+    // audio index 16 000 (2 s in: the warm-up is slot 0's first 2 s) is slot 0's start
+    let anchor = first_ms * 1_000_000 - 2_000_000_000;
+    let t0 = Instant::now();
+    ft8::UTC_OFF_NS.store(anchor - t0.as_micros() as i64 * 1_000, Relaxed);
+    let mut slotter = ft4::Slotter::new();
+    slotter.new_stream(option_env!("BENCH_FIXED").is_some());
+    let mut piece = [0f32; 256];
+    let (mut k, mut t_rep) = (0u64, Instant::now());
+    loop {
+        let due = t0 + Duration::from_micros((k + 256) * 125);
+        Timer::at(due).await;
+        for (j, v) in piece.iter_mut().enumerate() {
+            let i = k as usize + j;
+            *v = sample(if i < 16_000 { i } else { i - 16_000 });
+        }
+        slotter.poll();
+        slotter.push(k, &piece, Some(anchor));
+        k += 256;
+        let now = Instant::now();
+        if (now - t_rep).as_secs() >= 15 {
+            info!(
+                "bench: slots decoded {}, dropped {}; core 1 stack {} B of {}; core 0 stack {} B of {}; slotter {}; heap {} KB (peak {} KB); late {} ms",
+                slotter.slots_done,
+                slotter.slots_dropped,
+                core1_stack_used(),
+                CORE1_STACK_LEN.load(Relaxed),
+                core0_stack_used(),
+                core0_stack_size(),
+                slotter.state(),
+                ft8::LIVE.load(Relaxed) / 1024,
+                ft8::PEAK.load(Relaxed) / 1024,
+                (now - due).as_millis()
+            );
+            t_rep = now;
+        }
+    }
+}
+
 #[cfg(bench)]
 async fn bench_run() -> ! {
     use core::sync::atomic::Ordering::Relaxed;

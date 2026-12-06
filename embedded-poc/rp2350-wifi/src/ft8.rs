@@ -138,10 +138,19 @@ impl Fft for F32Fft {
 struct P32;
 impl FftPlanner for P32 {
     fn plan_forward(&mut self, len: usize) -> Box<dyn Fft> {
-        Box::new(F32Fft { len, inverse: false })
+        // microfft for the powers of two; the library's own for the rest (FT4's periodogram: 1 536 points at 8 kHz)
+        if len.is_power_of_two() {
+            Box::new(F32Fft { len, inverse: false })
+        } else {
+            mfsk_core::engine::fft::BuiltinPlanner.plan_forward(len)
+        }
     }
     fn plan_inverse(&mut self, len: usize) -> Box<dyn Fft> {
-        Box::new(F32Fft { len, inverse: true })
+        if len.is_power_of_two() {
+            Box::new(F32Fft { len, inverse: true })
+        } else {
+            mfsk_core::engine::fft::BuiltinPlanner.plan_inverse(len)
+        }
     }
 }
 #[unsafe(no_mangle)]
@@ -199,8 +208,12 @@ impl Fft16 for F32Plan2560 {
 struct P16;
 impl FftPlanner16 for P16 {
     fn plan_forward(&mut self, len: usize) -> Box<dyn Fft16> {
-        assert_eq!(len, 2560);
-        Box::new(F32Plan2560 { tw: tw2560() })
+        // the 2 560-point front end (FT8's rows) of our own; the library's for the rest (FT4's rows at 8 kHz: 768 points)
+        if len == 2560 {
+            Box::new(F32Plan2560 { tw: tw2560() })
+        } else {
+            mfsk_core::engine::fft::BuiltinPlanner16.plan_forward(len)
+        }
     }
     fn plan_inverse(&mut self, _len: usize) -> Box<dyn Fft16> {
         panic!("no inverse i16 FFT")
@@ -347,13 +360,13 @@ pub fn core0_help() {
 
 /// The XIP cache's counters (XIP_CTRL CTR_HIT / CTR_ACC, 0x400c_800c / 0x400c_8010; a write clears them): both cores' code and any data in flash (the bench's slots)
 /// go through the one 16 KB cache. Cleared at a stage's start, read at its end: (misses, accesses).
-fn xip_clear() {
+pub(crate) fn xip_clear() {
     unsafe {
         core::ptr::write_volatile(0x400c_800c as *mut u32, 0);
         core::ptr::write_volatile(0x400c_8010 as *mut u32, 0);
     }
 }
-fn xip_read() -> (u32, u32) {
+pub(crate) fn xip_read() -> (u32, u32) {
     let (hit, acc) = unsafe { (core::ptr::read_volatile(0x400c_800c as *const u32), core::ptr::read_volatile(0x400c_8010 as *const u32)) };
     (acc.saturating_sub(hit), acc)
 }
@@ -367,7 +380,8 @@ fn after_end_ms(slot_s: i64) -> f32 {
 }
 
 /// Core 1's loop: an emit (if core 0 posts one), then the tail, then the producer back.
-pub fn core1_loop() -> ! {
+/// Core 1's FT8 loop; it returns, its memory freed, when `rx` switches to FT4 while it waits for work.
+pub fn core1_loop() {
     let tables = CellTables::new();
     let options = CellsOptions::p0_window();
     let depth = options.depth();
@@ -381,6 +395,9 @@ pub fn core1_loop() -> ! {
     loop {
         // the emit or, if none came, the tail
         while EMIT.load(Ordering::Acquire).is_null() && JOB.load(Ordering::Acquire).is_null() {
+            if crate::rx::core1_should_leave(crate::config::Proto::Ft8) {
+                return;
+            }
             cortex_m::asm::wfe();
         }
         let slot_s = JOB_SLOT_S.load(Ordering::Relaxed);
@@ -691,6 +708,11 @@ impl Slotter {
             slots_skipped: 0,
             emits: 0,
         }
+    }
+
+    /// Nothing with core 1 and no closed slot waiting: the slotter may be dropped (`rx`'s switch).
+    pub fn idle(&self) -> bool {
+        self.lent.is_none() && self.closing.is_none() && !BUSY.load(Ordering::Acquire)
     }
 
     /// The closed slot's store to core 1 once its emit is done; core 1's tail done: the producer back, restarted for the open slot and the backlog fed.
