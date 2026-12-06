@@ -91,12 +91,20 @@ bash scripts/install-hooks.sh     # core.hooksPath → .githooks (pre-commit AND
 # merge gate (tiers A+B, ~90 s):
 MFSK_REQUIRE_CORPUS=1 cargo test -p mfsk-core --features full,internal-testing --release
 # "is it green?" — pre-push, the gate, the gate again on a clean checkout of HEAD, skimmer, embedded.
-# Run it directly (in the background if long); its LAST line is `VERIFY PASS` / `VERIFY FAIL: <stage>`:
+# Not a routine step (see "When to run what" below); its LAST line is `VERIFY PASS` / `VERIFY FAIL: <stage>`:
 scripts/verify.sh
 scripts/ci-wait.sh --need 'Kotlin|Swift'   # after a push: CI for HEAD, one last line `CI PASS` / `CI FAIL: …`
 ```
 
 - **Scope**: every gate runs only what the changed paths need (`scripts/scope.sh`; docs / bindings / GUI / embedded-only changes compile nothing on the host). Nothing runs twice: `pre-commit` stamps the tree it linted, `pre-push` skips fmt/clippy/rustdoc for that tree, `scripts/verify.sh` stamps a commit it passed and the push hook then skips its gate; the merge gate runs once, on a clean checkout of HEAD (`--tree` adds the working tree). `PRECOMMIT_FULL=1` / `PREPUSH_LINT=1` / `verify.sh --all` force everything.
+- **When to run what** (the hooks already run the whole check; do not spend the machine on it twice):
+  - **While working**: only the tests that cover the change (`--test <binary>`, a host model, one example). Not the merge gate, not `verify.sh`.
+  - **Commit / push**: the hooks run fmt / clippy / rustdoc and the gate / feature matrix. Do not run them by hand before.
+  - **`verify.sh`** only adds the gate on a clean checkout of HEAD (a test reading a gitignored corpus) and the skimmer / embedded builds. Run it only
+    when that matters (new test data, embedded paths) or when asked: **after committing, once, without `--tree`, before the push and never beside it** (it
+    stamps the commit, so the push hook skips the gate; on uncommitted work the stamp is lost, and beside a push both wait on cargo's build lock).
+  - `git push` opens its SSH connection before the hook runs; a long hook can leave it idle until it drops (`exit 141`, the remote not moved): check the
+    remote with `git ls-remote`, and push with `GIT_SSH_COMMAND="ssh -o ServerAliveInterval=30"`.
 - `pre-commit`: fmt, clippy `-D warnings -D clippy::perf` (`--features full,internal-testing`), rustdoc `-D warnings`.
   `pre-push` (`scripts/pre-push-check.sh`): adds `-D clippy::perf`, the feature matrix (`scripts/feature-matrix.txt`, also ci.yml's list), the `mfsk-ffi` tests
   (only when `mfsk-ffi*` or the gate itself changed; `release.yml` runs them too), FT8 fixed-point floors. The embedded-host hosttest is CI's only.
