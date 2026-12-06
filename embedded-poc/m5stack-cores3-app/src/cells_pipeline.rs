@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! The FT8 receive path on the **cells flow** (`docs/notes/PROFILES.md` section 10, the P0 window path): the chunk queue's 12 kHz audio becomes 8 kHz, a [`CellsProducer`] makes the half-dB cells
+//! The FT8 receive path on the **cells flow** (`docs/notes/PROFILES.md` section 10; the CoreS3 is P1 since 2026-12-06, section 0): the chunk queue's 12 kHz audio becomes 8 kHz, a [`CellsProducer`] makes the half-dB cells
 //! while the slot is captured, the candidates whose rows have arrived are decoded at **row pair 87** (14.08 s into the slot), the rest when the slot ends, the capped OSD pass last, and the
 //! SNR is `SnrBaseline`'s. Selected by the `ft8-cells-flow` feature in place of `decode_pipeline` (the old S3 flow: `dual_core`, `stage1_inc`).
 //!
@@ -11,7 +11,13 @@
 //! The QSO machine is `qso_activator::QsoStep` (the `Activator` and the heard queue, which the late path in `cells_sic` also feeds). **What it does not do**: no cold acquisition and no grid trim (the sink's slot grid is used as it is),
 //! no FT8 A/B knobs. After the slot's end only the candidates the partial search found and did not decode (their rows had not arrived) are decoded, no second search: host, 60 slots, 1 019 decodes
 //! of the complete flow, 1 014 here (`embedded-early` with `NO_FULL=1`: 6 lost, 1 gained) for 470 ms less on the board.
-//! The decode window (`CellsOptions::p0_window()`: 24 candidates (30 in the library; section 36d), `d` floor 16, `CELLS_GATE_OSD`, seeds `AD`, OSD capped at 6, one core) is the library's.
+//! The decode window is the library's [`CellsOptions::p1_window`] (`p0_window` at 24 candidates, section 36d: `d` floor 16, `CELLS_GATE_OSD`, seeds `AD`, OSD capped at 6),
+//! its search [`CellsOptions::search`], the emit at [`EMIT_ROWS`] and the partner pass at [`ApContext::rows_needed`](mfsk_core::ft8::decode_block::ApContext::rows_needed).
+//!
+//! **Kept as they are, with their reasons** (the P0-P2 review, 2026-12-06): the gain from the slot's own first second (`gain_shift_for_peak`; the loss `FT8_REPLY_TIMELINE.md` 8.10
+//! measured came from a gain taken from the slot *before*, which this does not do); the emit's search cut into [`SEARCH_PARTS`] shared with core 1 and `advance` held back while core 1
+//! reads the store (so the store is never written while it is read: no race; the AP and the late path get copies); `Ft8ChunkSink`'s grid (#356); the QSO parity counted from the
+//! slots (`qso_activator`: the transmit scheduler's choice).
 
 use std::collections::VecDeque;
 
@@ -19,25 +25,22 @@ use embedded_shared::pipeline::{self, ChunkMsg};
 use embedded_shared::{esp_dsp_fft, internal_pool};
 use esp_idf_svc::sys::QueueHandle_t;
 use mfsk_app_shared::ui::state::{SlotDecode, UI};
-use mfsk_core::engine::dsp::resample::LinearResamplerI16To8k;
+use mfsk_core::engine::dsp::resample::Polyphase12To8k;
 use mfsk_core::engine::sync::SyncCandidate;
 use mfsk_core::ft8::decode_block::{
     candidate_ready, gain_shift_for_peak, merge_cells_parts, search_cells,
     CellsOptions, CellsPart, CellsProducer, CellsWorker, Found, Ft8BpScratch, Ft8Rate, GatedSearch,
-    ApContext, HalfDbCells, OsdOptions, SnrBaseline,
+    HalfDbCells, OsdOptions, SnrBaseline,
 };
-
-/// Candidates the window path decodes (the late path decodes 30).
-const WINDOW_CANDIDATES: usize = 24;
 
 /// Samples of a slot at 8 kHz.
 const SLOT_8K: usize = 120_000;
-/// The row pair the early emit waits for (design note section 31): 174 rows, 14.08 s of audio.
+/// The row the early emit waits for: the library's [`mfsk_core::ft8::decode_block::EMIT_ROWS`] (174 rows, 14.08 s of audio; design note section 31).
 ///
 /// `MFSK_EMIT_ROWS=N` (compile time) overrides it for a measurement run: the emit is where the jobs that must finish by the reply deadline start, and what is not ready then waits for the slot's end.
 const EMIT_ROWS: usize = match option_env!("MFSK_EMIT_ROWS") {
     Some(s) => parse_usize(s),
-    None => 174,
+    None => mfsk_core::ft8::decode_block::EMIT_ROWS,
 };
 
 /// `str` to `usize` in a `const` context (the digits of a build-time knob).
@@ -212,10 +215,10 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
     let chunk_q = pipeline::create_chunk_queue(4);
     source_spawn(chunk_q);
 
-    // 24 candidates, not the library's 30: on 60 real slots the window path loses 2.3 % of its decodes (975 of jt9's 998) and the final list (window + late path, which keeps 30) loses none (1 210 of 1 458
-    // either way); the tail after the slot's end has 5 candidates fewer (design note sections 36d). The late path (`p0_late`) is unchanged.
-    let options = CellsOptions::p0_window().with_max_cand(WINDOW_CANDIDATES);
-    let search = GatedSearch::new(200.0, 3000.0, 1.3, options.max_cand);
+    // 24 candidates, not `p0_window`'s 30: on 60 real slots the window path loses 2.3 % of its decodes (975 of jt9's 998) and the final list (window + late path, which keeps 30) loses none (1 210 of 1 458
+    // either way); the tail after the slot's end has 5 candidates fewer (design note sections 36d). The late path (`p1_late`) is unchanged.
+    let options = CellsOptions::p1_window();
+    let search = options.search();
     let rate = Ft8Rate::Hz8000;
     let depth = options.depth();
     let osd_k = match options.osd {
@@ -244,8 +247,11 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
     // the ready candidates are being decoded on core 1 too (the store is read on both cores: `advance` waits), and the OSD attempts its BP staircase queued, kept for the OSD job
     let mut ready_busy = false;
     let mut ready_attempts: Vec<mfsk_core::ft8::decode_block::OsdAttempt> = Vec::new();
-    let mut rs = LinearResamplerI16To8k::new(12_000);
-    let mut scratch: Vec<i16> = Vec::new();
+    // 12 -> 8 kHz through the polyphase low-pass (`resample_to_8k`'s design and delay, streamed): `LinearResamplerI16To8k`'s interpolation put an image of each signal at
+    // `4000 - f` (the window path 978 -> 1 012 of 60 slots without it, `FT8_REPLY_TIMELINE.md` 8.8). `push_f32` with buffers kept here (`process` makes two `Vec`s a call); a
+    // chunk's (1 200 samples) are over `SPIRAM_MALLOC_ALWAYSINTERNAL`'s 2 KB and live in PSRAM, as does the resampler's history: internal DRAM holds only its 109 taps
+    let mut rs = Polyphase12To8k::new();
+    let (mut f_in, mut f_out): (Vec<f32>, Vec<f32>) = (Vec::new(), Vec::new());
     // the late path (core 1): its jobs in, its memory back; two spares (audio and store) recycled between them and the slots
     // (the task itself was started before this one: `cells_sic::spawn_early`, from the app's `start`)
     let crate::cells_sic::Ends {
@@ -276,13 +282,15 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
         if let Some(msg) = msg {
             match *msg {
                 ChunkMsg::Samples(v) => {
-                    scratch.resize(rs.max_output_for(v.len()), 0);
-                    let (_, n) = rs.process(&v, &mut scratch);
+                    f_in.clear();
+                    f_in.extend(v.iter().map(|&x| x as f32));
+                    f_out.clear();
+                    rs.push_f32(&f_in, &mut f_out);
                     let slot = &mut slots[cur];
                     if slot.have == 0 && slot.first_at == 0 {
                         slot.first_at = now_us();
                     }
-                    for &x in &scratch[..n] {
+                    for x in f_out.iter().map(|y| y.round().clamp(-32_768.0, 32_767.0) as i16) {
                         if slot.have < SLOT_8K {
                             if slot.have < GAIN_SAMPLES {
                                 slot.peak = slot.peak.max((x as i32).abs());
@@ -656,10 +664,9 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                         }
                         results.sort_by_key(|r| r.0);
                         for (_, d) in results {
+                            // every decode in: the duplicates are settled after the SNR (Finalize)
                             if let Some(d) = d {
-                                if !slots[w].found.iter().any(|o| o.res.message77() == d.res.message77()) {
-                                    slots[w].found.push(d);
-                                }
+                                slots[w].found.push(d);
                             }
                         }
                     }
@@ -676,10 +683,11 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                         }
                         let mut added = 0;
                         for f in d.found {
+                            // counted as new when its message is not in yet; pushed either way: the duplicates are settled after the SNR, below
                             if !slots[w].found.iter().any(|o| o.res.message77() == f.res.message77()) {
-                                slots[w].found.push(f);
                                 added += 1;
                             }
+                            slots[w].found.push(f);
                         }
                         ap_note = format!("AP {} ms on core 1, {added} new", d.us / 1000);
                     }
@@ -699,6 +707,25 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                     stamp(&mut tl, slots[w].first_at, b'b', tz_b, tz_n);
                     for f in slots[w].found.iter_mut() {
                         base.apply(st, &tables, f);
+                    }
+                    // duplicates by the whole message: a later one takes the place of an earlier one when it has no more hard errors and an SNR more than 3 dB higher
+                    // (the library's rule, `cells_flow.rs` `keep_stronger`); the window's two cores, the tail, the OSD and the AP push in any order, and a strong
+                    // signal's 100 Hz copies decode too (2026-12-06, an IC-705 into a dummy load: the first was a copy, +2 dB for +29)
+                    {
+                        let f = &mut slots[w].found;
+                        let mut i = 0;
+                        while i < f.len() {
+                            match (0..i).find(|&j| f[j].res.message77() == f[i].res.message77()) {
+                                Some(j) => {
+                                    // a clean decode (5 hard errors at most) needs only the 3 dB (the library's `CLEAN_HARD_ERRORS`)
+                                    if (f[i].res.hard_errors <= f[j].res.hard_errors || f[i].res.hard_errors <= 5) && f[i].res.snr_db > f[j].res.snr_db + 3.0 {
+                                        f.swap(i, j);
+                                    }
+                                    f.remove(i);
+                                }
+                                None => i += 1,
+                            }
+                        }
                     }
                     let tz_q = now_us();
                     stamp(&mut tl, slots[w].first_at, b'n', tz_n, tz_q);
@@ -873,7 +900,7 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                 // the partner's AP decode, on core 1, as soon as the rows of the partner's place are in: only in the slots that end on a reply deadline (an own period is two slots)
                 if !slot.ap_started && (slot_n + 1) % 2 == 0 {
                     if let Some(ctx) = qso.ap_context() {
-                        if rows >= ap_rows_needed(&ctx) {
+                        if rows >= ctx.rows_needed(rate) {
                             slot.ap_started = true;
                             while let Ok(s) = back_rx.try_recv() {
                                 spares.push(s);
@@ -933,13 +960,6 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
             }
         }
     }
-}
-
-/// The rows the partner's AP decode needs: every symbol of a candidate at the latest DT the context admits (`row = (dt + 0.5 s) / 80 ms` for symbol 0, two rows a symbol, 79 symbols), the
-/// neighbour row the retry reads and one more.
-fn ap_rows_needed(ctx: &ApContext) -> usize {
-    let j0 = ((ctx.dt_sec() + ApContext::WINDOW_DT_S + 0.5) / 0.08).round().max(0.0) as usize;
-    j0 + 2 * 78 + 3
 }
 
 /// The store's carriers cut into [`SEARCH_PARTS`] ranges.

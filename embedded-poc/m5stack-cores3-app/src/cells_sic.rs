@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! The **late path** of the cells flow (`docs/notes/PROFILES.md` section 10): after the window path has published a slot, [`CellsOptions::p0_late`] (the same cells, **two subtraction passes**, the OSD
+//! The **late path** of the cells flow (`docs/notes/PROFILES.md` section 10): after the window path has published a slot, [`CellsOptions::p1_late`] (the same cells, **two subtraction passes**, the OSD
 //! capped at 6 in every round) runs over a copy of the slot's cells and its audio on core 1, and what it decodes that the window path did not goes to the heard queue (the `Activator` hears it at the
 //! next reply deadline), the station list (`UiState::publish_late`: rows of the slot already published, the watermark unmoved), `ALL.TXT` and the log.
 //!
@@ -229,14 +229,14 @@ fn body(
     crate::board::log_stack_place("sic");
     let _ = go.recv();
     crate::log_free_internal("late: before its allocations");
-    let options = CellsOptions::p0_late();
+    let options = CellsOptions::p1_late();
     let passes = options.sic.map_or(1, |s| s.passes);
     let osd_k = match options.osd {
         mfsk_core::ft8::decode_block::OsdOptions::Capped { k, .. } => k,
         _ => 0,
     };
     let rate = Ft8Rate::Hz8000;
-    let search = GatedSearch::new(200.0, 3000.0, 1.3, options.max_cand);
+    let search = options.search();
     let depth = options.depth();
     let tables = shared_tables();
     crate::log_free_internal("late: CellTables");
