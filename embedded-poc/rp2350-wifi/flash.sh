@@ -6,7 +6,7 @@ set -e
 tag=$1; shift; secs=${1:-30}; shift || true
 cd "$(dirname "$0")"
 [ -f .wifi.env ] || { echo "no .wifi.env (WIFI_SSID / WIFI_PASS lines)"; exit 1; }
-set -a; . ./.wifi.env; set +a
+set -a; . ./.wifi.env; [ -f .icom.env ] && . ./.icom.env; set +a
 [ -f fw/43439A0.bin ] || ./get-firmware.sh >/dev/null
 env "$@" cargo build --release 2>&1 | grep -E "^error" -A5 && exit 1
 python3 elf2uf2.py target/thumbv8m.main-none-eabihf/release/rp2350-wifi target/fw.uf2

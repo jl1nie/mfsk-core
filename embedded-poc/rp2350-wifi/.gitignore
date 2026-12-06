@@ -5,3 +5,5 @@
 /bench
 /replay
 /logs
+/.icom.env
+/icom

@@ -4,9 +4,11 @@ import struct, subprocess, sys, tempfile, os
 elf, out = sys.argv[1], sys.argv[2]
 with tempfile.TemporaryDirectory() as d:
     b = os.path.join(d, "img.bin")
-    # only the sections in flash: objcopy -O binary pads from the lowest address, so drop the RAM ones
+    # only the sections in flash: objcopy -O binary pads from the lowest address, so drop the RAM ones. `.data` goes in at its load address (flash, after
+    # `.rodata`): the statics' initial values, copied to RAM at boot. Left out until 2026-12-06, so a static's initial value was whatever an older image had left
+    # there, and a `RefCell`'s borrow flag came up "already borrowed" (two panics, the first borrow of `config::CFG` and of `ft8::CORE0_OSD`)
     subprocess.check_call(["llvm-objcopy", "-O", "binary", "--only-section=.vector_table", "--only-section=.start_block", "--only-section=.ramfunc",
-                           "--only-section=.text", "--only-section=.bi_entries", "--only-section=.rodata", "--only-section=.end_block", elf, b])
+                           "--only-section=.text", "--only-section=.bi_entries", "--only-section=.rodata", "--only-section=.end_block", "--only-section=.data", elf, b])
     data = open(b, "rb").read()
 BASE, FAMILY = 0x10000000, 0xE48BFF59
 n = (len(data) + 255) // 256

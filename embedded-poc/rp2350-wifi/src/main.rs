@@ -10,7 +10,27 @@
 #![no_main]
 
 extern crate alloc;
+mod config;
 mod ft8;
+mod icom;
+mod qso;
+mod tx;
+// the QSO machines and their arithmetic, from the boards' shared crate (pure: `heapless` and `alloc`; tested on the host by `hosttest/mfsk-app-shared`)
+#[path = "../../mfsk-app-shared/src/activator.rs"]
+#[allow(dead_code)]
+mod activator;
+#[path = "../../mfsk-app-shared/src/adif.rs"]
+#[allow(dead_code)]
+mod adif;
+#[path = "../../mfsk-app-shared/src/civil_time.rs"]
+#[allow(dead_code)]
+mod civil_time;
+#[path = "../../mfsk-app-shared/src/hunter.rs"]
+#[allow(dead_code)]
+mod hunter;
+#[path = "../../mfsk-app-shared/src/tx_plan.rs"]
+#[allow(dead_code)]
+mod tx_plan;
 
 use core::fmt::Write as _;
 
@@ -65,7 +85,7 @@ pub static DUMP_DROPPED: core::sync::atomic::AtomicUsize = core::sync::atomic::A
 /// `DUMP=1` (build): a block of a slot's audio as one line, `A <slot UTC s> <offset in the slot> <base64 of the i16 samples, little endian>`, written whole or not at
 /// all (the line is made first; if the pipe has not the room, it is dropped and counted: a slot with a gap is left out of the comparison).
 pub fn dump_audio(slot_s: i64, offset: usize, samples: &[i16]) {
-    if option_env!("DUMP").is_none() {
+    if !config::DUMP.load(core::sync::atomic::Ordering::Relaxed) {
         return;
     }
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -181,15 +201,39 @@ async fn log_task(mut tx: Sender<'static, Driver<'static, USB>>) -> ! {
     }
 }
 
-/// `B` from the host: back to the boot ROM's drive for the next UF2 (no button).
+/// The host's commands: a packet that is exactly `B` sends the board back to the boot ROM's drive for the next UF2 (no button; `flash.sh`); anything else is lines of
+/// settings (`config::apply`: `dial`, `spy`, `qso`, `parity`, `blind`, `dump`, `show`), each answered with the `config:` line or `config error: ...`. Only a one-byte `B`
+/// reboots, since a callsign in a `qso` line may hold one.
 #[embassy_executor::task]
 async fn cmd_task(mut rx: Receiver<'static, Driver<'static, USB>>) -> ! {
     let mut buf = [0u8; 64];
+    let mut line = [0u8; 96];
+    let mut n_line = 0usize;
     loop {
         rx.wait_connection().await;
         while let Ok(n) = rx.read_packet(&mut buf).await {
-            if buf[..n].contains(&b'B') {
+            if n == 1 && buf[0] == b'B' {
                 embassy_rp::rom_data::reset_to_usb_boot(0, 0);
+            }
+            for &b in &buf[..n] {
+                if b == b'\n' || b == b'\r' {
+                    if n_line > 0 {
+                        let text = core::str::from_utf8(&line[..n_line]).unwrap_or("");
+                        // the QSO machines' commands first (`me`, `cq`, `call`, `stop`, `arm`, `disarm`, `txdf`, `sim`, `status`), then the settings
+                        match qso::command(text) {
+                            Some(Ok(())) => {}
+                            Some(Err(e)) => info!("qso error: {}", e),
+                            None => match core::str::from_utf8(&line[..n_line]).map_err(|_| "not text").and_then(config::apply) {
+                                Ok(()) => config::show(),
+                                Err(e) => info!("config error: {}", e),
+                            },
+                        }
+                    }
+                    n_line = 0;
+                } else if n_line < line.len() {
+                    line[n_line] = b;
+                    n_line += 1;
+                }
             }
         }
     }
@@ -331,22 +375,18 @@ async fn ntp_task(stack: embassy_net::Stack<'static>, host: &'static str) -> ! {
     }
 }
 
-fn parse_addr(a: &str) -> IpEndpoint {
-    let (ip, port) = a.split_once(':').expect("SPY_ADDR a.b.c.d:port");
-    let mut o = [0u8; 4];
-    for (i, p) in ip.split('.').enumerate() {
-        o[i] = p.parse().unwrap();
-    }
-    IpEndpoint::new(Ipv4Address::new(o[0], o[1], o[2], o[3]).into(), port.parse().unwrap())
-}
-
 #[embassy_executor::main(executor = "embassy_rp::executor::Executor", entry = "cortex_m_rt::entry")]
 async fn main(spawner: Spawner) {
     let p = embassy_rp::init(Default::default());
     // core 0's stack limit (MSPLIM at `_stack_end`, the end of `.uninit`): an overflow faults at the instruction (UsageFault STKOF) instead of writing over the statics
     // below it; core 1 has its own from `spawn_core1`
     let _ = embassy_rp::install_core0_stack_guard();
+    // the settings the host may change at run time, from the build's defaults: before anything reads them (core 1, the network)
+    config::init();
+    config::show();
     ft8::heap_init();
+    // the QSO machines' state on the heap (made here)
+    qso::boot();
     // core 0's stack painted from the end of .uninit to 1 KB under the current SP, for the report of its deepest use
     unsafe extern "C" {
         static mut __euninit: u32;
@@ -401,7 +441,15 @@ async fn main(spawner: Spawner) {
         );
     }
     if let Some((kind, extra, a)) = last_stop() {
-        if kind == 2 {
+        if kind == 1 && extra != 0 {
+            info!(
+                "LAST RUN STOPPED: panic at line {} of a file named {}{}... ({} characters)",
+                a,
+                ((extra >> 13) & 0x7f) as u8 as char,
+                ((extra >> 6) & 0x7f) as u8 as char,
+                extra & 63
+            );
+        } else if kind == 2 {
             // the whole record is `LAST FAULT` above (if the RAM kept it)
             info!("LAST RUN STOPPED: HardFault on core {} at pc {:#x}", extra & 1, a);
         } else {
@@ -444,7 +492,8 @@ async fn main(spawner: Spawner) {
     control.init(clm).await;
     control.set_power_management(cyw43::PowerManagementMode::None).await;
 
-    static RESOURCES: StaticCell<StackResources<4>> = StaticCell::new();
+    // DHCP, DNS, SNTP's socket and the source's: the SpyServer's TCP one, or the radio's three UDP ones (control, CI-V, audio)
+    static RESOURCES: StaticCell<StackResources<7>> = StaticCell::new();
     let (stack, net_runner) = embassy_net::new(
         net_device,
         embassy_net::Config::dhcpv4(Default::default()),
@@ -476,15 +525,29 @@ async fn main(spawner: Spawner) {
     spawner.spawn(ntp_task(stack, ntp_host).unwrap());
 
     // SpyServer
-    let server = parse_addr(option_env!("SPY_ADDR").unwrap_or("192.168.1.26:5555"));
-    let dial: u32 = option_env!("DIAL_HZ").map_or(7_074_000, |s| s.parse().unwrap());
+    // the dial and the server are read at each connect (`config`: the host may change them while the board runs; the stream is left and made again then)
     // the TCP receive buffer: 16 KB is 0.17 s of IQ at 92 KB/s, more than a decode core 0 makes between two messages (`ft8::core0_help`)
     static RX: StaticCell<[u8; 16 * 1024]> = StaticCell::new();
     static TX: StaticCell<[u8; 1024]> = StaticCell::new();
     let (rx, tx) = (RX.init([0; 16 * 1024]), TX.init([0; 1024]));
     // a message body: the IQ ones are about 900 B at 23 kS/s, the device info and sync a few dozen
     let mut body = [0u8; 4 * 1024];
+    // the slotter (and the producer it owns, lent to core 1 for an emit or a tail) lives across reconnections: a new stream's audio starts again at index 0, which
+    // the slotter takes as a break (the open slot dropped, `Slotter::push`) while core 1 finishes what it holds. It was made per stream until 2026-12-06, and a
+    // reconnection then freed a producer core 1 could still be reading (the first dial change from the host ended in a reboot)
+    let mut slotter = ft8::Slotter::new();
     loop {
+        let cfg = config::get();
+        // the radio's own audio over its network remote (`icom`): 8 kHz PCM straight to the slotter, the audio socket receiving into the TCP socket's buffer
+        if cfg.source == config::Source::Icom {
+            let mut st = icom::Stats { bytes: 0, lost: 0 };
+            icom::session(stack, cfg.icom, &mut rx[..], &mut slotter, &mut st).await;
+            Timer::after(Duration::from_secs(1)).await;
+            continue;
+        }
+        let (dial, (o, port)) = (cfg.dial, cfg.spy);
+        let server = IpEndpoint::new(Ipv4Address::new(o[0], o[1], o[2], o[3]).into(), port);
+        let gen0 = config::GEN.load(core::sync::atomic::Ordering::Acquire);
         let mut s = TcpSocket::new(stack, rx, tx);
         s.set_timeout(Some(Duration::from_secs(15)));
         if let Err(e) = s.connect(server).await {
@@ -514,6 +577,9 @@ async fn main(spawner: Spawner) {
         }
         if failed {
             info!("handshake failed");
+            s.abort();
+            let _ = s.flush().await;
+            Timer::after(Duration::from_secs(1)).await;
             continue;
         }
         let (dev, sync) = (dev.unwrap(), sync.unwrap());
@@ -534,6 +600,8 @@ async fn main(spawner: Spawner) {
             && set(&mut s, SET_STREAMING_MODE, STREAM_MODE_IQ_ONLY).await.is_ok()
             && send_cmd(&mut s, CMD_PING, &[]).await.is_ok();
         if !ok {
+            s.abort();
+            let _ = s.flush().await;
             continue;
         }
         loop {
@@ -547,6 +615,7 @@ async fn main(spawner: Spawner) {
         }
         let _ = set(&mut s, SET_STREAMING_ENABLED, 1).await;
         info!("streaming");
+        slotter.new_stream(false);
         // the receiver: the stream's real rate is max_rate / 2^d (23 046.875 S/s here), built for a nearby rate that plans at 8 kHz and corrected by
         // the offset (found on the host: 23 040 S/s, the ratio 25 / 72)
         let real = max_rate as f64 / (1u32 << d) as f64;
@@ -586,7 +655,6 @@ async fn main(spawner: Spawner) {
         );
         let mut slots = alloc::vec::Vec::new();
         let mut audio = alloc::vec::Vec::new();
-        let mut slotter = ft8::Slotter::new();
         // the time anchor: the UTC of IQ sample 0, the smallest `arrival - elapsed` over the last 30 s (`AnchorEstimate`, the skimmer's and `live_cells`'s; one entry a
         // second, 31 x 16 B reserved here)
         let mut est = mfsk_core::slotgrid::AnchorEstimate::new(nominal, 30.0);
@@ -594,6 +662,15 @@ async fn main(spawner: Spawner) {
         let mut last_seq = None::<u32>;
         let mut t_rep = Instant::now();
         loop {
+            // a new dial or server from the host: this stream is left and the next made with them (the open slot is lost, as on a broken stream)
+            let g = config::GEN.load(core::sync::atomic::Ordering::Acquire);
+            if g != gen0 {
+                let c = config::get();
+                if c.dial != dial || c.spy != (o, port) {
+                    info!("the dial or the server changed: reconnecting");
+                    break;
+                }
+            }
             let Ok((kind, seq, size)) = read_header(&mut s).await else { break };
             if size > body.len() || read_exact(&mut s, &mut body[..size]).await.is_err() {
                 break;
@@ -630,32 +707,40 @@ async fn main(spawner: Spawner) {
                 audio.clear();
             }
             if (now - t_rep).as_secs() >= 15 {
-                info!(
-                    "net: {} B/s, lost {}; dump lines dropped {}, report lines dropped {}; slots decoded {}, dropped {}; core 1: phase {}, waiting for a store {}, steps {}, stack {} B of {}; core 0 stack {} B of {}; slotter {}; heap {} KB (peak {} KB)",
-                    bytes / 15,
-                    lost,
-                    DUMP_DROPPED.load(core::sync::atomic::Ordering::Relaxed),
-                    LOG_DROPPED.load(core::sync::atomic::Ordering::Relaxed),
-                    slotter.slots_done,
-                    slotter.slots_dropped,
-                    ft8::PHASE.load(core::sync::atomic::Ordering::Relaxed),
-                    ft8::CORE1_WAITING.load(core::sync::atomic::Ordering::Relaxed),
-                    ft8::CORE1_STEP.load(core::sync::atomic::Ordering::Relaxed),
-                    core1_stack_used(),
-                    CORE1_STACK_LEN.load(core::sync::atomic::Ordering::Relaxed),
-                    core0_stack_used(),
-                    core0_stack_size(),
-                    slotter.state(),
-                    ft8::LIVE.load(core::sync::atomic::Ordering::Relaxed) / 1024,
-                    ft8::PEAK.load(core::sync::atomic::Ordering::Relaxed) / 1024
-                );
+                report(bytes / 15, lost, &slotter);
                 bytes = 0;
                 t_rep = now;
             }
         }
         info!("the stream ended; reconnecting");
+        // the old session closed on the server's side before the next one (a SpyServer serves one controlling client: the next connect was refused until it timed out)
+        s.abort();
+        let _ = s.flush().await;
         Timer::after(Duration::from_secs(1)).await;
     }
+}
+
+/// The report line every 15 s (both sources): the stream's bytes a second and its losses, the dump and report pipes, the slots, both cores, the heap.
+pub fn report(bytes_per_s: usize, lost: u32, slotter: &ft8::Slotter) {
+    info!(
+        "net: {} B/s, lost {}; dump lines dropped {}, report lines dropped {}; slots decoded {}, dropped {}; core 1: phase {}, waiting for a store {}, steps {}, stack {} B of {}; core 0 stack {} B of {}; slotter {}; heap {} KB (peak {} KB)",
+        bytes_per_s,
+        lost,
+        DUMP_DROPPED.load(core::sync::atomic::Ordering::Relaxed),
+        LOG_DROPPED.load(core::sync::atomic::Ordering::Relaxed),
+        slotter.slots_done,
+        slotter.slots_dropped,
+        ft8::PHASE.load(core::sync::atomic::Ordering::Relaxed),
+        ft8::CORE1_WAITING.load(core::sync::atomic::Ordering::Relaxed),
+        ft8::CORE1_STEP.load(core::sync::atomic::Ordering::Relaxed),
+        core1_stack_used(),
+        CORE1_STACK_LEN.load(core::sync::atomic::Ordering::Relaxed),
+        core0_stack_used(),
+        core0_stack_size(),
+        slotter.state(),
+        ft8::LIVE.load(core::sync::atomic::Ordering::Relaxed) / 1024,
+        ft8::PEAK.load(core::sync::atomic::Ordering::Relaxed) / 1024
+    );
 }
 
 static CORE1_STACK_LO: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
@@ -765,7 +850,11 @@ fn last_stop() -> Option<(u32, u32, u32)> {
 
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
-    die(1, info.location().map_or(0, |l| l.line()))
+    // the file too, in the record's 20 spare bits: its name's first two letters (7 bits each) and its length (6 bits), e.g. `tx` 5 for `tx.rs`
+    let (file, line) = info.location().map_or(("", 0), |l| (l.file(), l.line()));
+    let name = file.rsplit('/').next().unwrap_or("").as_bytes();
+    let c = |i: usize| name.get(i).copied().unwrap_or(b'?') as u32 & 0x7f;
+    die_with(1, c(0) << 13 | c(1) << 6 | (name.len() as u32 & 63), line)
 }
 
 /// The recorded slots of a bench build (`BENCH=<file>`, `make_bench_slots.py`); empty otherwise.
@@ -785,7 +874,9 @@ async fn bench_run() -> ! {
     assert!(&BENCH_SLOTS[..4] == b"BNCH" && audio.len() == n * 240_000, "BENCH: the slots file");
     let sample = |k: usize| -> f32 {
         let i = 2 * (k % (n * 120_000));
-        i16::from_le_bytes([audio[i], audio[i + 1]]) as f32 / 32_768.0
+        // with `BENCH_FIXED` at the 16-bit scale, as an Icom radio's PCM comes (the fixed level is gain 1); otherwise scaled to +-1, as the IQ receiver's audio
+        let v = i16::from_le_bytes([audio[i], audio[i + 1]]) as f32;
+        if option_env!("BENCH_FIXED").is_some() { v } else { v / 32_768.0 }
     };
     // the receiver as on air: its memory is part of the run's
     let mut rx = mfsk_core::iq::IqReceiver::new(mfsk_core::iq::IqStream::new(23_040, 7_036_000.0, mfsk_core::iq::IqSampleFormat::Cs16)).with_block(256);
@@ -796,6 +887,9 @@ async fn bench_run() -> ! {
     let t0 = Instant::now();
     ft8::UTC_OFF_NS.store(anchor - t0.as_micros() as i64 * 1_000, Relaxed);
     let mut slotter = ft8::Slotter::new();
+    // `BENCH_FIXED=1`: the slots at a fixed level (gain 1, full-scale headroom: an Icom radio's stream), as `icom` runs; otherwise the level learned per parity (a
+    // SpyServer's)
+    slotter.new_stream(option_env!("BENCH_FIXED").is_some());
     let mut piece = [0f32; 256];
     let (mut k, mut t_rep) = (0u64, Instant::now());
     loop {

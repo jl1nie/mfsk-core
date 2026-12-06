@@ -17,7 +17,7 @@ fn main() {
         }
         _ => fs::write(&bench, b"").unwrap(),
     }
-    for v in ["WIFI_SSID", "WIFI_PASS", "SPY_ADDR", "DIAL_HZ", "NTP_HOST", "HEAP_KB", "RATE_OFFSET", "DUMP", "BLIND_CQ", "QSO", "QSO_PARITY", "INJECT"] {
+    for v in ["WIFI_SSID", "WIFI_PASS", "SPY_ADDR", "DIAL_HZ", "NTP_HOST", "HEAP_KB", "RATE_OFFSET", "DUMP", "BLIND_CQ", "QSO", "QSO_PARITY", "INJECT", "SOURCE", "ICOM_ADDR", "ICOM_USER", "ICOM_PASS", "BENCH_FIXED"] {
         println!("cargo:rerun-if-env-changed={v}");
     }
 }

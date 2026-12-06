@@ -18,7 +18,7 @@ use embassy_time::Instant;
 use embedded_alloc::LlffHeap as Heap;
 use mfsk_core::engine::fft::{Fft, Fft16, FftPlanner, FftPlanner16};
 use mfsk_core::ft8::decode_block::{
-    ApContext, ApStage, CellTables, CellsOptions, CellsProducer, CellsWorker, EMIT_ROWS, Found, Ft8BpScratch, Ft8Rate, GatedSearch, RETRY_MIN_SHIFT, SnrBaseline,
+    ApContext, CellTables, CellsOptions, CellsProducer, CellsWorker, EMIT_ROWS, Found, Ft8BpScratch, Ft8Rate, GatedSearch, RETRY_MIN_SHIFT, SnrBaseline,
     candidate_ready, gain_shift_for_peak, merge_cells_parts, rank_osd_attempts, search_cells,
 };
 use mfsk_core::msg::{CallsignHashTable, wsjt77::unpack77_learn};
@@ -227,38 +227,27 @@ pub fn utc_now_ns() -> i64 {
 
 // ---- the AP ------------------------------------------------------------------------------------------------------------------------
 
-/// The board's blind-CQ rung (`CellsWorker::with_blind_cq`, gated by the QSO stage in the library): `BLIND_CQ=off` (the default), `tail` (core 1's tail only, after the emit's decodes are
-/// out) or `all` (the emit on both cores and the tail). Measured 2026-12-06, 20 min live with `all`: the emit's work 0.65 -> 1.44 s median, done +0.55 s after the boundary (was -0.11), the
-/// tail +1.79 s (was +0.78), 28 of 79 slots dropped: it does not fit the emit on this board.
-const BLIND_CQ: u8 = match option_env!("BLIND_CQ") {
-    Some(v) if v.len() == 3 && v.as_bytes()[0] == b'a' => 2,
-    Some(v) if v.len() == 4 && v.as_bytes()[0] == b't' => 1,
-    _ => 0,
-};
+/// The board's blind-CQ rung (`CellsWorker::with_blind_cq`, gated by the QSO stage in the library): `blind off` (the default), `tail` (core 1's tail only, after the emit's
+/// decodes are out) or `all` (the emit on both cores and the tail), a run-time setting (`config`). Measured 2026-12-06, 20 min live with `all`: the emit's work 0.65 -> 1.44 s
+/// median, done +0.55 s after the boundary (was -0.11), the tail +1.79 s (was +0.78), 28 of 79 slots dropped: it does not fit the emit on this board.
+fn blind_cq() -> u8 {
+    crate::config::get().blind
+}
 
-/// The operator's QSO, `QSO="MYCALL PARTNER stage freq dt"` at build time (`rp2350-pico`'s `PICO_QSO`; stage `replying`, `rogers` or `signoff`), as `mfsk-serve` runs it: the context on the
-/// workers for every decode of the slot (the rung on the candidates near the partner) and the partner pass (`decode_partner`) after the emit and in the tail. `QSO_PARITY=0|1`: only in
-/// the slots of that parity (the partner's periods; the other parity runs without, for the comparison), otherwise in every slot.
+/// The operator's QSO context for the slot (`config`'s `qso`, `rp2350-pico`'s `PICO_QSO`; stage `replying`, `rogers` or `signoff`), as `mfsk-serve` runs it: the context on the
+/// workers for every decode of the slot (the rung on the candidates near the partner) and the partner pass (`decode_partner`) in the tail. With `parity` set only in the slots
+/// of that parity (the partner's periods).
 fn qso_context(slot_s: i64) -> Option<ApContext> {
-    let s = option_env!("QSO")?;
-    if let Some(p) = option_env!("QSO_PARITY")
-        && (slot_s / 15).rem_euclid(2) != p.parse::<i64>().unwrap_or(0)
-    {
-        return None;
-    }
-    let f: Vec<&str> = s.split_whitespace().collect();
-    let stage: ApStage = f[2].parse().expect("QSO: the stage is calling, replying, rogers or signoff");
-    ApContext::new(f[0], f[1], stage, f[3].parse().expect("QSO: freq"), f[4].parse().expect("QSO: dt"))
+    crate::config::qso_for(slot_s).map(|q| q.ctx)
 }
 
 // A test partner is added to recorded slots off the board (`make_bench_slots.py --inject`): synthesised here, its tables (about 35 KB, rebuilt every slot without
 // `std`'s cache) ran the heap out at the emit (2026-12-06).
 
-/// Whether a decode of the slot is the partner's to the operator (`QSO`: its message begins `MYCALL PARTNER`).
+/// Whether a decode of the slot is the partner's to the operator (`config`'s `qso`: its message begins `MYCALL PARTNER`).
 fn partner_heard(out: &[(Found, &'static str, f32)]) -> bool {
-    let Some(q) = option_env!("QSO") else { return false };
-    let mut f = q.split_whitespace();
-    let (my, his) = (f.next().unwrap_or(""), f.next().unwrap_or(""));
+    let Some(q) = crate::config::get().qso else { return false };
+    let (my, his) = (q.my.as_str(), q.his.as_str());
     out.iter().any(|(d, _, _)| {
         mfsk_core::msg::wsjt77::unpack77(d.res.message77()).is_some_and(|t| {
             let mut w = t.split_whitespace();
@@ -274,7 +263,10 @@ fn search() -> GatedSearch {
 // The emit (`mfsk_core::ft8::decode_block::EMIT_ROWS`, the CoreS3's and `mfsk-serve`'s): at that many rows of the store core 1 searches the store as it is and decodes the
 // candidates whose rows have all arrived (`candidate_ready`), while core 0 goes on writing the later rows; the candidates the search found that were not ready are kept for the
 // tail, which decodes only them after the slot's end (the CoreS3's tail: no second search; on the host, 60 slots, 1 014 decodes against the second search's 1 019, and it does not
-// hold a second search's 21 KB at the heap's peak). Core 1 reads only rows written before the emit, core 0 writes only rows after them.
+// hold a second search's 21 KB at the heap's peak). **Core 0 writes nothing while core 1 reads** (the CoreS3's way, `m5stack-cores3-app/src/cells_pipeline.rs`'s
+// `search_busy` / `ready_busy`): from the emit's post until core 1 clears `EMIT` the audio waits in the backlog, and `Slotter::poll` feeds it afterwards. Until 2026-12-06
+// core 0 went on writing the later rows meanwhile, under a `&` core 1 held, with the fill (`filled`) read live by `search_cells` and `candidate_ready`: a data race (a
+// reviewer, 2026-12-06), and the search saw a fill that moved under it.
 /// The producer lent for the emit (core 0 still writes its later rows) and for the tail (core 0 has given it up).
 static EMIT: core::sync::atomic::AtomicPtr<CellsProducer> = core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
 /// Core 1 is on a slot (from its emit or its tail until it hands the producer back).
@@ -337,7 +329,7 @@ pub fn core0_help() {
     // every candidate near the partner with the rung: the CoreS3's split (its partner job on core 1)
     // the blind-CQ rung in the stages it belongs to (`ApStage::allows_blind_cq`): this worker has no context to gate it by
     let slot_s = JOB_SLOT_S.load(Ordering::Relaxed);
-    let blind = BLIND_CQ == 2 && qso_context(slot_s).is_none_or(|c| c.allows_blind_cq());
+    let blind = blind_cq() == 2 && qso_context(slot_s).is_none_or(|c| c.allows_blind_cq());
     let mut w = CellsWorker::new(&mut scratch.0, &mut scratch.1, tables)
         .with_options(&options)
         .with_blind_cq(blind);
@@ -396,7 +388,7 @@ pub fn core1_loop() -> ! {
         let qso = qso_context(slot_s);
         let mut w = CellsWorker::new(&mut cs, &mut bp, &tables)
             .with_options(&options)
-            .with_blind_cq(BLIND_CQ == 2)
+            .with_blind_cq(blind_cq() == 2)
             .with_ap_context(qso);
         w.reserve_osd_work();
         let mut out: Vec<(Found, &'static str, f32)> = Vec::new();
@@ -448,10 +440,29 @@ pub fn core1_loop() -> ! {
             // partner in every slot the host decodes it, at the emit. Kept as it is (the user, 2026-12-06: one heavy slot is acceptable)
             // the emit's end taken and the producer given back before any line is logged: a line waits for room in the log pipe (with `DUMP` it is often full, more so
             // when the host reads slowly), and that wait was in the emit's time and held the tail back (2026-12-06: +110 ms on every slot of a bench run beside a gate)
+            // the QSO machines (`qso.rs`): the emit's messages to this station get the SNR of the store's baseline (the staircase figure is 0-15 dB off), before the
+            // store goes back; the texts are kept for the decision below
+            let mut texts: Vec<(usize, alloc::string::String)> = Vec::new();
+            let mut base: Option<SnrBaseline> = None;
+            for (i, (f, _, _)) in out.iter_mut().enumerate() {
+                if let Some(t) = unpack77_learn(f.res.message77(), &mut calls) {
+                    if crate::qso::to_me(&t) {
+                        base.get_or_insert_with(|| SnrBaseline::new(store, &tables)).apply(store, &tables, f);
+                    }
+                    texts.push((i, t));
+                }
+            }
+            drop(base);
             let (emit_ms, done_ms, n_ready) = ((Instant::now() - t0).as_micros() as f32 / 1000.0, after_end_ms(slot_s), ready.len());
             let (emit_miss, emit_acc) = xip_read();
             drop(ready);
             EMIT.store(core::ptr::null_mut(), Ordering::Release);
+            for (i, t) in &texts {
+                let d = &out[*i].0.res;
+                crate::qso::decoded(slot_s, t, d.snr_db, d.freq_hz, d.dt_sec, true);
+            }
+            drop(texts);
+            crate::qso::slot_done(slot_s, false);
             info!(
                 "emit: {} ready candidates ({} left for the tail), core 1 took {}",
                 n_ready,
@@ -481,7 +492,7 @@ pub fn core1_loop() -> ! {
             BUSY.store(false, Ordering::Release);
             continue;
         }
-        if BLIND_CQ == 1 {
+        if blind_cq() == 1 {
             w = w.with_blind_cq(true);
         }
         xip_clear();
@@ -558,20 +569,29 @@ pub fn core1_loop() -> ! {
             tail_acc
         );
         PHASE.store(9, Ordering::Relaxed);
-        // duplicates by the whole message (77 bits, one a byte)
-        let mut seen: Vec<[u8; 77]> = Vec::new();
-        for (f, place, at) in &out {
-            let d = &f.res;
-            let key = *d.message77();
-            if seen.contains(&key) {
-                continue;
+        // duplicates by the whole message (77 bits, one a byte): a later one takes an earlier one's place when it has no more hard errors and an SNR more than 3 dB
+        // higher (the library's rule, `cells_flow.rs` `keep_stronger`), not the first kept (a strong signal's 100 Hz copies decode too, and the emit's two cores and
+        // the tail meet them in any order; 2026-12-06, the board's own transmission reported at a copy's place, +2 dB for +29)
+        let mut keep: Vec<usize> = Vec::with_capacity(out.len());
+        for (i, (f, _, _)) in out.iter().enumerate() {
+            match keep.iter().position(|&j| out[j].0.res.message77() == f.res.message77()) {
+                // a clean decode (5 hard errors at most) needs only the 3 dB: a strong transmission's own place had 1 to its copies' 0 (the library's `CLEAN_HARD_ERRORS`)
+                Some(p) if (f.res.hard_errors <= out[keep[p]].0.res.hard_errors || f.res.hard_errors <= 5) && f.res.snr_db > out[keep[p]].0.res.snr_db + 3.0 => keep[p] = i,
+                Some(_) => {}
+                None => keep.push(i),
             }
-            seen.push(key);
+        }
+        for &i in &keep {
+            let (f, place, at) = &out[i];
+            let d = &f.res;
             if let Some(t) = unpack77_learn(d.message77(), &mut calls) {
                 // SNR, DT, frequency, ms after the slot's end, the place and the pass that decoded it (`_p12` the blind-CQ rung, `_p5`..`_p11` the QSO's), the message
                 info!("D {:02}{:02}{:02} {:+3.0} {:+5.1} {:4.0} {:+6.0} {}_p{} {}", h, m, sec, d.snr_db, d.dt_sec, d.freq_hz, at, place, d.pass, t.as_str());
+                // the stations with the slot's SNR; the tail's own decodes to the QSO machines (the emit's went at the emit)
+                crate::qso::decoded(slot_s, &t, d.snr_db, d.freq_hz, d.dt_sec, !place.starts_with("emit"));
             }
         }
+        crate::qso::slot_done(slot_s, true);
         PHASE.store(1, Ordering::Relaxed);
         JOB.store(core::ptr::null_mut(), Ordering::Release);
         BUSY.store(false, Ordering::Release);
@@ -588,9 +608,14 @@ pub fn core1_loop() -> ! {
 // tail (core 0's audio waits in the backlog meanwhile), core 0's scratch kept, the backlog a fixed buffer. What is made and freed each slot is core 1's search and
 // its lists, and small vectors.
 
-/// The audio that may wait for the producer while core 1 has it for the tail: 1.5 s (24 KB); the tail measured +0.62 to +0.82 s after the slot's end, its backlog
-/// at most 12 KB. More drops the slot.
+/// The audio that may wait for the producer while core 1 has it, for the emit or the tail: 1.5 s (24 KB). The emit measured 0.59-1.29 s (10 300 samples at most) and
+/// the tail +0.62 to +0.82 s after the slot's end. More drops the slot.
 const BACKLOG_CAP: usize = 12_000;
+
+/// Core 1 is reading the producer's store for an emit: core 0 does not write it.
+fn emit_busy() -> bool {
+    !EMIT.load(Ordering::Acquire).is_null()
+}
 
 /// The slot being filled.
 struct OpenSlot {
@@ -603,6 +628,8 @@ struct OpenSlot {
     started: bool,
     /// Its emit was posted (or skipped: core 1 was busy).
     emitted: bool,
+    /// This station transmits in it (`qso::keyed_slot`): its audio is our own, nothing of it is decoded.
+    skip: bool,
     /// The backlog overflowed: it is dropped at its close.
     overflowed: bool,
 }
@@ -623,10 +650,20 @@ pub struct Slotter {
     first: usize,
     /// Samples that arrived while core 1 had the producer (fixed capacity, never grown).
     backlog: Vec<i16>,
+    /// A slot that closed while core 1 was on its emit (its UTC start, s): its last samples are `backlog[..split]` (the next slot's follow them), fed and the slot
+    /// lent for the tail once the emit is done.
+    closing: Option<i64>,
+    split: usize,
     /// The next audio index expected (a jump is a break: the slot is dropped).
     next_k: Option<u64>,
+    /// A new stream began (`new_stream`): the next audio restarts the cutting.
+    fresh: bool,
+    /// The stream's samples are at the decoder's scale (`new_stream`): no level.
+    fixed: bool,
     pub slots_done: u32,
     pub slots_dropped: u32,
+    /// Our own transmissions' slots, not decoded.
+    pub slots_skipped: u32,
     pub emits: u32,
 }
 
@@ -644,40 +681,64 @@ impl Slotter {
             win: Vec::with_capacity(3_200 + 2_560 + 800),
             first: 0,
             backlog: Vec::with_capacity(BACKLOG_CAP),
+            closing: None,
+            split: 0,
             next_k: None,
+            fresh: false,
+            fixed: false,
             slots_done: 0,
             slots_dropped: 0,
+            slots_skipped: 0,
             emits: 0,
         }
     }
 
     /// The closed slot's store to core 1 once its emit is done; core 1's tail done: the producer back, restarted for the open slot and the backlog fed.
     pub fn poll(&mut self) {
+        // the emit done: the audio that waited for it goes to the producer (a slot closed meanwhile: its rest, its last rows, and the store lent for the tail)
+        if !emit_busy() && self.lent.is_none() {
+            if let Some(b_s) = self.closing.take() {
+                let mut b = core::mem::take(&mut self.backlog);
+                self.advance(&b[..self.split]);
+                b.drain(..self.split);
+                self.backlog = b;
+                self.split = 0;
+                BACKLOG.store(self.backlog.len(), Ordering::Relaxed);
+                self.lend_closed(b_s);
+            } else if !self.backlog.is_empty() && self.slot.as_ref().is_some_and(|o| o.started && !o.overflowed) {
+                self.feed_backlog();
+            }
+        }
         self.handoff();
         // a slot that opened while core 1 still read the producer for a dropped slot's emit: started once it is done
         if self.lent.is_none()
-            && EMIT.load(Ordering::Acquire).is_null()
+            && self.closing.is_none()
+            && !emit_busy()
             && self.slot.as_ref().is_some_and(|o| !o.started && !o.overflowed)
         {
             self.start();
-            let b = core::mem::take(&mut self.backlog);
-            self.feed_producer(&b);
-            self.backlog = b;
-            self.backlog.clear();
-            BACKLOG.store(0, Ordering::Relaxed);
+            self.feed_backlog();
         }
         if self.handed && JOB.load(Ordering::Acquire).is_null() && DONE.swap(false, Ordering::Acquire) {
             self.lent = None;
             self.handed = false;
             if self.slot.as_ref().is_some_and(|o| !o.overflowed) {
                 self.start();
-                let b = core::mem::take(&mut self.backlog);
-                self.feed_producer(&b);
-                self.backlog = b;
+                self.feed_backlog();
+            } else {
+                self.backlog.clear();
+                BACKLOG.store(0, Ordering::Relaxed);
             }
-            self.backlog.clear();
-            BACKLOG.store(0, Ordering::Relaxed);
         }
+    }
+
+    /// The backlog to the producer, up to an emit it posts (the rest waits for that emit).
+    fn feed_backlog(&mut self) {
+        let mut b = core::mem::take(&mut self.backlog);
+        let used = self.feed_producer(&b);
+        b.drain(..used);
+        self.backlog = b;
+        BACKLOG.store(self.backlog.len(), Ordering::Relaxed);
     }
 
     /// What the slotter holds, for the report: `p` a producer, `c` a closed slot waiting for core 1, `j` the producer with core 1, `b<n>` the backlog's samples.
@@ -722,21 +783,37 @@ impl Slotter {
             }
             self.slots_dropped += 1;
             self.level.abandon();
-            self.backlog.clear();
-            BACKLOG.store(0, Ordering::Relaxed);
+            // a closed slot's rest, if one waits, is kept
+            self.backlog.truncate(if self.closing.is_some() { self.split } else { 0 });
+            BACKLOG.store(self.backlog.len(), Ordering::Relaxed);
         }
+    }
+
+    /// A new stream (a reconnection, a new dial, the other source): its audio indices start again, so the open slot is not one recording; the next `push` starts
+    /// the cutting afresh. `fixed`: the stream's samples are already at the decoder's scale (an Icom radio's 16-bit PCM, its level set by the radio's AGC): gain 1
+    /// and the FFT's headroom for full scale, nothing learned or predicted; otherwise (a SpyServer's IQ, any scale) the level is learned again (2 s) per parity.
+    pub fn new_stream(&mut self, fixed: bool) {
+        self.drop_open();
+        self.next_k = None;
+        self.fresh = true;
+        self.fixed = fixed;
+        // the level is the stream's: a SpyServer's audio and an Icom radio's PCM differ by orders of magnitude, and the gain kept from the other one made every
+        // sample 0 for a slot of each parity after a switch (2026-12-06)
+        self.level = SlotLevel::new(8_000);
     }
 
     /// Audio from the receiver: `k0` the index of `audio[0]` (8 kHz), `anchor` the UTC (ns) of index 0 (`IqReceiver::utc_of_audio_at(0, ..)`).
     pub fn push(&mut self, k0: u64, audio: &[f32], anchor: Option<i64>) {
-        if self.next_k.is_some_and(|k| k != k0) {
+        if core::mem::take(&mut self.fresh) {
+            self.stream.as_mut().unwrap().restart(k0);
+        } else if self.next_k.is_some_and(|k| k != k0) {
             // a break in the audio (lost IQ): the open slot is not one recording
             self.drop_open();
             self.stream.as_mut().unwrap().restart(k0);
         }
         self.next_k = Some(k0 + audio.len() as u64);
         // no slot before two seconds of audio have set the level, or without a clock (a slot open then is lost: its emit, if posted, is cancelled)
-        if !self.level.warm_up(audio) || anchor.is_none() {
+        if !(self.fixed || self.level.warm_up(audio)) || anchor.is_none() {
             self.drop_open();
             self.stream.as_mut().unwrap().restart(k0 + audio.len() as u64);
             return;
@@ -749,18 +826,27 @@ impl Slotter {
     fn on_event(&mut self, ev: SlotEvent<'_, f32>) {
         match ev {
             SlotEvent::Open { slot, .. } => {
-                let (gain, peak) = self.level.open(slot).expect("the level is ready");
+                // a fixed level: gain 1 and the headroom of a full-scale peak (a +29 dB signal that came up in a slot after a quiet one of its parity overflowed the
+                // headroom the level had predicted and was not decoded, 2026-12-06: the board's own transmission into a dummy load); else the parity's level
+                let (gain, peak) = if self.fixed { (1.0, 32_767) } else { self.level.open(slot).expect("the level is ready") };
+                let skip = crate::qso::keyed_slot(slot * 15);
+                if skip {
+                    let (h, m, s) = hms(slot * 15);
+                    info!("slot {:02}{:02}{:02}: not decoded (this station transmits in it)", h, m, s);
+                }
                 self.slot = Some(OpenSlot {
                     b_s: slot * 15,
                     gain,
                     peak,
                     started: false,
                     emitted: false,
-                    overflowed: false,
+                    // a transmitted slot is never started: the conditions that start one look at `overflowed`
+                    overflowed: skip,
+                    skip,
                 });
-                self.backlog.clear();
-                // the producer for this slot unless core 1 still has it, for a tail or an emit (then the audio waits in the backlog)
-                if self.lent.is_none() && EMIT.load(Ordering::Acquire).is_null() {
+                self.backlog.truncate(if self.closing.is_some() { self.split } else { 0 });
+                // the producer for this slot unless core 1 still has it, for a tail or an emit, or a closed slot's rest waits (then the audio waits in the backlog)
+                if !skip && self.lent.is_none() && !emit_busy() && self.closing.is_none() {
                     self.start();
                 }
             }
@@ -777,6 +863,9 @@ impl Slotter {
     /// Up to 512 samples of the open slot from `offset` on, on the stack (no allocation per message): levelled, dumped, fed or kept.
     fn take_samples(&mut self, offset: usize, audio: &[f32]) {
         let Some(o) = self.slot.as_ref() else { return };
+        if o.skip {
+            return;
+        }
         let (gain, b_s) = (o.gain, o.b_s);
         let n = audio.len();
         let mut buf = [0i16; 512];
@@ -784,16 +873,20 @@ impl Slotter {
         for (v, &x) in block.iter_mut().zip(audio) {
             *v = libm::roundf(x * gain).clamp(-32_768.0, 32_767.0) as i16;
         }
-        self.level.observe(block);
+        if !self.fixed {
+            self.level.observe(block);
+        }
         crate::dump_audio(b_s, offset, block);
         let started = self.slot.as_ref().is_some_and(|o| o.started);
-        if started && self.backlog.is_empty() {
-            self.feed_producer(block);
+        if started && self.backlog.is_empty() && !emit_busy() {
+            let used = self.feed_producer(block);
+            // an emit was posted in this block: the rest waits for it
+            self.backlog.extend_from_slice(&block[used..]);
         } else if self.backlog.len() + n <= BACKLOG_CAP {
             self.backlog.extend_from_slice(block);
         } else {
-            // the tail took too long: this slot is lost (its start is not in the backlog any more)
-            self.backlog.clear();
+            // the emit or the tail took too long: this slot is lost (its start is not in the backlog any more; a closed slot's rest before it is kept)
+            self.backlog.truncate(if self.closing.is_some() { self.split } else { 0 });
             if let Some(o) = self.slot.as_mut() {
                 o.overflowed = true;
             }
@@ -801,7 +894,8 @@ impl Slotter {
         BACKLOG.store(self.backlog.len(), Ordering::Relaxed);
     }
 
-    fn feed_producer(&mut self, block: &[i16]) {
+    /// The producer's window over `block` (no emit: a closed slot's rest).
+    fn advance(&mut self, block: &[i16]) {
         let Some(p) = self.producer.as_mut() else { return };
         for c in block.chunks(800) {
             self.win.extend_from_slice(c);
@@ -812,7 +906,20 @@ impl Slotter {
                 self.win.drain(..keep - self.first);
                 self.first = keep;
             }
-            // the emit: core 1 reads the rows written so far while this core writes the later ones
+        }
+    }
+
+    /// The open slot's `block` to the producer until the emit is posted: returns how many samples went in (the rest waits for the emit).
+    fn feed_producer(&mut self, block: &[i16]) -> usize {
+        let mut used = 0;
+        for c in block.chunks(800) {
+            if self.producer.is_none() {
+                return used;
+            }
+            self.advance(c);
+            used += c.len();
+            let p = self.producer.as_mut().unwrap();
+            // the emit: core 1 reads the rows written so far, and nothing is written until it is done
             if let Some(o) = self.slot.as_mut()
                 && !o.emitted
                 && p.store().filled_rows() >= EMIT_ROWS
@@ -825,27 +932,49 @@ impl Slotter {
                     EMIT.store(raw, Ordering::Release);
                     cortex_m::asm::sev();
                     self.emits += 1;
+                    return used;
                 }
             }
         }
+        used
     }
 
     /// The slot is complete: the producer goes to core 1 once its emit is done (`handoff`); a slot not wholly in the producer is dropped.
     fn close(&mut self) {
         let Some(o) = self.slot.take() else { return };
         self.level.close();
+        if o.skip {
+            self.slots_skipped += 1;
+            return;
+        }
+        if o.started && !o.overflowed && self.lent.is_none() && self.closing.is_none() && !self.backlog.is_empty() {
+            if emit_busy() {
+                // core 1 is still on this slot's emit: its rest goes in when that is done (`poll`); the next slot's audio queues behind it
+                self.closing = Some(o.b_s);
+                self.split = self.backlog.len();
+                JOB_END_INSTANT_US.store(Instant::now().as_micros() as i64, Ordering::Relaxed);
+                return;
+            }
+            // the emit is done and `poll` has not fed its backlog yet
+            self.feed_backlog();
+        }
         if !o.started || !self.backlog.is_empty() || o.overflowed || self.lent.is_some() {
             self.slots_dropped += 1;
             self.backlog.clear();
             BACKLOG.store(0, Ordering::Relaxed);
             return;
         }
+        JOB_END_INSTANT_US.store(Instant::now().as_micros() as i64, Ordering::Relaxed);
+        self.lend_closed(o.b_s);
+    }
+
+    /// A closed slot whose audio is all in the producer: its last rows, and the store lent to core 1 for the tail.
+    fn lend_closed(&mut self, b_s: i64) {
         let p = self.producer.as_mut().unwrap();
         p.finish_window(&self.win, self.first);
         self.win.clear();
         self.first = 0;
-        JOB_END_INSTANT_US.store(Instant::now().as_micros() as i64, Ordering::Relaxed);
-        self.lent = Some(o.b_s);
+        self.lent = Some(b_s);
         PHASE.store(3, Ordering::Relaxed);
         self.slots_done += 1;
         self.handoff();
