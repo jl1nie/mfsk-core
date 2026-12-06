@@ -97,6 +97,44 @@ pub struct DftScratch {
     carrier: f32,
     /// The rate the tables are for: their length (`nsps`) and their phase steps.
     rate: Ft4Rate,
+    /// The refinement's coarse grid, made at the first refinement and kept: its phasors do not depend on the candidate. 3.6 KB.
+    coarse: Option<alloc::boxed::Box<CoarseGrid>>,
+}
+
+/// The phasors of the refinement's coarse grid ([`refine_with`]): for each `w`, `exp(-j w)` and `exp(-j w start)` of the four Costas blocks,
+/// and for each `beta`, `exp(j beta)`. The same `trig::cosf` / `trig::sinf` of the same arguments as made inside the search, so the search's
+/// results are bit for bit the same; made once instead of for every candidate. On a Pico 2 W (single-precision FPU, `cosf` / `sinf` through
+/// double precision in software) the refinement took 19.4 ms a candidate, 900 times the host's, almost all of it these 1 000 calls (2026-12-07).
+struct CoarseGrid {
+    w: [(f32, Complex<f32>, [Complex<f32>; 4]); (2 * COARSE_W + 1) as usize],
+    beta: [(f32, Complex<f32>); (2 * COARSE_BETA + 1) as usize],
+}
+
+impl CoarseGrid {
+    fn new() -> Self {
+        Self {
+            w: core::array::from_fn(|j| {
+                let w = W_MAX * (j as i32 - COARSE_W) as f32 / COARSE_W as f32;
+                (
+                    w,
+                    Complex::new(trig::cosf(-w), trig::sinf(-w)),
+                    block_phasors(w),
+                )
+            }),
+            beta: core::array::from_fn(|j| {
+                let beta = W_MAX * (j as i32 - COARSE_BETA) as f32 / COARSE_BETA as f32;
+                (beta, Complex::new(trig::cosf(beta), trig::sinf(beta)))
+            }),
+        }
+    }
+}
+
+/// `exp(-j w start)` of the four Costas blocks' first symbols.
+fn block_phasors(w: f32) -> [Complex<f32>; 4] {
+    core::array::from_fn(|blk| {
+        let ang = -w * COSTAS[blk].0 as f32;
+        Complex::new(trig::cosf(ang), trig::sinf(ang))
+    })
 }
 
 impl Default for DftScratch {
@@ -111,6 +149,7 @@ impl DftScratch {
             mem: Storage::Owned(vec![Quad::default(); DFT_SCRATCH_F32 / 4]),
             carrier: f32::NAN,
             rate: Ft4Rate::Hz12000,
+            coarse: None,
         }
     }
 
@@ -134,6 +173,7 @@ impl DftScratch {
             mem: Storage::Borrowed(buf),
             carrier: f32::NAN,
             rate: Ft4Rate::Hz12000,
+            coarse: None,
         }
     }
 
@@ -260,18 +300,22 @@ fn refine_with<A: Ft4Audio + ?Sized>(
     }
     // `|sum_k v_k exp(-j (w k - beta t_k))|^2`, separated: for a `w`, the four tones' sums `a_t = sum_{k: t_k = t} v_k exp(-j w k)`
     // (five sin / cos: the four blocks' first symbols and one step), then for a `beta` `|sum_t a_t exp(j beta t)|^2`
-    let per_tone = |w: f32| -> [Complex<f32>; 4] {
-        let step = Complex::new(trig::cosf(-w), trig::sinf(-w));
+    let per_tone_at = |step: Complex<f32>, starts: &[Complex<f32>; 4]| -> [Complex<f32>; 4] {
         let mut a = [Complex::new(0.0f32, 0.0); 4];
-        for (blk, (start, pat)) in COSTAS.iter().enumerate() {
-            let ang = -w * *start as f32;
-            let mut ph = Complex::new(trig::cosf(ang), trig::sinf(ang));
+        for (blk, (_, pat)) in COSTAS.iter().enumerate() {
+            let mut ph = starts[blk];
             for (i, &tone) in pat.iter().enumerate() {
                 a[tone] += v[blk][i] * ph;
                 ph *= step;
             }
         }
         a
+    };
+    let per_tone = |w: f32| {
+        per_tone_at(
+            Complex::new(trig::cosf(-w), trig::sinf(-w)),
+            &block_phasors(w),
+        )
     };
     // `exp(j beta)` is made once a `beta` (the coarse ones here, the fine ones below), not once a `(w, beta)`
     let over_beta = |a: &[Complex<f32>; 4], e: Complex<f32>| -> f32 {
@@ -283,15 +327,13 @@ fn refine_with<A: Ft4Audio + ?Sized>(
         sum.norm_sqr()
     };
     let phasor = |b: f32| Complex::new(trig::cosf(b), trig::sinf(b));
-    let coarse: [(f32, Complex<f32>); (2 * COARSE_BETA + 1) as usize] = core::array::from_fn(|j| {
-        let beta = W_MAX * (j as i32 - COARSE_BETA) as f32 / COARSE_BETA as f32;
-        (beta, phasor(beta))
-    });
+    let grid = sc_
+        .coarse
+        .get_or_insert_with(|| alloc::boxed::Box::new(CoarseGrid::new()));
     let mut best = (f32::MIN, 0.0f32, 0.0f32);
-    for i in -COARSE_W..=COARSE_W {
-        let w = W_MAX * i as f32 / COARSE_W as f32;
-        let a = per_tone(w);
-        for &(beta, e) in &coarse {
+    for &(w, step, ref starts) in &grid.w {
+        let a = per_tone_at(step, starts);
+        for &(beta, e) in &grid.beta {
             let p = over_beta(&a, e);
             if p > best.0 {
                 best = (p, w, beta);
