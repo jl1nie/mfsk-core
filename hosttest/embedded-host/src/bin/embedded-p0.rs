@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! `embedded-p0 <window|late> <slot.wav>...`: the P0 presets (`CellsOptions::p0_window()` / `p0_late()`) over 12 kHz slots resampled to 8 kHz, in **the board's build** (`fft-extern`, no
+//! `embedded-p0 <window|late> <slot.wav>...`: the MCU presets (`CellsOptions::p0_window()`, P0's, / `p1_late()`, P1's; the file keeps its name from when P0 was the CoreS3) over 12 kHz slots resampled to 8 kHz, in **the board's build** (`fft-extern`, no
 //! `fft-rustfft`: no AP rung), for the calibration of `docs/notes/PI3_JT9_GAP.md` section 21 against `pi3_sweep`'s cells flow (`full`: with the blind-CQ AP). Each slot has `<slot>.ref` beside it
 //! (one message a line). stdout: `S <slot> <decodes> <in the reference> <ms>` per slot, `D <slot> <message>` per decode, `T <decodes> <hits> <extras> <ms>`.
 use embedded_host_hosttest::{fft_shim, profile, resample::resample, wav};
@@ -11,7 +11,7 @@ fn main() {
     let which = args.next().expect("window|late");
     let options = match which.as_str() {
         "window" => CellsOptions::p0_window(),
-        "late" => CellsOptions::p0_late(),
+        "late" => CellsOptions::p1_late(),
         other => panic!("unknown preset {other:?} (window, late)"),
     };
     let (mut total, mut hits, mut extras, mut ms) = (0usize, 0usize, 0usize, 0f64);

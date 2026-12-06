@@ -501,9 +501,9 @@ The 60 slots, `jt9`'s 1 458 messages. The faithful pipeline's first pass finds 1
   `4 000 - f` (-20 dB for one at 2.5 kHz) that no subtraction at 8 kHz removes. A windowed sinc in its place took the first pass 994 -> 1 031. Now a polyphase low-pass (60 dB,
   the old filter's delay kept: DTs unchanged): `p0_window` 978 -> 1 012, 2 passes with the OSD 1 203 -> 1 239, 4 passes 1 217 -> 1 255; `pi3_stream` on the Pi 1 219 -> 1 253 (twice).
   **48 kHz audio taken to 8 kHz (6 : 1) never had the images**: the same slots raised to 48 kHz by a windowed sinc and brought down through the library give 1 009 / 1 240
-  (`LinearResamplerI16To8k` from 48 kHz: 1 003 / 1 233). So the 8 kHz flow measured on 12 kHz WAVs was 3 % under itself; a 48 kHz card is not affected. **The CoreS3 is**: it takes
-  the IC-705's 12 kHz UAC stream to 8 kHz with `LinearResamplerI16To8k` (`m5stack-cores3-app/src/cells_pipeline.rs`), which still interpolates (only the batch `resample_to_8k` changed,
-  and only from 12 kHz).
+  (`LinearResamplerI16To8k` from 48 kHz: 1 003 / 1 233). So the 8 kHz flow measured on 12 kHz WAVs was 3 % under itself; a 48 kHz card is not affected. **The CoreS3 was** until 2026-12-06: it took
+  the IC-705's 12 kHz UAC stream to 8 kHz with `LinearResamplerI16To8k`; it now streams the same polyphase (`Polyphase12To8k`, `m5stack-cores3-app/src/cells_pipeline.rs`;
+  on `qso3_busy` looped on the board one decode more, `jt9`'s `W0RSJ EA3BMU RR73` at 400 Hz, and none lost: `PROFILES.md` section 0).
 - **The subtraction** (with the resampler fixed): the residual made the faithful way (12 kHz, `subtractft8`) and decoded by the cells flow reaches 1 310 after three passes; the cells
   flow's own 1 255. The streamed subtraction fits every signal's amplitude on the input, so signals sharing tones take each other's energy; fitted in turn the second one comes out
   10 dB deeper (-15.3 -> -25.5 dB, `signals_sharing_tones_come_out_deeper_fitted_in_turn`); the decoder's start is 2-4.6 ms rms off (`ft8sim`, one station at +20 dB:

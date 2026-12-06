@@ -7,7 +7,7 @@
 //!
 //! `slot.wav` is a 12 kHz mono 16-bit slot with `slot.ref` beside it (one reference message a line). `config`:
 //! - `deep:full`, `deep:cq`, `deep:off`, `normal:full|cq|off`, `fast:full|cq|off`: the faithful `Decoder<Ft8>` (`Depth`, `ApMode`);
-//! - `cells:p0_window`, `cells:p0_late`, `cells:sic<N>[osd][:c<M>]`: the cells flow at 8 kHz (`fixed-point`): N passes (1 = the plain flow), the faithful OSD at once with `osd`, M candidates (default 30).
+//! - `cells:p0_window`, `cells:p1_late` (or its old name `p0_late`), `cells:p1_window`, `cells:p2_late`, `cells:sic<N>[osd][:c<M>]`: the cells flow at 8 kHz (`fixed-point`): N passes (1 = the plain flow), the faithful OSD at once with `osd`, M candidates (default 30).
 //!
 //! Threads are the rayon pool's: `RAYON_NUM_THREADS=n`, with `taskset -c 0-(n-1)` to keep the machine's other cores out of it.
 //! stdout: `S <slot> <decodes> <in the reference> <ms>` per slot, `D <slot> <message>` per decode, `T <total decodes> <hits> <extras> <ms>`.
@@ -46,7 +46,7 @@ fn faithful(depth: Depth, ap: ApMode, audio: &[i16]) -> Vec<String> {
         .collect()
 }
 
-/// `hybrid:<N>[:<K>[:win|late]]`: the cells flow's pass (`CellsOptions::p0_window` over all 100 candidates; `win`: 30; `late`: `p0_late`, 30 and the SIC) decodes; the candidates of its search that no decode sits on, the first N in the search's order,
+/// `hybrid:<N>[:<K>[:win|late]]`: the cells flow's pass (`CellsOptions::p0_window` over all 100 candidates; `win`: 30; `late`: `p1_late`, 30 and the SIC) decodes; the candidates of its search that no decode sits on, the first N in the search's order,
 /// go to the faithful `Decoder::<Ft8>::decode_candidates` (`Depth::Deep`, `SicRounds(K)`, K default 2), which decodes them and subtracts on the 12 kHz audio. The decodes are the union. Prints
 /// `H <cells ms> <faithful ms> <cells decodes> <faithful decodes> <candidates sent>` on stderr. `N = 0`: the cells pass alone.
 #[cfg(feature = "cells-flow")]
@@ -61,9 +61,9 @@ fn hybrid(spec: &str, audio: &[i16]) -> Vec<String> {
     let mut parts = spec.split(':');
     let n: usize = parts.next().unwrap().parse().expect("N");
     let k: usize = parts.next().map_or(2, |x| x.parse().expect("K"));
-    // the cells pass: `win` = `p0_window`, `late` = `p0_late` (30 candidates, the SIC), default = `p0_window` over all 100 candidates
+    // the cells pass: `win` = `p0_window`, `late` = `p1_late` (30 candidates, the SIC), default = `p0_window` over all 100 candidates
     let base = match parts.next() {
-        Some("late") => CellsOptions::p0_late(),
+        Some("late") => CellsOptions::p1_late(),
         Some("win") => CellsOptions::p0_window(),
         _ => CellsOptions::p0_window().with_max_cand(100),
     };
@@ -118,7 +118,7 @@ fn hybrid(spec: &str, audio: &[i16]) -> Vec<String> {
 }
 
 /// `hybrid2:<N1>:<N2>[:<K>]`: [`hybrid`] with the faithful pass fed from **both** cells passes: the first N1 candidates of the first pass's search that no decode sits on, then the first N2 of
-/// the **second pass's search on the cells flow's residual** that no decode sits on (`p0_late`: 30 candidates, the OSD capped at 6, two passes). Prints `H2 <cells ms> <faithful ms> <cells
+/// the **second pass's search on the cells flow's residual** that no decode sits on (`p1_late`: 30 candidates, the OSD capped at 6, two passes). Prints `H2 <cells ms> <faithful ms> <cells
 /// decodes> <faithful decodes> <pass-0 sent> <pass-1 sent>` on stderr.
 #[cfg(feature = "cells-flow")]
 fn hybrid2(spec: &str, audio: &[i16]) -> Vec<String> {
@@ -155,7 +155,7 @@ fn hybrid2(spec: &str, audio: &[i16]) -> Vec<String> {
         .or(near_hz.map(|_| usize::MAX));
     let a = resample_to_8k(audio, 12_000);
     let search = GatedSearch::new(200.0, 3000.0, 1.3, 100);
-    let opts = CellsOptions::p0_late();
+    let opts = CellsOptions::p1_late();
     let t0 = Instant::now();
     let (cands, mut cells) =
         coarse_sync_gated_cells(&mut SliceSource(&a), Ft8Rate::Hz8000, &search, 1).expect("8 kHz");
@@ -252,7 +252,7 @@ fn hybrid2(spec: &str, audio: &[i16]) -> Vec<String> {
     msgs
 }
 
-/// `p0_window`, `p0_late`, or `sic<N>[osd][:c<M>][:gate]`: N passes (1 = the plain flow), the faithful OSD at once with `osd`, M candidates (the search keeps M; default 30), the pre-BP gate with `gate`.
+/// `p0_window`, `p1_late`, or `sic<N>[osd][:c<M>][:gate]`: N passes (1 = the plain flow), the faithful OSD at once with `osd`, M candidates (the search keeps M; default 30), the pre-BP gate with `gate`.
 #[cfg(feature = "cells-flow")]
 fn cells(name: &str, audio: &[i16]) -> Vec<String> {
     use mfsk_core::engine::dsp::resample::resample_to_8k;
@@ -262,7 +262,17 @@ fn cells(name: &str, audio: &[i16]) -> Vec<String> {
         decode_block_cells_with,
     };
     use mfsk_core::msg::wsjt77::unpack77;
-    let a = resample_to_8k(audio, 12_000);
+    // `PI3_LINEAR8K=1`: 12 -> 8 kHz through `LinearResamplerI16To8k` (the CoreS3's stream until 2026-12-06; images at `4000 - f`), in one call as the board's chunks give
+    // the same samples; otherwise the batch polyphase (`resample_to_8k`, what `Polyphase12To8k` streams)
+    let a = if std::env::var("PI3_LINEAR8K").is_ok_and(|v| v == "1") {
+        let mut rs = mfsk_core::engine::dsp::resample::LinearResamplerI16To8k::new(12_000);
+        let mut out = vec![0i16; rs.max_output_for(audio.len())];
+        let (_, n) = rs.process(audio, &mut out);
+        out.truncate(n);
+        out
+    } else {
+        resample_to_8k(audio, 12_000)
+    };
     let results = match name {
         "p0_window" => decode_block_cells_with(
             &a,
@@ -333,12 +343,21 @@ fn cells(name: &str, audio: &[i16]) -> Vec<String> {
                 &opts,
             )
         }
-        "p0_late" => decode_block_cells_with(
+        "p0_late" | "p1_late" => decode_block_cells_with(
             &a,
             Ft8Rate::Hz8000,
             &GatedSearch::new(200.0, 3000.0, 1.3, 30),
-            &CellsOptions::p0_late(),
+            &CellsOptions::p1_late(),
         ),
+        // the presets each board runs, with their own search (`CellsOptions::search`): the CoreS3's window path and the Zero 2 W's `mfsk-serve`
+        "p1_window" => {
+            let o = CellsOptions::p1_window();
+            decode_block_cells_with(&a, Ft8Rate::Hz8000, &o.search(), &o)
+        }
+        "p2_late" => {
+            let o = CellsOptions::p2_late();
+            decode_block_cells_with(&a, Ft8Rate::Hz8000, &o.search(), &o)
+        }
         other => {
             let mut parts = other.split(':');
             let head = parts.next().unwrap();
@@ -357,7 +376,7 @@ fn cells(name: &str, audio: &[i16]) -> Vec<String> {
             }
             assert!(
                 !gate,
-                "the gate is a CellsOptions field: use p0_window / p0_late or extend this sweep"
+                "the gate is a CellsOptions field: use p0_window / p1_late or extend this sweep"
             );
             let search = GatedSearch::new(200.0, 3000.0, 1.3, cands);
             let depth = DecodeDepth {
@@ -371,11 +390,26 @@ fn cells(name: &str, audio: &[i16]) -> Vec<String> {
             }
         }
     };
+    // `PI3_FREQ=1`: each message with where it was decoded (Hz, DT, SNR), for looking at one slot (the scoring compares messages, so not for a sweep)
+    let at = std::env::var("PI3_FREQ").is_ok_and(|v| v == "1");
     results
         .expect("8 kHz")
         .iter()
-        .filter_map(|d| unpack77(d.message77()))
-        .map(|m| norm(&m))
+        .filter_map(|d| {
+            unpack77(d.message77()).map(|m| {
+                if at {
+                    format!(
+                        "{}  @ {:.1} Hz {:+.2} s {:+.0} dB",
+                        norm(&m),
+                        d.freq_hz,
+                        d.dt_sec,
+                        d.snr_db
+                    )
+                } else {
+                    norm(&m)
+                }
+            })
+        })
         .collect()
 }
 
@@ -1737,6 +1771,8 @@ fn main() {
         let f0: f32 = args.next().expect("F0").parse().expect("F0");
         let amp: i16 = args.next().expect("AMP").parse().expect("AMP");
         let out = args.next().expect("OUT");
+        // an optional RATE after OUT (Hz, 8 000 by default): the radio's TX audio at 48 kHz, as wfview sends it
+        let rate: u32 = args.next().map_or(8_000, |r| r.parse().expect("RATE"));
         let t: Vec<&str> = msg.split(' ').collect();
         let bits = match t.len() {
             3 => pack77(t[0], t[1], t[2]),
@@ -1745,7 +1781,7 @@ fn main() {
         }
         .expect("pack77");
         let tones = mfsk_core::engine::tx::message_to_tones::<Ft8>(&bits);
-        let w = mfsk_core::engine::tx::synthesize_i16::<Ft8>(&tones, 8_000, f0, amp);
+        let w = mfsk_core::engine::tx::synthesize_i16::<Ft8>(&tones, rate, f0, amp);
         let bytes: Vec<u8> = w.iter().flat_map(|v| v.to_le_bytes()).collect();
         std::fs::write(&out, bytes).expect("OUT");
         return;

@@ -174,6 +174,6 @@ serialized across the cores, the 32 KB data cache is shared; budget x1.5, not x2
 | hardware | `embedded-poc/CLAUDE.md`, board `CLAUDE.md`, `docs/notes/EMBEDDED_WORKFLOW.md` |
 | ESP32-S3 two cores, caches, PSRAM / flash misses (before any two-core or PSRAM-heavy design) | `docs/notes/ESP32S3_TWO_CORE_BEHAVIOUR.md` |
 | any figure about **when a decode finishes against the FT8 slot, or the reply deadline** (derive from the protocol's constants; the sum has been got wrong repeatedly) | `docs/notes/FT8_REPLY_TIMELINE.md` |
-| which implementation / OSD / SIC options for which hardware class (small ESP32, Cortex-A9, Pi 3B, Pi 4+) | `docs/notes/PROFILES.md` |
+| which implementation / OSD / SIC options for which hardware class (P0 RP2350 / ICAP's Cortex-A9, P1 CoreS3, P2 Pi Zero 2 W, P3 Pi 4+; relabelled 2026-12-06) | `docs/notes/PROFILES.md` |
 | model choice, when to spawn agents, review requirement | `docs/notes/AGENT_WORKFLOW.md` |
 | plans, status | `docs/notes/ROADMAP.md`; embedded perf log: auto-memory `project_decode_block_embedded.md` (per machine, not synced: it is in the Linux box's `-home-minoru-src-mfsk-core/memory/`, not the Mac's; if missing, ask the user rather than reconstruct it) |

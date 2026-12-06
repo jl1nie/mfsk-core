@@ -373,22 +373,9 @@ impl SnrBaseline {
         g: Grid,
         tones: &[u8; 79],
     ) -> Option<f32> {
-        let view = View { cells, t: tables };
         let col = usize::try_from(g.k).ok()?.checked_sub(self.first_bin)?;
         let base_db = *self.base_db.get(col)?;
-        let energy = |dr: i32, dc: i32| -> f32 {
-            tones
-                .iter()
-                .enumerate()
-                .map(|(sym, &t)| tables.pow[view.h(g, sym, t as usize, dr, dc)])
-                .sum()
-        };
-        let mut xsig = 0.0f32;
-        for dr in -1..=1 {
-            for dc in -1..=1 {
-                xsig = xsig.max(energy(dr, dc));
-            }
-        }
+        let xsig = signal_energy(cells, tables, g, tones);
         let xbase = 10.0f32.powf(base_db / 10.0);
         (xbase > 0.0 && xbase.is_finite()).then_some(xsig / xbase)
     }
@@ -417,6 +404,86 @@ impl SnrBaseline {
                 .expect("FT8 has 79 symbols");
         found.res.snr_db = self.snr_db(cells, tables, found.grid, &tones);
     }
+}
+
+/// The power of the 79 transmitted `tones` at grid place `g` (the best of the 3 x 3 cells round it: a signal half a cell off loses up to 3 dB), in the cells' power
+/// units: `SnrBaseline::ratio`'s `xsig`. Absolute within one store, so two decodes of one slot compare without a baseline (`keep_stronger`).
+pub(crate) fn signal_energy(
+    cells: &HalfDbCells,
+    tables: &CellTables,
+    g: Grid,
+    tones: &[u8; 79],
+) -> f32 {
+    let view = View { cells, t: tables };
+    let energy = |dr: i32, dc: i32| -> f32 {
+        tones
+            .iter()
+            .enumerate()
+            .map(|(sym, &t)| tables.pow[view.h(g, sym, t as usize, dr, dc)])
+            .sum()
+    };
+    let mut xsig = 0.0f32;
+    for dr in -1..=1 {
+        for dc in -1..=1 {
+            xsig = xsig.max(energy(dr, dc));
+        }
+    }
+    xsig
+}
+
+/// How much stronger (dB) a second decode of a message must be to take the first one's place in a round ([`keep_stronger`]).
+const ENERGY_MARGIN_DB: f32 = 3.0;
+
+/// A decode with at most this many hard errors is a clean one: of two clean decodes of a message the stronger is kept whatever their errors ([`keep_stronger`]).
+/// **Chosen from two cases, not tuned**: the IC-705's own transmission (+38 dB in `jt9`) decodes with 1 hard error at its place and 0 at its copies 100 Hz off
+/// (its distortion spreads its power onto the other tones there; `tests/cells_strong_duplicate.rs`), and `websdr_test11`'s `K4VBM HA8EK RR73` decodes at six
+/// places with 11 to 23, its own with 13.
+const CLEAN_HARD_ERRORS: u32 = 5;
+
+/// `f` into `known` unless its message is there already; if it is, at an index this call added (`>= before`: a "round" is one call of `decode_round`, `osd_pass`
+/// or `decode_partner`, so an OSD or partner decode does not replace the BP round's before it), `f` has no more hard errors than that entry and is more than
+/// [`ENERGY_MARGIN_DB`] stronger ([`signal_energy`] in `cells`), `f` takes that entry's place; a clean `f` (at most [`CLEAN_HARD_ERRORS`]) needs only the margin. True if `f` was added. An entry of an earlier call (a SIC pass) is
+/// left as it is: it may have been subtracted.
+///
+/// **Divergence from WSJT-X**: `ft8_decode.f90` keeps the first decode of a message; this keeps the stronger. WSJT-X ranks its candidates by raw sync power, so a
+/// signal comes before its copies and the first is the signal; the cells search ranks by a score normalised by the local baseline, which a strong signal's own
+/// sidebands raise, and put a copy 100 Hz off first (2026-12-06: an IC-705 into a dummy load, 100 Hz sidebands at -21 dB; `jt9` +29 dB at 1 474 Hz, the cells
+/// flow +9 dB at 1 375 Hz; `tests/cells_strong_duplicate.rs`). Both conditions, because the energy alone is pulled up by other stations under the message's tones:
+/// on ft8_lib's `websdr_test11` it replaced `K4VBM HA8EK RR73` at its place (2 481 Hz, -16 dB; `jt9` 2 480 Hz, -18 dB) by a decode 250 Hz down among two strong
+/// stations ("+13 dB", 17 hard errors against 13). The errors are not a rule for a clean decode: a strong transmission's own distortion puts power on its other
+/// tones, and its place had 1 hard error to its copies' 0 (2026-12-06, 24 dB apart in energy); measured at both cases, neither the tones' contrast with the
+/// other seven, the Costas symbols' energy or contrast, nor the DT tells the places apart, so the errors decide only between decodes that are not clean. The
+/// 3 dB margin is not tuned: the cases it was made for are 21 and 24 dB apart.
+fn keep_stronger(
+    cells: &HalfDbCells,
+    tables: &CellTables,
+    known: &mut Vec<Found>,
+    before: usize,
+    f: Found,
+) -> bool {
+    let Some(i) = known
+        .iter()
+        .position(|o| o.res.message77() == f.res.message77())
+    else {
+        known.push(f);
+        return true;
+    };
+    if i >= before {
+        let tones: [u8; 79] =
+            crate::engine::tx::message_to_tones::<crate::ft8::Ft8>(f.res.message77())
+                .try_into()
+                .expect("FT8 has 79 symbols");
+        let (new, old) = (
+            signal_energy(cells, tables, f.grid, &tones),
+            signal_energy(cells, tables, known[i].grid, &tones),
+        );
+        if (f.res.hard_errors <= known[i].res.hard_errors || f.res.hard_errors <= CLEAN_HARD_ERRORS)
+            && new > old * 10f32.powf(ENERGY_MARGIN_DB / 10.0)
+        {
+            known[i] = f;
+        }
+    }
+    false
 }
 
 /// A worker of the cells flow over **memory the caller owns**: the staging block of 79 x 8 spectra (internal DRAM on a board: its existing staging pair), the BP scratch
@@ -612,10 +679,8 @@ impl<'a> CellsWorker<'a> {
         // next `osd_pass` and to take one of its `k` places. The round has tried these places blind already; what is queued here is dropped.
         let queued = self.pending.len();
         for (cand, hs) in &cands {
-            if let Some(f) = self.decode_candidate_hs(cells, cand, *hs, depth, min_shift)
-                && !known.iter().any(|o| o.res.message77() == f.res.message77())
-            {
-                known.push(f);
+            if let Some(f) = self.decode_candidate_hs(cells, cand, *hs, depth, min_shift) {
+                keep_stronger(cells, self.tables, known, before, f);
             }
         }
         self.pending.truncate(queued);
@@ -804,10 +869,8 @@ impl<'a> CellsWorker<'a> {
         rank_osd_attempts(&mut pend, k);
         let before = known.len();
         for a in &pend {
-            if let Some(d) = self.run_osd_attempt(cells, a, depth)
-                && !known.iter().any(|o| o.res.message77() == d.res.message77())
-            {
-                known.push(d);
+            if let Some(d) = self.run_osd_attempt(cells, a, depth) {
+                keep_stronger(cells, self.tables, known, before, d);
             }
         }
         pend.clear();
@@ -893,10 +956,8 @@ impl<'a> CellsWorker<'a> {
     ) -> usize {
         let before = known.len();
         for (cand, hs) in cands.iter().take(max_cand) {
-            if let Some(f) = self.decode_candidate_hs(cells, cand, *hs, depth, min_shift)
-                && !known.iter().any(|o| o.res.message77() == f.res.message77())
-            {
-                known.push(f);
+            if let Some(f) = self.decode_candidate_hs(cells, cand, *hs, depth, min_shift) {
+                keep_stronger(cells, self.tables, known, before, f);
             }
         }
         known.len() - before

@@ -763,7 +763,7 @@ pub fn run_slot_s3_cells(slot: &[i16], rate: Ft8Rate, max_cand: usize) -> Run {
     }
 }
 
-/// One slot through the cells flow **as `options` say** (`decode_block_cells_with`: the capped OSD, the gate, the SIC): the P0 presets' way in. Fixed-point build, `Hz8000` only.
+/// One slot through the cells flow **as `options` say** (`decode_block_cells_with`: the capped OSD, the gate, the SIC): the MCU presets' way in (P0 and P1). Fixed-point build, `Hz8000` only.
 #[cfg(feature = "fixed-point")]
 pub fn run_slot_s3_options(
     slot: &[i16],

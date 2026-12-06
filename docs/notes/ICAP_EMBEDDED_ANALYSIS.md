@@ -1,5 +1,7 @@
 # ICAP and the embedded line: why `ft8dec` and mfsk-core differ, and what to carry to the next mode
 
+> **Labels (2026-12-06)**: ICAP's Cortex-A9 is **P0** now, with the RP2350 (`PROFILES.md` section 0); "P1 class" below is the label of the time.
+>
 > **Scope of this note.** ICAP (icap-sdk's app model on an IC-705 / IC-9700) is used here as **one example of the P1 class** (`PROFILES.md`): its numbers (Cortex-A9, 80 + 240 KiB, 8 kHz audio read forward from the SD card)
 > give the constraints. mfsk-core does not depend on icap-sdk, and nothing here was run on that hardware or with that SDK's build; `ft8dec.c` was built and run on a host for the comparison, and the code ported from it says so where it is used.
 

@@ -513,7 +513,9 @@ pub fn synth_scaled_i16_into(out: &mut [i16], tones: &[u8], f0_hz: f32, scale: f
 
 /// [`synth_scaled_i16_into`] as a **stream**: the same 16-bit samples, a chunk at a time, in any chunk sizes, **bit for bit** the batch's. A transmitter needs the first chunk when its audio starts and
 /// the rest 20 ms, 40 ms ... later: the waveform of a frame is 12.64 s of audio and costs 50 ms of a Pi Zero 2 W's core, so it can be made while it plays, and what lies between the decision to
-/// transmit and the first sample is the 0.14 ms of the encoder and one chunk. Holds `3 * nsps` `f32` of pulse and one symbol's row (`nsps`): 30 KB at 12 kHz against the batch's 600 KB.
+/// transmit and the first sample is the 0.14 ms of the encoder and one chunk. Holds the pulse (`3 * nsps` `f32`) and the two ramps, nothing else: 15 KB at 8 kHz, 23 KB at 12 kHz, against the
+/// batch's 600 KB. Each sample's phase increment is made when it is needed from the pulse (`dphi_peak * pulse`, the product the batch's `pk` table holds, then the same additions in the same order),
+/// so neither that table nor a symbol's row is kept: on a Pico 2 W the stream had taken 36 KB of its 380 KB heap and met the tail's peak there (374 KB, 2026-12-06); 16 KB now.
 ///
 /// ```ignore
 /// let mut tx = GfskI16Stream::new(&tones, 1500.0, 20_000.0, &cfg);
@@ -525,8 +527,9 @@ pub struct GfskI16Stream {
     nwave: usize,
     dphi_peak: f32,
     scale: f32,
-    tables: alloc::sync::Arc<SynthTables>,
-    row: Vec<f32>,
+    pulse: Vec<f32>,
+    env_in: Vec<f32>,
+    env_out: Vec<f32>,
     nco: Nco,
     /// the sample to make next
     k: usize,
@@ -539,14 +542,17 @@ impl GfskI16Stream {
         let nsym = tones.len();
         assert!(nsym > 0, "GfskI16Stream: empty tone sequence");
         let nwave = synth_output_len(nsym, nsps);
+        let (env_in, env_out) = ramps(cfg, nwave);
         Self {
             tones: tones.to_vec(),
             nsps,
             nwave,
+            // `build_tables`'s `dphi_peak`, the same operations
             dphi_peak: 2.0 * PI * cfg.hmod / nsps as f32,
             scale,
-            tables: shared_tables(cfg, nwave),
-            row: vec![0.0; nsps],
+            pulse: pulse_table(cfg.bt, nsps),
+            env_in,
+            env_out,
             nco: Nco::new(f0_hz, cfg.sample_rate),
             k: 0,
         }
@@ -570,28 +576,17 @@ impl GfskI16Stream {
     /// Make the next `out.len()` samples (fewer at the end of the frame): returns how many were written.
     pub fn fill(&mut self, out: &mut [i16]) -> usize {
         let n = out.len().min(self.remaining());
-        let tables = self.tables.clone();
-        let nramp = tables.env_in.len();
+        let nramp = self.env_in.len();
         let k1 = self.nwave - nramp;
         for o in out[..n].iter_mut() {
             let (s, r) = (self.k / self.nsps, self.k % self.nsps);
-            if r == 0 {
-                fill_dphi_row(
-                    &mut self.row,
-                    &self.tones,
-                    s,
-                    self.nsps,
-                    self.dphi_peak,
-                    &tables.pulse,
-                    &tables.pk,
-                );
-            }
+            let d = dphi_at_from_pulse(&self.tones, s, r, self.nsps, self.dphi_peak, &self.pulse);
             let mut v = 1.0f32 * self.nco.sin();
-            self.nco.step(self.row[r]);
+            self.nco.step(d);
             if self.k < nramp {
-                v *= tables.env_in[self.k];
+                v *= self.env_in[self.k];
             } else if self.k >= k1 {
-                v *= tables.env_out[self.k - k1];
+                v *= self.env_out[self.k - k1];
             }
             *o = (v * self.scale) as i16;
             self.k += 1;
@@ -748,20 +743,26 @@ fn build_tables(cfg: &GfskCfg, nwave: usize) -> SynthTables {
     let pulse = pulse_table(cfg.bt, nsps);
     let dphi_peak = twopi * cfg.hmod / nsps as f32;
     let pk = pulse.iter().map(|&p| dphi_peak * p).collect();
-    let nramp = cfg.ramp_samples.min(nwave / 2);
-    // the two ramps, as `apply_ramps` forms them
-    let env_in = (0..nramp)
-        .map(|i| (1.0 - (twopi * i as f32 / (2.0 * nramp as f32)).cos()) / 2.0)
-        .collect();
-    let env_out = (0..nramp)
-        .map(|i| (1.0 + (twopi * i as f32 / (2.0 * nramp as f32)).cos()) / 2.0)
-        .collect();
+    let (env_in, env_out) = ramps(cfg, nwave);
     SynthTables {
         pulse,
         pk,
         env_in,
         env_out,
     }
+}
+
+/// The two ramps, as `apply_ramps` forms them.
+fn ramps(cfg: &GfskCfg, nwave: usize) -> (Vec<f32>, Vec<f32>) {
+    let twopi = 2.0 * PI;
+    let nramp = cfg.ramp_samples.min(nwave / 2);
+    let env_in = (0..nramp)
+        .map(|i| (1.0 - (twopi * i as f32 / (2.0 * nramp as f32)).cos()) / 2.0)
+        .collect();
+    let env_out = (0..nramp)
+        .map(|i| (1.0 + (twopi * i as f32 / (2.0 * nramp as f32)).cos()) / 2.0)
+        .collect();
+    (env_in, env_out)
 }
 
 /// [`build_tables`] made once per configuration and shared. Without `std` there is no cache and the tables are made each call.
@@ -813,6 +814,35 @@ fn dphi_at(
     d += pk[nsps + r] * f32::from(tones[s]);
     if s + 1 < nsym {
         d += pk[r] * f32::from(tones[s + 1]);
+    }
+    if s == 0 {
+        d += dphi_peak * f32::from(tones[0]) * pulse[2 * nsps + r];
+    }
+    if s + 1 == nsym {
+        d += dphi_peak * f32::from(tones[nsym - 1]) * pulse[r];
+    }
+    d
+}
+
+/// [`dphi_at`] with `pk[i]` made where it is read, `dphi_peak * pulse[i]` (the one multiplication `build_tables` makes it with: the same value), so that a stream holds the pulse only.
+#[inline]
+fn dphi_at_from_pulse(
+    tones: &[u8],
+    s: usize,
+    r: usize,
+    nsps: usize,
+    dphi_peak: f32,
+    pulse: &[f32],
+) -> f32 {
+    let nsym = tones.len();
+    let pk = |i: usize| dphi_peak * pulse[i];
+    let mut d = 0.0f32;
+    if s >= 1 {
+        d += pk(2 * nsps + r) * f32::from(tones[s - 1]);
+    }
+    d += pk(nsps + r) * f32::from(tones[s]);
+    if s + 1 < nsym {
+        d += pk(r) * f32::from(tones[s + 1]);
     }
     if s == 0 {
         d += dphi_peak * f32::from(tones[0]) * pulse[2 * nsps + r];
@@ -1403,6 +1433,8 @@ mod tests {
         for (bt, nsps, fs, nsym, ntones, ramp) in [
             (2.0f32, 1920usize, 12_000.0f32, 79usize, 8u8, 240usize),
             (2.0, 7_680, 48_000.0, 79, 8, 960),
+            // FT8 at 8 kHz, as the Pico 2 W transmits it into an IC-705's network audio
+            (2.0, 1_280, 8_000.0, 79, 8, 160),
             (2.0, 7, 12_000.0, 5, 8, 1),
             (2.0, 4, 12_000.0, 1, 8, 2),
         ] {

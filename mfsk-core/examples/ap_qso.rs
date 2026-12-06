@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! The QSO-context AP at the reply window, measured (`docs/notes/PI3_JT9_GAP.md` section 22): a weak reply to the operator in an AWGN band, decoded by
 //!
-//! - `cells`: the cells flow's `p0_late` as the board runs it (no AP for a reply: the blind-CQ rung only takes `CQ`),
+//! - `cells`: the cells flow's `p1_late` as the board runs it (no AP for a reply: the blind-CQ rung only takes `CQ`),
 //! - `blind`: the faithful `Decoder<Ft8>` at `Depth::Deep`, AP off,
 //! - `ap`: the same with the QSO context and the Rx frequency (the ceiling: the faithful pipeline's own search),
 //! - `c1` / `c9`: `decode_candidates` of **only the partner's frequency** (one candidate, or a 3 x 3 grid of 3.125 Hz and 40 ms round it) with the QSO-context AP: the window hybrid.
@@ -99,7 +99,7 @@ fn cells(pcm: &[i16]) -> Vec<String> {
         &a,
         Ft8Rate::Hz8000,
         &GatedSearch::new(200.0, 3000.0, 1.3, 30),
-        &CellsOptions::p0_late(),
+        &CellsOptions::p1_late(),
     )
     .expect("8 kHz")
     .iter()

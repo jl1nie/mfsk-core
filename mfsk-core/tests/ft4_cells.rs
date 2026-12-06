@@ -1,4 +1,4 @@
-//! FT4 cells flow (`mfsk_core::ft4::cells`, a P0 option; `docs/notes/FT4_CELLS_DESIGN.md`): tier A (the store's geometry, the
+//! FT4 cells flow (`mfsk_core::ft4::cells`, an option for the MCU profiles P0 and P1; `docs/notes/FT4_CELLS_DESIGN.md`): tier A (the store's geometry, the
 //! producer streamed against the whole slot, the search on synthesised stations, the preset) and tier B (the WSJT-X recording
 //! against `jt9`, a synthesised busy slot, the noise-only precision guard, SNR accuracy).
 //!
@@ -430,7 +430,7 @@ fn ft4_cells_busy_synthesised_slots() {
     );
 }
 
-/// The stations [`ft4_cells_busy_synthesised_slots`] does not decode, `(slot, message)`: 3 of 150 (2026-11-30, P0's gate `nsync > 10`;
+/// The stations [`ft4_cells_busy_synthesised_slots`] does not decode, `(slot, message)`: 3 of 150 (2026-11-30, the preset `p0`'s gate `nsync > 10`;
 /// 6 of 150 at `nsync > 11`, 2026-11-29, the refinement from the sync symbols' phases; 15 with the 3 x 3 grid it replaced). The three
 /// gained at the lower gate are `(0, CQ AA5MNO PM95)`, `(2, CQ K0YZA EM12)` and `(5, CQ WB4JKL PM95)`; none lost, none extra. A decode
 /// gained is a change to record here, as a decode lost is.

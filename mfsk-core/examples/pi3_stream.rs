@@ -25,12 +25,12 @@
 //! - `Q`: every such station of the slot as a partner on the **complete store with nothing known**: the pass's cost, and whether it recovers the station's message by itself.
 //!
 //! **`osd=inline`** / **`osd=inline-ad`** (right after `sic=T`): the OSD at once for every attempt the BP staircase fails (`ft8b.f90`'s ten runs, or the four of seeds `a` and `d`), the OSD cap of the board's
-//! `p0_late` off: what a Pi has the time for.
+//! `p1_late` off: what a Pi has the time for.
 //!
 //! **`ctx`** (after `sic=T` / `osd=`): in the `P` runs the QSO context is set on the worker for the whole slot (the SIC's rounds and the tail run the AP rung on the candidates near the partner), not only for the
 //! separate `decode_partner` pass; the `P` line's last column is the early SIC's cost in that run.
 //!
-//! **`sic=T`** (first argument): no emit; at `T` seconds into the slot the late path's flow (`CellsOptions::p0_late`: 30 candidates, SIC 2 passes, the OSD capped at 6 a round) runs once on a **copy** of the
+//! **`sic=T`** (first argument): no emit; at `T` seconds into the slot the late path's flow (`CellsOptions::p1_late`: 30 candidates, SIC 2 passes, the OSD capped at 6 a round) runs once on a **copy** of the
 //! store as it is then and the audio so far (zero beyond), as the board's late path is handed a copy of the cells and the audio; the tail after the slot's end completes it. `E <slot> <start_ms> <cost_ms> <decodes>`
 //! is added per slot; `P` (the AP pass in the stream, for two partners) runs in this mode too, with the SIC at `T` in the stream; `Q` is the window path's mode only.
 //!
@@ -283,7 +283,7 @@ fn run_slot(
             core_free = emit_start + emit_cost;
         }
 
-        // The early SIC (`sic=T`): the late path's flow (`CellsOptions::p0_late`) on a **copy** of the store as it is at T and the audio so far (zero beyond),
+        // The early SIC (`sic=T`): the late path's flow (`CellsOptions::p1_late`) on a **copy** of the store as it is at T and the audio so far (zero beyond),
         // as the board's late path gets a copy of the cells and the audio; everything it costs is on this core.
         if let Some(t_sic) = early_sic
             && !sic_done
@@ -570,7 +570,7 @@ fn main() {
         None => 174,
     };
     let mut options = if early_sic.is_some() {
-        CellsOptions::p0_late()
+        CellsOptions::p1_late()
     } else {
         CellsOptions::p0_window()
     };

@@ -3019,8 +3019,8 @@ and differ only in which inner steps they enable:
   15 / 30 candidates (the 12 -> 8 kHz model that preceded it: 226 / 286). From 12 kHz, `resample_to_8k` uses a polyphase low-pass (up 2, 60 dB, down 3) instead of the interpolation, which put an image of each
   signal at `4 000 - f` (since 2026-12-04; `docs/notes/FT8_REPLY_TIMELINE.md` section 8.8); `LinearResamplerI16To8k` still interpolates: from 48 kHz (6 : 1) that reads one sample an output, from 12 kHz (the CoreS3's UAC stream) it keeps the images. These pieces run on the CoreS3 (`embedded-poc/m5stack-cores3-app`) and, as a measurement, on an RP2350 (a Cortex-M33 under QEMU,
   `embedded-poc/rp2350-qemu`).
-* **The presets and the rest of the flow** (`fixed-point` = `cells-flow` + `cells-ap`, `Hz8000`): `CellsOptions::{p0_window(), p0_late()}` (+ `with_max_cand`, `OsdOptions`, `SicOptions`) are the two P0 presets, the **window path**
-  (30 candidates, the BP staircase, an OSD deferred and capped at 6) and the **late path** (the same with two subtraction passes), and `decode_block_cells_with(audio, Ft8Rate, &GatedSearch, &options)` runs one over a slot's
+* **The presets and the rest of the flow** (`fixed-point` = `cells-flow` + `cells-ap`, `Hz8000`): `CellsOptions::{p0_window(), p1_window(), p1_late(), p2_late()}` (+ `with_max_cand`, `OsdOptions`, `SicOptions`) are the profiles' presets
+  (`docs/notes/PROFILES.md` section 0: P0 the boards without PSRAM, P1 the CoreS3, P2 a Pi Zero 2 W): the **window path** `p0_window` (30 candidates, the BP staircase, an OSD deferred and capped at 6), P1's window at 24 candidates, the **late path** `p1_late` (the window path with two subtraction passes; `p0_late` is its deprecated name) and P2's (three passes, the OSD at once), and `decode_block_cells_with(audio, Ft8Rate, &GatedSearch, &options)` runs one over a slot's
   audio in one call (host convenience: it builds the whole band's store, which is not a microcontroller's memory profile). A firmware drives the pieces instead: `CellsProducer::{new, advance, finish, restart, store}`
   makes the rows as the audio arrives, and **`advance_window(&window, first)` / `finish_window` / `first_needed()` take only a sliding window of the slot** (a pair of rows reads 3 200 samples at 8 kHz, and the pairs come in
   order, so the caller drops everything before `first_needed()`: the peak heap of the window path is 295 KB with a window of at most 4 800 samples, 514 KB with the whole slot's 240 KB beside the cells;
@@ -3044,7 +3044,7 @@ clock, three ±2.5 s windows of a longer capture 5 s apart, reduced with
 
 ### FT4 cells flow (`mfsk_core::ft4::cells`)
 
-`fixed-point` + `ft8` + an FFT backend (it uses the FT8 cells' framer and demux and the sc16 FFT). **A P0 option and a WSJT-X
+`fixed-point` + `ft8` + an FFT backend (it uses the FT8 cells' framer and demux and the sc16 FFT). **An option for the MCU profiles (P0, P1) and a WSJT-X
 divergence** (`docs/notes/FT4_CELLS_DESIGN.md`, `PROFILES.md`): the candidates come from a 2-D search of half-dB row spectra (the
 four Costas blocks, carrier x start row) instead of `getcandidates4` + `ft4_downsample` + `sync4d`; each is refined and its
 symbol spectra taken by a direct DFT of the audio; what follows is the decoder's own ladder (LLR, BP, OSD), the SNR is the

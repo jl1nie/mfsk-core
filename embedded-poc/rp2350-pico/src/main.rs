@@ -1012,7 +1012,7 @@ fn run_dual(
         FFT16_US.store(0, Ordering::Relaxed);
         FFT16_TIMED.store(1, Ordering::Relaxed);
         if n_known > 0 {
-            let sopts = CellsOptions::p0_late().with_osd(mfsk_core::ft8::decode_block::OsdOptions::Inline {
+            let sopts = CellsOptions::p1_late().with_osd(mfsk_core::ft8::decode_block::OsdOptions::Inline {
                 seeds: mfsk_core::ft8::decode_block::OsdSeeds::Faithful,
             });
             let sdepth = sopts.depth();

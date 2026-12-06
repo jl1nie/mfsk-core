@@ -5,7 +5,7 @@
 //! cargo run --release -p mfsk-core --features full,cells-flow,internal-testing --example pi3_sic_split -- [passes] slot.wav...
 //! ```
 //!
-//! One slot at a time, whole slot, the flow of `cells:sic<N>osd` (`CellsOptions::p0_late()`: 30 candidates, the OSD capped at 6 a round, `passes` default 2), taken apart with
+//! One slot at a time, whole slot, the flow of `cells:sic<N>osd` (`CellsOptions::p1_late()`: 30 candidates, the OSD capped at 6 a round, `passes` default 2), taken apart with
 //! [`sic_passes_with`], whose `round` closure is exactly what a two-core firmware shares between its workers (the library's own doc: "everything else (the subtraction, the searches,
 //! the signals) stays on the calling core"). Timed:
 //!
@@ -60,7 +60,7 @@ fn main() {
         }
         None => 2,
     };
-    let mut opts = CellsOptions::p0_late();
+    let mut opts = CellsOptions::p1_late();
     if let Some(seeds) = osd_inline {
         opts = opts.with_osd(OsdOptions::Inline { seeds });
     }

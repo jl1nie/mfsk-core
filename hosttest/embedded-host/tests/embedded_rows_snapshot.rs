@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! T3 of `docs/notes/FIXED_POINT_DECOUPLING_PLAN.md`: the embedded FT8 flows' decodes, bit for bit, in the board's build on the host
 //! (`fft-extern`, `fixed-point`, no `std` in `mfsk-core`), on the 22 recordings: the cells flow's two CoreS3 presets
-//! (`CellsOptions::p0_window()`, `p0_late()`, at 8 kHz), the old S3 flow (`profile::s3_results`, 12 kHz, 30 candidates, OSD on),
+//! (`CellsOptions::p0_window()`, `p1_late()`, at 8 kHz), the old S3 flow (`profile::s3_results`, 12 kHz, 30 candidates, OSD on),
 //! and the library's public embedded entries `decode_block` (15 candidates) and `decode_block_low_mem` (4 bands, 30), on the
 //! 8 kHz -> 12 kHz round trip `embedded_profile.rs` decodes.
 //! The snapshot was taken **before** the plan's first change, so the plan's steps S1-S5 (the BP kind, the step and xsnr2 made values,
@@ -33,7 +33,8 @@ const SNAPSHOT: &str = concat!(
 fn the_embedded_ft8_flows_decode_as_recorded() {
     let presets = [
         ("cells_p0_window", CellsOptions::p0_window()),
-        ("cells_p0_late", CellsOptions::p0_late()),
+        // the label is the recorded fixture's (`embedded_rows_ft8.tsv`, from when this was `p0_late`)
+        ("cells_p0_late", CellsOptions::p1_late()),
     ];
     let mut rows = Vec::new();
     for stem in profile::stems() {

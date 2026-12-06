@@ -2849,8 +2849,8 @@ FT8 モジュールは共有パイプラインの上に並列のエントリ群�
   48 kHz で約 135 タップ、出力ごとに 1 回評価)。12 kHz の関数はサンプル単位で変わらない。測定: 22 録音を 12 → 48 → 8 kHz に通すと、15 / 30 候補で `jt9` の 402 件中 225 / 285 を復号する
   (それ以前の 12 → 8 kHz モデルは 226 / 286)。12 kHz からの `resample_to_8k` は、補間の代わりにポリフェーズ低域通過 (2 倍に上げ、60 dB、3 分の 1 に下げる) を使う。補間は各信号の像を
   `4 000 - f` に作っていた (2026-12-04 から。`docs/notes/FT8_REPLY_TIMELINE.md` の 8.8 節)。`LinearResamplerI16To8k` は今も補間する。48 kHz から (6 : 1) なら出力ごとに 1 サンプルを読むだけだが、12 kHz から (CoreS3 の UAC ストリーム) では像が残る。CoreS3 (`embedded-poc/m5stack-cores3-app`) と、測定として RP2350 (QEMU 上の Cortex-M33、`embedded-poc/rp2350-qemu`) で動いている。
-* **プリセットと流れの残り** (`fixed-point` = `cells-flow` + `cells-ap`、`Hz8000`): `CellsOptions::{p0_window(), p0_late()}` (+ `with_max_cand`、`OsdOptions`、`SicOptions`) が 2 つの P0 プリセットで、**window path** (候補 30、BP の段階的な試行、後回しで上限 6 の OSD) と
-  **late path** (同じ流れに引き算 2 回) です。`decode_block_cells_with(audio, Ft8Rate, &GatedSearch, &options)` は、スロットの音声に対して 1 回の呼び出しでどちらかを走らせます (ホスト向けの便利関数: 帯域全体のストアを作るので、マイコンのメモリの形ではありません)。
+* **プリセットと流れの残り** (`fixed-point` = `cells-flow` + `cells-ap`、`Hz8000`): `CellsOptions::{p0_window(), p1_window(), p1_late(), p2_late()}` (+ `with_max_cand`、`OsdOptions`、`SicOptions`) がプロファイルのプリセット
+  (`docs/notes/PROFILES.md` §0: P0 は PSRAM のないボード、P1 は CoreS3、P2 は Pi Zero 2 W) で、**window path** `p0_window` (候補 30、BP の段階的な試行、後回しで上限 6 の OSD)、候補 24 の P1 の window、**late path** `p1_late` (window path に引き算 2 回。`p0_late` は非推奨になった旧名)、P2 のもの (3 回、OSD はその場で) です。`decode_block_cells_with(audio, Ft8Rate, &GatedSearch, &options)` は、スロットの音声に対して 1 回の呼び出しでどちらかを走らせます (ホスト向けの便利関数: 帯域全体のストアを作るので、マイコンのメモリの形ではありません)。
   ファームは部品を直接呼びます: `CellsProducer::{new, advance, finish, restart, store}` が音声の到着に合わせて行を作り、**`advance_window(&window, first)` / `finish_window` / `first_needed()` はスロットのスライディングウィンドウだけを受け取ります** (行のペアは 8 kHz で 3 200 サンプルを読み、
   ペアは順に進むので、呼び出し側は `first_needed()` より前を捨てられます。window path のピーク・ヒープは、最大 4 800 サンプルのウィンドウで 295 KB、スロット全体の 240 KB をセルと並べて持つと 514 KB です。どのブロック幅でも、スロット全体の
   セルとビット一致 (`tests/cells_producer.rs`))。`SnrBaseline::new(cells, tables)` は復号の SNR のための、スロットの雑音の基準で、**`SnrBaselineAccum::{new, add_rows, finish, reset}`** は行が書かれるたびにそれを足していきます (結果はビット一致。CoreS3 の、スロット終了後の 27 ms が、受信中に移ります)。
@@ -2871,7 +2871,7 @@ FT8 には `ft8::list_decode`（a7 / a8 リストデコーダ。全戦略の最�
 
 ### FT4 cells フロー (`mfsk_core::ft4::cells`)
 
-`fixed-point` + `ft8` + FFT バックエンドが必要 (FT8 cells の framer と demux、sc16 FFT を使う)。**P0 向けのオプションで、WSJT-X
+`fixed-point` + `ft8` + FFT バックエンドが必要 (FT8 cells の framer と demux、sc16 FFT を使う)。**マイコンのプロファイル (P0、P1) 向けのオプションで、WSJT-X
 との相違** (`docs/notes/FT4_CELLS_DESIGN.md`、`PROFILES.md`): 候補は `getcandidates4` + `ft4_downsample` + `sync4d` ではなく、
 half-dB の行スペクトルの 2 次元探索 (4 つの Costas ブロック、搬送波 x 開始行) から得る。各候補は音声の直接 DFT で精密化し、
 シンボルスペクトルも直接 DFT で取る。その後はデコーダ自身のラダー (LLR、BP、OSD) で、SNR は本家と同じもの (復号した搬送波での

@@ -173,7 +173,7 @@ struct DecodeReq {
     prefix: bool,
     /// Use only the first this many samples of the file.
     samples: Option<usize>,
-    /// FT8 only: `faithful` (the default: `Decoder<Ft8>`, the WSJT-X flow, `depth` picks its effort), or the cells flow's two P0 presets on the slot resampled to 8 kHz: `window`
+    /// FT8 only: `faithful` (the default: `Decoder<Ft8>`, the WSJT-X flow, `depth` picks its effort), or the cells flow's two MCU presets (P0's window path, P1's late path) on the slot resampled to 8 kHz: `window`
     /// (the window path: 30 candidates, the BP staircase and a capped OSD; what a board has out before the slot's boundary) and `late` (the same with two subtraction passes: more
     /// decodes, a few times the work). The cells flows take `band` and nothing else of the faithful call (`depth`, `prefix`, `budget_ms`, `learn`, `period` are refused).
     flow: Option<String>,
@@ -684,7 +684,7 @@ impl Server {
     }
 }
 
-/// The cells flow's P0 presets (`CellsOptions::p0_window` / `p0_late`) on the slot at 8 kHz, answered in the shape of the faithful call's lines. FT8 only: the flow is FT8's.
+/// The cells flow's MCU presets (`CellsOptions::p0_window`, P0's / `p1_late`, P1's) on the slot at 8 kHz, answered in the shape of the faithful call's lines. FT8 only: the flow is FT8's.
 /// A hashed call in a message shows as `<...>`: this call has no hash table.
 fn cells_flow(
     mode: Mode,
@@ -724,7 +724,7 @@ fn cells_flow(
             .collect(),
     };
     let options = if flow == "late" {
-        CellsOptions::p0_late()
+        CellsOptions::p1_late()
     } else {
         CellsOptions::p0_window()
     };

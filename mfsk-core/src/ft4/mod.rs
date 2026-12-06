@@ -56,7 +56,7 @@ use crate::msg::Wsjt77Message;
 // `ddc` is the FIR/mixer alternative to `decode`'s `downsample_cached`
 // front end (see its module doc): pure filtering, no transform, so it
 // carries none of the FFT gating the rest of this module does.
-// The cells flow (a P0 option, `docs/notes/FT4_CELLS_DESIGN.md`): the FT8 cells' framer and demux, and the fixed-point FFT.
+// The cells flow (an option for the MCU profiles P0 and P1, `docs/notes/FT4_CELLS_DESIGN.md`): the FT8 cells' framer and demux, and the fixed-point FFT.
 #[cfg(all(
     feature = "cells-flow",
     feature = "ft8",

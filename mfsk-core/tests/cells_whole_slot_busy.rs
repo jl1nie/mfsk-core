@@ -101,10 +101,10 @@ fn run(file: &str, sic: SicOptions) -> BTreeSet<String> {
     run_with(file, &CellsOptions::p0_window().with_sic(Some(sic)), 30)
 }
 
-/// `mfsk-serve`'s FT8 `slot_sic` configuration (`apps/serve/src/stream.rs`): `p0_late` with the OSD at once (`ft8b.f90`'s seeds), 100 candidates searched, 3 passes of
+/// `mfsk-serve`'s FT8 `slot_sic` configuration (`apps/serve/src/stream.rs`): `p1_late` with the OSD at once (`ft8b.f90`'s seeds), 100 candidates searched, 3 passes of
 /// the whole-slot subtraction, the third at most 8 candidates (`SicOptions::with_later_cap`). On the whole slot (serve runs it at 13.6 s and the tail decodes the rest).
 fn serve_options() -> CellsOptions {
-    CellsOptions::p0_late()
+    CellsOptions::p1_late()
         .with_osd(OsdOptions::Inline {
             seeds: OsdSeeds::Faithful,
         })

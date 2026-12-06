@@ -183,7 +183,7 @@ fn options_carry_blind_cq_to_the_worker() {
     assert!(
         !CellsOptions::PLAIN.blind_cq
             && !CellsOptions::p0_window().blind_cq
-            && !CellsOptions::p0_late().blind_cq
+            && !CellsOptions::p1_late().blind_cq
     );
     // the first slot of the set above that only the rung decodes
     let found = [-21.0f32, -22.0, -23.0].iter().any(|&snr| {

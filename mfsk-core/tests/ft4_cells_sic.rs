@@ -1,4 +1,4 @@
-//! A cheap SIC for the FT4 cells flow (a P0 divergence, measured here before any board work; `FT4_CELLS_DESIGN.md` section 15): the
+//! A cheap SIC for the FT4 cells flow (a divergence for the MCU profiles, measured here before any board work; `FT4_CELLS_DESIGN.md` section 15): the
 //! first pass's decodes subtracted from the audio (`ft4::subtract::subtract_signal`, and the cells flow's own float and fixed-point
 //! subtractions, `FT4_SIC_CHEAP` / `FT4_SIC_FIXED`), then a second pass on the residual: A the first pass's failed candidates again, B those and the search's next 30, C the rows
 //! and the search made again on the residual (the reference). Tool, `#[ignore]`d.

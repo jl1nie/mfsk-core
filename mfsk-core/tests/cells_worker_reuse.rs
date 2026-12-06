@@ -1092,7 +1092,7 @@ fn full_keys(r: &[mfsk_core::ft8::decode::DecodeResult]) -> Vec<(Option<String>,
 }
 
 /// `CellsOptions` and `decode_block_cells_with`: each preset gives, on the three recordings, **exactly** what the chain it stands for gives (messages, frequency, DT and SNR, bit for bit): `PLAIN` is
-/// `decode_block_cells`; `p0_window()` the worker with the `d` floor 16, `CELLS_GATE_OSD`, seeds `AD`, the OSD deferred, `decode_round_osd(k = 6)` and the SNR baseline; `p0_late()` the same
+/// `decode_block_cells`; `p0_window()` the worker with the `d` floor 16, `CELLS_GATE_OSD`, seeds `AD`, the OSD deferred, `decode_round_osd(k = 6)` and the SNR baseline; `p1_late()` the same
 /// under `sic_passes_osd` (2 passes, k = 6); an `Inline` OSD the worker's plain `decode_round` with the OSD on. **Fails if** any option is read wrongly (a floor, the gate, the seeds, the cap, the
 /// passes) or the one-shot entry does something the chain does not.
 #[test]
@@ -1101,11 +1101,11 @@ fn the_presets_are_the_chains_they_stand_for() {
         CELLS_GATE_OSD, CellsOptions, OsdOptions, OsdSeeds, SicStorage, SnrBaseline,
         decode_block_cells, decode_block_cells_with, sic_passes_osd, sic_signal_capacity,
     };
-    // the builders are the presets' own fields: p0_late is p0_window with two SIC passes, and a candidate count / floor override lands
+    // the builders are the presets' own fields: p1_late is p0_window with two SIC passes, and a candidate count / floor override lands
     use mfsk_core::ft8::decode_block::SicOptions;
     assert_eq!(
         CellsOptions::p0_window().with_sic(Some(SicOptions::new(2))),
-        CellsOptions::p0_late()
+        CellsOptions::p1_late()
     );
     let o = CellsOptions::p0_window()
         .with_max_cand(20)
@@ -1178,7 +1178,7 @@ fn the_presets_are_the_chains_they_stand_for() {
         let got = decode_block_cells_with(&a, Ft8Rate::Hz8000, &search, &opts).unwrap();
         assert_eq!(full_keys(&got), full_keys(&want), "{name}: an inline OSD");
 
-        // p0_late = sic_passes_osd, 2 passes, k = 6
+        // p1_late = sic_passes_osd, 2 passes, k = 6
         let (mut cs, mut bp) = mk();
         let mut w = CellsWorker::new(&mut cs, &mut bp, &tables)
             .with_d_min_score(16.0)
@@ -1200,8 +1200,8 @@ fn the_presets_are_the_chains_they_stand_for() {
             &mut storage.scratch(),
             6,
         );
-        let got = decode_block_cells_with(&a, Ft8Rate::Hz8000, &search, &CellsOptions::p0_late())
+        let got = decode_block_cells_with(&a, Ft8Rate::Hz8000, &search, &CellsOptions::p1_late())
             .unwrap();
-        assert_eq!(full_keys(&got), full_keys(&want), "{name}: p0_late");
+        assert_eq!(full_keys(&got), full_keys(&want), "{name}: p1_late");
     }
 }

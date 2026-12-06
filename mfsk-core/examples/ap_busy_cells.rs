@@ -397,7 +397,7 @@ fn sic_target_round(
     for v in a.iter_mut().skip(n) {
         *v = 0;
     }
-    let opts = CellsOptions::p0_late().with_osd(OsdOptions::Inline {
+    let opts = CellsOptions::p1_late().with_osd(OsdOptions::Inline {
         seeds: OsdSeeds::Faithful,
     });
     let depth = opts.depth();

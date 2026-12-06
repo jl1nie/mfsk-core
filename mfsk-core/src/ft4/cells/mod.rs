@@ -2,7 +2,7 @@
 //! FT4 on half-dB cells: the search on a store of row spectra made while the slot is captured, the symbol spectra of each
 //! candidate by a direct DFT of the audio, then the decoder's own ladder (`docs/notes/FT4_CELLS_DESIGN.md`).
 //!
-//! **A divergence from WSJT-X, an option for profile P0** (`docs/notes/PROFILES.md`; Issue #766). `ft4_decode.f90` finds its
+//! **A divergence from WSJT-X, an option for the MCU profiles P0 and P1** (`docs/notes/PROFILES.md` section 0; Issue #766). `ft4_decode.f90` finds its
 //! candidates by `getcandidates4` (a whole-slot averaged spectrum), then for each one downsamples (`ft4_downsample`), searches
 //! `Δt` and frequency (`sync4d`) and takes the symbol spectra from that baseband. This flow replaces the first three: the
 //! carrier and the start come from a 2-D search over the cells (the four Costas blocks scored on 0.5 dB rows, a row every half

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! T2 of `docs/notes/FIXED_POINT_DECOUPLING_PLAN.md`: the cells flow's two CoreS3 presets (`CellsOptions::p0_window()`,
-//! `p0_late()`) decode the 22 recordings **as the board's build does**, here in the host's `fft-rustfft` build: the text, the 77 bits, the pass and the rows
+//! `p1_late()`) decode the 22 recordings **as the board's build does**, here in the host's `fft-rustfft` build: the text, the 77 bits, the pass and the rows
 //! themselves equal; the float columns within `Tol::PLATFORM` (#579) since 2026-12-01 (CI's runner is the last bit of an SNR away from the machine that wrote the
 //! rows, 1 ulp; `MFSK_SNAPSHOT_STRICT=1` makes it bit for bit again, and it is, on this host). The
 //! reference is the `cells_*` rows of `hosttest/embedded-host/tests/fixtures/embedded_rows_ft8.tsv` (T3: `fft-extern`, the host shim's
@@ -43,7 +43,8 @@ fn the_cells_flow_decodes_as_in_the_boards_build() {
     stems.dedup();
     let presets = [
         ("cells_p0_window", CellsOptions::p0_window()),
-        ("cells_p0_late", CellsOptions::p0_late()),
+        // the label is the recorded fixture's (`embedded_rows_ft8.tsv`, from when this was `p0_late`)
+        ("cells_p0_late", CellsOptions::p1_late()),
     ];
     let mut rows = Vec::new();
     for stem in &stems {

@@ -152,7 +152,7 @@ fn cells_window_with_fewer_candidates() {
     }
 }
 
-/// The late path (`p0_late`: 30 candidates, two SIC passes) over the same slot, 8 kHz as the board's.
+/// The late path (`p1_late`: 30 candidates, two SIC passes) over the same slot, 8 kHz as the board's.
 fn late(audio: &[i16]) -> Vec<String> {
     use mfsk_core::ft8::decode_block::decode_block_cells_with;
     let a = resample_to_8k(audio, 12_000);
@@ -160,7 +160,7 @@ fn late(audio: &[i16]) -> Vec<String> {
         &a,
         Ft8Rate::Hz8000,
         &GatedSearch::new(200.0, 3000.0, 1.3, 30),
-        &CellsOptions::p0_late(),
+        &CellsOptions::p1_late(),
     )
     .expect("8 kHz")
     .iter()

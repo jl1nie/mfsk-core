@@ -7,7 +7,7 @@
 //! symbol, twice (the fit, then the subtraction), and holds no table but the pulse. A divergence from WSJT-X's `subtractft4.f90` (which
 //! low-pass filters a time-varying amplitude), as the reference it replaces already was.
 //!
-//! The f32 subtractions take the slot's rate from [`GfskPulse::at`] (12 or 8 kHz); the fixed-point one is 12 kHz only. The P0 presets run
+//! The f32 subtractions take the slot's rate from [`GfskPulse::at`] (12 or 8 kHz); the fixed-point one is 12 kHz only. The MCU presets run
 //! no subtraction (FT4 section 17); `mfsk-serve` runs [`subtract_symbols_linear_refined`] (section 23, 24).
 
 use crate::engine::trig;

@@ -381,7 +381,7 @@ fn bench_names_every_call_it_times() {
     );
 }
 
-/// The cells flow's two P0 presets, asked for by `flow`: FT8, the slot at 8 kHz, in the faithful call's lines. On `qso3_busy` the window path's messages are a subset of the late
+/// The cells flow's two MCU presets (P0's window, P1's late path), asked for by `flow`: FT8, the slot at 8 kHz, in the faithful call's lines. On `qso3_busy` the window path's messages are a subset of the late
 /// path's, and the late path's of the faithful (`deep`) call's; the `done` line names the flow.
 #[test]
 fn the_cells_flows_answer_in_the_faithful_calls_lines() {

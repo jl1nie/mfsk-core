@@ -416,10 +416,10 @@ fn main() -> ! {
     // Here: ONE store of half-dB cells (172 224 B) made by a `CellsProducer` from the audio, the search over it, then `CellsWorker` decodes each candidate from it.
     let which = option_env!("RP2350_PRESET").unwrap_or("window");
     let options = if which == "late" {
-        // `RP2350_PASSES=n`: the SIC's passes in all (p0_late's 2 otherwise)
+        // `RP2350_PASSES=n`: the SIC's passes in all (p1_late's 2 otherwise)
         match option_env!("RP2350_PASSES") {
-            Some(p) => CellsOptions::p0_late().with_sic(Some(SicOptions::new(p.parse().unwrap()))),
-            None => CellsOptions::p0_late(),
+            Some(p) => CellsOptions::p1_late().with_sic(Some(SicOptions::new(p.parse().unwrap()))),
+            None => CellsOptions::p1_late(),
         }
     } else {
         CellsOptions::p0_window()
