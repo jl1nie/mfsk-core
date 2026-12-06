@@ -66,7 +66,14 @@ fi
 #
 #   nothing the gate covers        -> skip
 #   only ffi / hosttest / skimmer  -> fmt + clippy + doc
-#   mfsk-core, Cargo.*, toolchain, the gate itself -> those and the merge gate
+#   mfsk-core, Cargo.*, toolchain  -> those and the merge gate (the gates' own scripts: `bash -n` only)
+# A pushed shell script, the gates' own included, must at least parse; nothing else here tests one (scripts/scope.sh).
+if [ "$unknown_base" -eq 0 ]; then
+  for f in $(grep -E '^(scripts/.*\.sh|\.githooks/[^/]+)$' <<<"$changed" | sort -u); do
+    [ -f "$f" ] || continue
+    bash -n "$f" || { echo "==> pre-push: $f does not parse"; exit 1; }
+  done
+fi
 if [ "$unknown_base" -eq 0 ]; then
   eval "$(scripts/scope.sh <<< "$changed")"
   if [ "$rust" -eq 0 ]; then

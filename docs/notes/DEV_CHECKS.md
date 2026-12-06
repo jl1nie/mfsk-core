@@ -82,8 +82,24 @@ nothing). Now: the hook runs the lint and the merge gate; those stages move to C
 own CI suite, `Test (the boards' build — fixed-point, old-s3-flow)`, from `scripts/boards-build-tests.sh`); the hook stamps the commit it
 passed; `install-hooks.sh` sets `core.sshCommand` with a 30 s keepalive. The cost accepted: a feature-row `dead_code` or a fixed-point
 regression now shows on CI after the push, not before it (pre-commit still checks the four rows that have broken a commit). The old
-hook's stages, timed once (`scripts/pre-push-check.sh` as of 07a49dbb, `PREPUSH_LINT=1`, a 4-core cloud container, cargo cache cold):
-see the table in issue #782's closing comment and the CHANGELOG entry.
+hook's stages, timed once (`scripts/pre-push-check.sh` as of 07a49dbb, `PREPUSH_LINT=1`, a 4-core cloud container, third-party crates
+already built; 2 916 tests passed):
+
+| stage | s | after #782 |
+|---|---:|---|
+| fmt, clippy, rustdoc (12 s of it installing the pinned toolchain's rustfmt) | 60 | hook (skipped on a pre-commit-stamped tree) |
+| feature matrix, 37 release builds | 386 | CI |
+| mfsk-ffi tests, desktop + mobile | 134 | CI, `release.yml` |
+| boards' build: FT8 floors, T1's 12, `--lib`, `hash-table-small`, the shipped driver | 209 | CI (`scripts/boards-build-tests.sh`) |
+| the whole suite under `full,cells-ap` (compile 274 s) | 959 | CI |
+| **total** | **1 748** | |
+
+The light hook on the push of this change (same machine, the lint cached by pre-commit): **700 s**, of it the merge gate 696 s (1 610
+tests). The gate is now the whole of the hook's time, so it runs only for a change to what it tests: since the same day (`scripts/scope.sh`)
+a change to the gates' own scripts (`pre-push-check.sh`, `scope.sh`, `.githooks/*`, `boards-build-tests.sh`, `feature-matrix.txt`) gets
+`bash -n` and nothing else locally; the first push of this change ran the whole gate for scripts alone. On its first run the light hook
+also found what the old one could not: `examples/pico_ft4.rs` did not compile under the gate's `full,internal-testing` (the old hook's
+suite was `full,cells-ap`), and CI's tier A+B had been red on `main` since 07a49dbb.
 
 What is not checked where, and accepted: a library change that leaves the C ABI building but shifts its run-time behaviour shows at the
 release (the ABI tests run there), not on a push. `mfsk-serve` follows `main`, so its tests run on every push.
