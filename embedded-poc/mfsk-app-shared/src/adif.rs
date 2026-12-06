@@ -13,7 +13,9 @@
 //! what the SOTA / POTA upload tools read an activation's reference
 //! from.
 
-use std::fmt::Write as _;
+// `core` and `alloc`, not `std`: the Pico 2 W (`no_std`, `rp2350-wifi`) writes the same records
+use alloc::{format, string::String};
+use core::fmt::Write as _;
 
 use crate::civil_time::civil_from_unix;
 

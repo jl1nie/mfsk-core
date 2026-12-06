@@ -16,6 +16,8 @@
 //! needs `esp_idf_svc`, it does not belong.
 
 /// Unix-epoch → UTC calendar time — pure integer arithmetic, no I/O.
+extern crate alloc;
+
 #[path = "../../../embedded-poc/mfsk-app-shared/src/civil_time.rs"]
 pub mod civil_time;
 
@@ -83,6 +85,14 @@ pub mod grid_state;
 /// rather than an afternoon on a summit.
 #[path = "../../../embedded-poc/mfsk-app-shared/src/activator.rs"]
 pub mod activator;
+
+/// The caller-side QSO state machine (answers one station's CQ and works it to the log), the activator's other half.
+#[path = "../../../embedded-poc/mfsk-app-shared/src/hunter.rs"]
+pub mod hunter;
+
+/// When an FT8 transmission happens (own slots, the decision's slot, the send time into a buffering transmitter, a late frame's cut): integer arithmetic.
+#[path = "../../../embedded-poc/mfsk-app-shared/src/tx_plan.rs"]
+pub mod tx_plan;
 
 /// ADIF records and `ALL.TXT` lines — pure formatting; what they are
 /// checked against is WSJT-X's own writers, since a log that does not
@@ -216,6 +226,40 @@ mod activator_pack_tests {
                         "{my}: {want}"
                     );
                 }
+            }
+        }
+    }
+
+    /// The hunter's messages (a grid to a portable call, the reports, the sign-offs) through the same packer. **Fails if** one does not
+    /// pack, or reads back as anything but what was meant.
+    #[test]
+    fn every_hunter_message_packs_and_reads_back_as_sent() {
+        use super::activator::Heard;
+        use super::hunter::Hunter;
+        for (my, them) in [("JL1NIE", "W1AW"), ("JL1NIE/P", "JA1ABC/P")] {
+            let mut hu = Hunter::new(Config::new(my, "PM95"));
+            assert!(hu.call(them, "FN31", -7));
+            let mut sent = vec![hu.decide(0, &[]).tx.unwrap()];
+            for (p, ex) in [(1, "-12"), (2, "RR73")] {
+                let h = Heard::parse(my, my, them, ex, -9).unwrap();
+                sent.push(hu.decide(p, &[h]).tx.unwrap());
+            }
+            let mut hu = Hunter::new(Config::new(my, "PM95"));
+            hu.call(them, "", 3);
+            hu.decide(0, &[]);
+            for (p, ex) in [(1, "FN31"), (2, "R+01")] {
+                let h = Heard::parse(my, my, them, ex, 3).unwrap();
+                sent.push(hu.decide(p, &[h]).tx.unwrap());
+            }
+            let cfg = hu.config().clone();
+            let texts: Vec<String> = sent.iter().map(|m| m.text(&cfg).to_string()).collect();
+            assert_eq!(texts.len(), 5);
+            for (m, want) in sent.iter().zip(&texts) {
+                assert_eq!(
+                    round_trip(&cfg, m).as_deref(),
+                    Some(want.as_str()),
+                    "{my}: {want}"
+                );
             }
         }
     }

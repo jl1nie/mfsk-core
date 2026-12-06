@@ -652,14 +652,14 @@ impl Activator {
 }
 
 /// The most advanced message from `call` in `heard`.
-fn best_from<'a>(heard: &'a [Heard], call: &str) -> Option<&'a Heard> {
+pub(crate) fn best_from<'a>(heard: &'a [Heard], call: &str) -> Option<&'a Heard> {
     heard
         .iter()
         .filter(|h| h.from == call)
         .max_by_key(|h| h.exchange.stage())
 }
 
-fn std_msg(to: &str, exchange: &str) -> Option<TxMsg> {
+pub(crate) fn std_msg(to: &str, exchange: &str) -> Option<TxMsg> {
     Some(TxMsg::Std {
         to: String::try_from(to).ok()?,
         exchange: String::try_from(exchange).ok()?,
@@ -667,7 +667,7 @@ fn std_msg(to: &str, exchange: &str) -> Option<TxMsg> {
 }
 
 /// `-07`, `+03`, or with `R` in front.
-fn report(snr: i8, roger: bool) -> String<6> {
+pub(crate) fn report(snr: i8, roger: bool) -> String<6> {
     use core::fmt::Write as _;
     let mut s: String<6> = String::new();
     if roger {
@@ -728,11 +728,11 @@ fn base(call: &str) -> &str {
     call.split('/').max_by_key(|p| p.len()).unwrap_or(call)
 }
 
-fn same_base(a: &str, b: &str) -> bool {
+pub(crate) fn same_base(a: &str, b: &str) -> bool {
     base(a).eq_ignore_ascii_case(base(b))
 }
 
-fn upper<const N: usize>(s: &str) -> String<N> {
+pub(crate) fn upper<const N: usize>(s: &str) -> String<N> {
     let mut out: String<N> = String::new();
     for c in s.chars() {
         for u in c.to_uppercase() {
