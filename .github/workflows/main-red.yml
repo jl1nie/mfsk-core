@@ -1,4 +1,4 @@
-name: main is red
+name: track main CI
 
 # When CI fails on a push to `main`, open an issue (or comment on the one already open); when CI next passes on `main`, close it.
 #
