@@ -1,0 +1,37 @@
+[package]
+name = "rp2350-usbhost-probe"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+description = "Probe: a Pico 2 W as a USB host. Enumerates what is on its USB port (a QRP Labs QDX: its UAC / CDC descriptors) and sends the log, as defmt frames over UDP, to a PC. Outside the workspace (embedded-poc). Not run on a board yet."
+
+[workspace]
+
+# embassy at a pinned commit, from ./embassy (`get-embassy.sh`): USB host is unreleased there. Not the versions `rp2350-wifi` uses.
+[dependencies]
+embassy-executor = { path = "embassy/embassy-executor", features = ["defmt"] }
+embassy-futures = { path = "embassy/embassy-futures" }
+embassy-time = { path = "embassy/embassy-time", features = ["defmt", "defmt-timestamp-uptime"] }
+embassy-sync = { path = "embassy/embassy-sync", features = ["defmt"] }
+embassy-rp = { path = "embassy/embassy-rp", features = ["rp235xa", "defmt", "unstable-pac", "time-driver", "critical-section-impl", "binary-info", "executor-thread", "executor-interrupt"] }
+embassy-usb = { path = "embassy/embassy-usb", features = ["defmt"] }
+embassy-usb-driver = { path = "embassy/embassy-usb-driver" }
+embassy-net = { path = "embassy/embassy-net", features = ["defmt", "udp", "dhcpv4", "medium-ethernet"] }
+cyw43 = { path = "embassy/cyw43", features = ["defmt"] }
+cyw43-pio = { path = "embassy/cyw43-pio", features = ["defmt"] }
+
+defmt = "1.0.1"
+panic-probe = { version = "1.0.0", features = ["print-defmt"] }
+cortex-m = { version = "0.7.6", features = ["inline-asm"] }
+cortex-m-rt = "0.7.0"
+critical-section = "1.1"
+heapless = "0.9"
+static_cell = "2.1"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+debug = 2
+panic = "abort"
