@@ -477,6 +477,8 @@ pub fn core1_loop() {
             for (i, t) in &texts {
                 let d = &out[*i].0.res;
                 crate::qso::decoded(slot_s, t, d.snr_db, d.freq_hz, d.dt_sec, true);
+                // the emit's decodes are the window path's: the web list shows them as such
+                crate::web::push(crate::web::utc_of_slot(slot_s), d.snr_db, d.dt_sec, d.freq_hz, t, false);
             }
             drop(texts);
             crate::qso::slot_done(slot_s, false);
@@ -606,6 +608,10 @@ pub fn core1_loop() {
                 info!("D {:02}{:02}{:02} {:+3.0} {:+5.1} {:4.0} {:+6.0} {}_p{} {}", h, m, sec, d.snr_db, d.dt_sec, d.freq_hz, at, place, d.pass, t.as_str());
                 // the stations with the slot's SNR; the tail's own decodes to the QSO machines (the emit's went at the emit)
                 crate::qso::decoded(slot_s, &t, d.snr_db, d.freq_hz, d.dt_sec, !place.starts_with("emit"));
+                // the emit's went to the web list at the emit (above); the tail's own are the late path's
+                if !place.starts_with("emit") {
+                    crate::web::push(crate::web::utc_of_slot(slot_s), d.snr_db, d.dt_sec, d.freq_hz, &t, true);
+                }
             }
         }
         crate::qso::slot_done(slot_s, true);

@@ -35,7 +35,7 @@ Ring full of 24 longest messages; four requests in turn (`GET /state.json`, `GET
 46.9 k instructions at the assumed 0.12-0.17 G instructions a second (`P1_P2_DECODER_DESIGN.md` section 0; not measured for a Cortex-M33) is 0.28-0.39 ms.
 The writer here counts bytes: a socket's writer adds per-chunk cost and its own frames, **not in these numbers**.
 
-## 3. Derived: the rest of the budget (not measured)
+## 3. Derived: the rest of the budget (not measured; **superseded where section 6 measures it**: the socket is +352 B, not 598, and the task's future 248 B, not 1-2 K)
 
 | item | bytes | basis |
 |---|---:|---|
@@ -51,7 +51,7 @@ Whether the SNTP task's DNS and UDP sockets are ever open at the same time as th
 ## 4. Where the bytes can come from
 
 - **Not the stack** (section 1). **Not `HEAP_KB` on IQ** (slack 8-19 KB against 6-7 KB: no margin left for a transient). On the radio's audio, `HEAP_KB` 380 -> 372 is inside the measured slack.
-- **The 8 KB of SRAM that `memory.x` leaves out** (its comment says "SRAM4/5": RP2350 names them SRAM8 and SRAM9). embassy's own `examples/rp235x/memory.x` (commit `07b1da4`) lists them: `SRAM8 : ORIGIN = 0x20080000, LENGTH = 4K` and `SRAM9 : ORIGIN = 0x20081000, LENGTH = 4K`, "direct mapped", beside the 512 KB striped `RAM` (confirmed there 2026-12-07; **not linked in `rp2350-wifi`**, not run): a second region and `#[link_section]` on the HTTP statics would cost the main pool nothing. Untried; the first thing to try.
+- (done, section 6) **The 8 KB of SRAM that `memory.x` leaves out** (its comment says "SRAM4/5": RP2350 names them SRAM8 and SRAM9). embassy's own `examples/rp235x/memory.x` (commit `07b1da4`) lists them: `SRAM8 : ORIGIN = 0x20080000, LENGTH = 4K` and `SRAM9 : ORIGIN = 0x20081000, LENGTH = 4K`, "direct mapped", beside the 512 KB striped `RAM` (confirmed there 2026-12-07; **not linked in `rp2350-wifi`**, not run): a second region and `#[link_section]` on the HTTP statics would cost the main pool nothing. Untried; the first thing to try.
 - The stack depth is a maximum, not a sum, **if** the HTTP task is polled from the executor beside the emit's share (it is a separate task) and not from inside it: derived from the structure, not measured. What it costs is **time**: the emit's share runs from the network loop (`ft8.rs`), so a long HTTP poll delays the audio read (the radio's UDP holds about 1 s).
 
 ## 5. Not done
@@ -62,5 +62,40 @@ sent by DMA: `mipidsi` 0.10's `Interface` is blocking, so `mipidsi` does the ini
 README has the shape and what is unchecked). Derived, not measured: the band could live in SRAM8 + SRAM9 (contiguous, 8 KB, `0x20080000..0x20082000`), which would cost the main pool nothing and keep the DMA's reads off
 the striped RAM the cores use, **but those 8 KB are also what section 4 offers the web UI (6-7 KB)**: one of the two. `mipidsi` also has `ILI9225Rgb565` (176 x 220), not used: the shared UI's decode row is 14 + 22 = 36
 columns, 216 px at 6 px, wider than its 176. The shared UI's `render` functions take a `DrawTarget` and plain data, but `ui/state.rs` (`std::sync::Mutex`, `std::time::Instant`) holds the types they import: untried on the RP2350.
-The page has no login, but the commands that key the transmitter (`is_keying`: `call`, `cq`, `arm`) need an HTTP Basic header that matches the IC-705 account the board already holds (owner, 2026-12-07; `credentials_match`, tested on the host, 6 tests, three mutations caught). **Not done**: the HTTP task that uses it, a browser's behaviour on the 401 (a `fetch` from the page may or may not raise the prompt; not tried), and the plain-text exposure of the account on the LAN. The radio's own login does not protect the page: the board is logged in already.
+The page has no login, but the commands need an HTTP Basic header that matches the IC-705 account the board already holds (owner, 2026-12-07: the keying commands `is_keying`: `call`, `cq`, `arm`; widened to every command but `show` and `status`, `needs_account`, when it was wired; `credentials_match`, tested on the host, 7 tests, mutations caught). **Not done**: the HTTP task that uses it, a browser's behaviour on the 401 (a `fetch` from the page may or may not raise the prompt; not tried), and the plain-text exposure of the account on the LAN. The radio's own login does not protect the page: the board is logged in already.
 `web_ui.rs` is in the shared crate's `lib.rs` but the `+esp` crates were not built; the file is `core`-only and is compiled by the host test and the QEMU crate.
+
+## 6. Wired into `rp2350-wifi` (2026-12-07; **built, never run on a board**; dummy CYW43 blobs, which change no size here)
+
+`src/web.rs`: the ring, the status, an HTTP task on port 80 (one connection at a time). Hooks: `ft8.rs` (two places: the emit's decodes as the window path, the tail's own as the late path) and `ft4.rs`
+push into the ring; `main.rs`: `run_command` (the USB port's dispatch, now shared with `POST /cmd`), the task spawned after SNTP, `StackResources<7>` -> `<8>`, `report()` publishes the slotter's counts; `icom::USER` / `PASS`
+are `pub(crate)` for the Basic check; `memory.x` has SRAM8 and SRAM9 as regions and a `.sram8` section. **Every command but `show` and `status` needs the IC-705 account** (`web_ui::needs_account`; first only `cq` / `call` / `arm` did,
+which left `dial`, `mode`, `icom` and `me` open to the LAN: `dial` moves the radio, `me` is the callsign a later `cq` sends); the page and `GET /state.json` have no login.
+
+**The state is sent in pieces, not built.** The first wiring built the whole answer (2.6 KB) and a copy of the ring (1.2 KB) beside the sockets' buffers: 8 144 B, all of SRAM8 + SRAM9 with 44 B left, and nowhere for
+the LCD. The owner's objection (2026-12-07: no room to spare) was about the design, not the 44 B (a static region with a build assertion cannot overflow): a firmware that holds the answer needs room for the answer.
+`web_ui::state_head` / `state_row` / `state_tail` write the JSON in pieces (`render_state` is now those three in order, so the host tests of the whole cover them); the firmware writes each into one 256-byte buffer and sends it
+before the next, taking each row from the ring by sequence number (`Ring::by_seq`) from the total it read at the start, so a decode landing between two pieces cannot repeat or reorder a row; the lock is held for one 48-byte
+row. The body has no `Content-Length`: it ends with the connection. Host tests (21 in all): the pieces equal `render_state` for 0 .. 3 x 24 + 5 rows; no piece is longer than `PIECE_MAX` (256) in the worst case, and the bound
+is not vacuous; a decode landing mid-answer changes nothing it has not already sent; four mutations caught.
+
+Measured from the ELF against the same build without the web UI (`llvm-size`, `llvm-nm -S`):
+
+| | before | after |
+|---|---:|---:|
+| RAM statics (`.data` + `.bss` + `.uninit`) | 491 028 | 491 644 (**+616**) |
+| core 0's stack, the rest of the 512 KB | 33 260 | **32 644** |
+| `.sram8` (two socket buffers 2 x 1 KB, the request 512, a piece 256, the ring 1 160) | - | **3 976 of 4 096** (a build assertion); SRAM9 untouched |
+| flash (`.text` + `.rodata` + `.data`) | 819 964 | 834 636 (+14 672) |
+| `StackResources` | 4 184 | 4 536 (+352: one socket) |
+| the HTTP task's future (`POOL`) | - | 264 |
+
+The image is sound by what can be read: the new segment is NOBITS (no UF2 block for it), `_stack_start` is still `0x20080000` (the stack grows down from the address SRAM8 starts at).
+Put the ring in `RAM` first and the cost was +1 768 B: it is in `.sram8` for that reason. **Core 0's stack margin**: the measured use is 30.5 KB (`IC705_NETWORK_REMOTE.md`, not re-run); against 32 644 B that is about 2.1 KB,
+was about 2.7 KB. Derived, not measured on a board; the 15 s report line prints `core0_stack_used()` and the size, so a first run reads it directly.
+
+**What it leaves for the LCD**: SRAM9, 4 096 B, whole. `rp2350-lcd-probe`'s band is 16 rows (7 680 B) and does not fit it; at 8 rows it is 3 840 B, which does (derived: `BAND_H` is one constant there; not built that way, not run).
+
+Not done: any run. The bootrom's use of SRAM8 / SRAM9 (assumed free from embassy's `memory.x`, not read in the datasheet); that a browser answers a 401 on `fetch` with its prompt; one connection at a time (a browser's
+second connection is refused and retried); the emit deadline with HTTP running; FT4 rows are fed from the line loop in `ft4.rs`, untested; plain-text HTTP; a body that ends with the connection (a client that
+wants a length gets none).

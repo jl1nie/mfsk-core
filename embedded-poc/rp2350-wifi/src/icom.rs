@@ -42,11 +42,11 @@ fn passcode(s: &str, out: &mut [u8]) {
     }
 }
 
-const USER: &str = match option_env!("ICOM_USER") {
+pub(crate) const USER: &str = match option_env!("ICOM_USER") {
     Some(u) => u,
     None => "",
 };
-const PASS: &str = match option_env!("ICOM_PASS") {
+pub(crate) const PASS: &str = match option_env!("ICOM_PASS") {
     Some(p) => p,
     None => "",
 };

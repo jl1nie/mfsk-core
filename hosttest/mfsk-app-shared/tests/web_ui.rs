@@ -324,3 +324,150 @@ fn a_401_carries_the_challenge() {
     write_head(&mut ok, 200, "text/plain", None).unwrap();
     assert!(!ok.contains("WWW-Authenticate"));
 }
+
+/// Over the web only the two commands that read go without the account: anything else changes what the board does (the radio's dial, its address, the callsign a `cq` sends).
+#[test]
+fn only_the_reads_go_without_the_account() {
+    for line in ["show", "status", "  show  ", "status now", ""] {
+        assert!(!needs_account(line), "{line:?}");
+    }
+    for line in [
+        "dial 7074000",
+        "mode usb-d",
+        "icom 192.168.1.5",
+        "source icom",
+        "spy 1.2.3.4:5555",
+        "proto ft4",
+        "me JL1NIE PM95",
+        "txdf 1500",
+        "sim on",
+        "stop",
+        "disarm",
+        "cq",
+        "call JA1XYZ",
+        "arm 2",
+        "SHOW", // the parsers are case-sensitive: not a read
+        "shown",
+        "show;dial 7074000",
+    ] {
+        assert!(needs_account(line), "{line:?}");
+    }
+    // whatever the account gate is, a keying command always needs it
+    for line in ["cq", "call X", "arm"] {
+        assert!(is_keying(line) && needs_account(line));
+    }
+}
+
+// ---- the answer in pieces (a firmware with no room for the whole of it) ----
+
+fn pieces(ring: &Ring, st: &Status) -> (String, usize) {
+    let mut s = String::new();
+    let mut longest = 0;
+    let mut one = |f: &dyn Fn(&mut String) -> std::fmt::Result| {
+        let mut p = String::new();
+        f(&mut p).unwrap();
+        longest = longest.max(p.len());
+        s.push_str(&p);
+    };
+    let total = ring.total();
+    one(&|p| state_head(p, st, total));
+    // the way a firmware does it: by sequence number, from the total it saw
+    let mut first = true;
+    for age in 0..total.min(ROWS as u32) {
+        if let Some(r) = ring.by_seq(total - 1 - age) {
+            one(&|p| state_row(p, &r, first));
+            first = false;
+        }
+    }
+    one(&|p| state_tail(p));
+    (s, longest)
+}
+
+/// The pieces, taken by sequence number, are the same bytes as `render_state`, for an empty ring, a part-filled one, a full one and a wrapped one.
+#[test]
+fn the_pieces_are_the_whole_answer() {
+    for n in [0usize, 1, 2, ROWS - 1, ROWS, ROWS + 1, 3 * ROWS + 5] {
+        let mut ring = Ring::new();
+        for i in 0..n {
+            ring.push(Row::new(
+                i as u32,
+                -(i as i8 % 30),
+                i as i16,
+                1000 + i as u16,
+                i % 3 == 0,
+                &format!("CQ K{i} FN42"),
+            ));
+        }
+        let (whole, _) = (render(&ring, &st()), 0);
+        let (parts, _) = pieces(&ring, &st());
+        assert_eq!(parts, whole, "{n} rows");
+    }
+}
+
+/// Whatever the numbers and the text, no piece is longer than `PIECE_MAX`: the firmware's staging buffer cannot overflow (an overflow would cut the JSON).
+#[test]
+fn no_piece_is_longer_than_the_staging_buffer() {
+    let mut ring = Ring::new();
+    // every message character an escape: the worst case for a row
+    let worst = "\"\\".repeat(MSG_MAX);
+    for _ in 0..ROWS {
+        ring.push(Row::new(
+            u32::MAX,
+            i8::MIN,
+            i16::MIN,
+            u16::MAX,
+            true,
+            &worst,
+        ));
+    }
+    let big = Status {
+        utc_s: u32::MAX,
+        dial_hz: u32::MAX,
+        source: "icom",
+        proto: "ft8",
+        slots: u32::MAX,
+        dropped: u32::MAX,
+        heap_kb: u32::MAX,
+        armed: true,
+    };
+    let (_, longest) = pieces(&ring, &big);
+    assert!(longest <= PIECE_MAX, "{longest} > {PIECE_MAX}");
+    // and the bound is not vacuous: the worst row is more than half of it
+    assert!(longest > PIECE_MAX / 2, "{longest}");
+}
+
+/// A decode that lands while the pieces are being written cannot repeat or reorder a row: the rows are taken by the number they had when the total was read.
+#[test]
+fn a_decode_during_the_answer_cannot_repeat_a_row() {
+    let mut ring = Ring::new();
+    for i in 0..10u32 {
+        ring.push(Row::new(i, 0, 0, 1000 + i as u16, false, &format!("M{i}")));
+    }
+    let total0 = ring.total();
+    let mut seen = Vec::new();
+    for age in 0..total0 {
+        if age == 3 {
+            // three more decodes arrive halfway through
+            for j in 100..103u32 {
+                ring.push(Row::new(j, 0, 0, 0, false, "NEW"));
+            }
+        }
+        if let Some(r) = ring.by_seq(total0 - 1 - age) {
+            seen.push(r.utc_s);
+        }
+    }
+    assert_eq!(
+        seen,
+        [9, 8, 7, 6, 5, 4, 3, 2, 1, 0],
+        "newest first, none twice, none new"
+    );
+    // a row that has been overwritten is gone, not replaced by another
+    let mut small = Ring::new();
+    for i in 0..(ROWS as u32 + 2) {
+        small.push(Row::new(i, 0, 0, 0, false, "X"));
+    }
+    assert!(small.by_seq(0).is_none() && small.by_seq(1).is_none());
+    assert_eq!(small.by_seq(2).map(|r| r.utc_s), Some(2));
+    assert!(small.by_seq(ROWS as u32 + 2).is_none(), "not pushed yet");
+    assert!(Ring::new().by_seq(0).is_none());
+}
