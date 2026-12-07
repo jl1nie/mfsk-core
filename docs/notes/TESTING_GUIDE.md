@@ -9,7 +9,8 @@ invariants / B golden fidelity / C sensitivity / D deleted). This
 section is the operational half: which command to actually type.
 
 **The merge gate — use this by default.** Every non-ignored test
-across every protocol, i.e. tiers A + B. ~90 s on a Ryzen 9 9900X.
+across every protocol, i.e. tiers A + B. ~90 s on a Ryzen 9 9900X (undated; the suite has grown since),
+~425 s on an Apple M5 (2026-12-02), 696 s on a 4-core cloud container (2026-12-07, 1 610 tests).
 This is exactly what CI's `Test (tier A+B — invariants + golden)` job
 runs:
 

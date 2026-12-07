@@ -88,7 +88,7 @@ Commands:
 
 ```sh
 bash scripts/install-hooks.sh     # core.hooksPath → .githooks (pre-commit AND pre-push), SSH keepalive for pushes
-# merge gate (tiers A+B, ~90 s):
+# merge gate (tiers A+B; measured ~425 s on an Apple M5, 2026-12-02, and 696 s on a 4-core cloud container, 2026-12-07):
 MFSK_REQUIRE_CORPUS=1 cargo test -p mfsk-core --features full,internal-testing --release
 # "is it green?" — the lint, the gate on a clean checkout of HEAD, skimmer, embedded (`--all`: also what CI runs).
 # Not a routine step: only for the cases in "When to run what" below; its LAST line is `VERIFY PASS` / `VERIFY FAIL: <stage>`:
