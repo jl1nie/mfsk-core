@@ -8,7 +8,8 @@
 //! knows the radio: the firmware feeds [`Ring::push`] from its decode path and calls [`parse`] on what a socket read.
 //! `hosttest/mfsk-app-shared` runs the tests; `embedded-poc/rp2350-qemu` measures the stack, heap and instructions on a Cortex-M33.
 //!
-//! **The page has no login; the commands that key the transmitter do.** A request for one ([`is_keying`]) is let through only with an HTTP Basic header that
+//! **The page has no login; every command but the two that read (`show`, `status`: [`needs_account`]) does**, the ones that key the transmitter ([`is_keying`]) among
+//! them. Such a request is let through only with an HTTP Basic header that
 //! [`credentials_match`] accepts against the account the firmware already holds for the radio (`ICOM_USER` / `ICOM_PASS`: the owner's decision, 2026-12-07: the
 //! IC-705's id and password). Otherwise the firmware answers 401 ([`write_head`] adds the challenge). HTTP is plain text: the account is readable by anyone on the LAN who
 //! listens, and the radio's own login does not protect this page (the board is already logged in). An empty account never matches.
@@ -70,7 +71,8 @@ impl Row {
     }
 }
 
-/// The latest [`ROWS`] decodes: a ring, the oldest overwritten.
+/// The latest [`ROWS`] decodes: a ring, the oldest overwritten. `Clone`: a firmware copies it under its lock (1.2 KB) and renders outside it.
+#[derive(Clone)]
 pub struct Ring {
     rows: [Row; ROWS],
     next: usize,
@@ -103,6 +105,17 @@ impl Ring {
 
     pub fn is_empty(&self) -> bool {
         self.total == 0
+    }
+
+    /// The decode with the sequence number `seq` (the first ever pushed is 0, [`Ring::total`] - 1 is the newest), or `None` when it is not there: not pushed yet, or
+    /// already overwritten. A reader that cannot hold the ring while it writes (a socket's pieces, with an `.await` between them) takes its rows by number from the
+    /// `total` it saw at the start: a decode that lands meanwhile cannot repeat or reorder a row, it can only make an old one disappear.
+    pub fn by_seq(&self, seq: u32) -> Option<Row> {
+        let age = self.total.wrapping_sub(1).wrapping_sub(seq) as usize;
+        if self.total == 0 || age >= self.len() {
+            return None;
+        }
+        Some(self.rows[(self.next + ROWS - 1 - age) % ROWS])
     }
 
     /// The rows, newest first.
@@ -320,6 +333,16 @@ pub fn credentials_match(b64: &[u8], user: &str, pass: &str) -> bool {
     diff == 0
 }
 
+/// Whether a command line needs the account on the web: **every command except the two that only read** (`show`, `status`; a blank line is `show`).
+/// [`is_keying`] is narrower (what keys the transmitter); the others still change what the board does: `dial` and `mode` move the radio, `icom` and `source` point the
+/// board elsewhere, `me` is the callsign a later `cq` transmits.
+pub fn needs_account(line: &str) -> bool {
+    !matches!(
+        line.split_ascii_whitespace().next(),
+        None | Some("show" | "status")
+    )
+}
+
 /// The status line and headers. The body is closed by the connection (`Connection: close`, no length), so a JSON body is streamed with no buffer.
 /// A 401 carries the Basic challenge, which makes a browser ask for the account.
 pub fn write_head<W: Write>(
@@ -364,8 +387,12 @@ fn json_str<W: Write>(out: &mut W, s: &str) -> fmt::Result {
     out.write_char('"')
 }
 
-/// `GET /state.json`: the status and the rows, newest first. Written in pieces: the writer may be a socket.
-pub fn render_state<W: Write>(out: &mut W, st: &Status<'_>, ring: &Ring) -> fmt::Result {
+/// The longest piece [`state_head`], [`state_row`] or [`state_tail`] writes (a head with the largest numbers, a row of 37 characters that all need an escape, with
+/// room): a firmware's staging buffer of this size never overflows. Pinned by a host test.
+pub const PIECE_MAX: usize = 256;
+
+/// `GET /state.json`, first piece: the status and the opening of the rows array. `total` is [`Ring::total`] at the moment the rows were counted.
+pub fn state_head<W: Write>(out: &mut W, st: &Status<'_>, total: u32) -> fmt::Result {
     write!(
         out,
         "{{\"utc\":{},\"dial\":{},\"source\":",
@@ -377,25 +404,37 @@ pub fn render_state<W: Write>(out: &mut W, st: &Status<'_>, ring: &Ring) -> fmt:
     write!(
         out,
         ",\"slots\":{},\"dropped\":{},\"heap_kb\":{},\"armed\":{},\"total\":{},\"rows\":[",
-        st.slots,
-        st.dropped,
-        st.heap_kb,
-        st.armed,
-        ring.total()
-    )?;
-    for (i, r) in ring.newest_first().enumerate() {
-        if i > 0 {
-            out.write_char(',')?;
-        }
-        write!(
-            out,
-            "{{\"t\":{},\"snr\":{},\"dt\":{},\"hz\":{},\"late\":{},\"m\":",
-            r.utc_s, r.snr, r.dt_cs, r.hz, r.late
-        )?;
-        json_str(out, r.text())?;
-        out.write_char('}')?;
+        st.slots, st.dropped, st.heap_kb, st.armed, total
+    )
+}
+
+/// One row of the array; `first` is true for the first row written (no comma before it).
+pub fn state_row<W: Write>(out: &mut W, r: &Row, first: bool) -> fmt::Result {
+    if !first {
+        out.write_char(',')?;
     }
+    write!(
+        out,
+        "{{\"t\":{},\"snr\":{},\"dt\":{},\"hz\":{},\"late\":{},\"m\":",
+        r.utc_s, r.snr, r.dt_cs, r.hz, r.late
+    )?;
+    json_str(out, r.text())?;
+    out.write_char('}')
+}
+
+/// The last piece.
+pub fn state_tail<W: Write>(out: &mut W) -> fmt::Result {
     out.write_str("]}")
+}
+
+/// `GET /state.json` whole: the status and the rows, newest first (the pieces in order). The writer may be a socket; a firmware with no room for the whole
+/// answer writes the pieces itself, one at a time, taking each row from the ring by [`Ring::by_seq`].
+pub fn render_state<W: Write>(out: &mut W, st: &Status<'_>, ring: &Ring) -> fmt::Result {
+    state_head(out, st, ring.total())?;
+    for (i, r) in ring.newest_first().enumerate() {
+        state_row(out, r, i == 0)?;
+    }
+    state_tail(out)
 }
 
 /// The page: in flash, served as it is. It polls `/state.json` every 2 s and posts a settings line to `/cmd`.

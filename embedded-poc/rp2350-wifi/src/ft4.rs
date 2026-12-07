@@ -399,6 +399,7 @@ pub fn core1_loop() {
         cortex_m::asm::sev();
         for (text, snr, dt, f, at, pass) in &lines {
             info!("D {:02}{:02}{:02} {:+3.0} {:+5.2} {:4.0} {:+6} ft4_p{} {}", h, m, s, snr, dt, f, at, pass, text.as_str());
+            crate::web::push(h as u32 * 3600 + m as u32 * 60 + s as u32, *snr, *dt, *f, text.as_str(), false);
         }
         info!(
             "slot {:02}{:02}{:02}: {} decodes (0 at the emit), {:02}{:02}{:02}.{} FT4: {} candidates, search {} ms, decode {} ms, done {:+} ms after the slot's end ({:+} ms after the close); heap {} KB at the job, peak {} KB",

@@ -97,6 +97,11 @@ impl State {
 static ST: CriticalSectionMutex<RefCell<Option<alloc::boxed::Box<State>>>> = CriticalSectionMutex::new(RefCell::new(None));
 
 /// The machines' state, under the critical section (made on first use: `boot`, after the heap).
+/// Whether a transmission is armed (the web page shows it).
+pub fn armed() -> bool {
+    with(|st| st.armed > 0)
+}
+
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     ST.lock(|c| f(c.borrow_mut().get_or_insert_with(|| alloc::boxed::Box::new(State::new()))))
 }

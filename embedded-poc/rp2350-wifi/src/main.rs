@@ -17,6 +17,7 @@ mod icom;
 mod qso;
 mod rx;
 mod tx;
+mod web;
 // the QSO machines and their arithmetic, from the boards' shared crate (pure: `heapless` and `alloc`; tested on the host by `hosttest/mfsk-app-shared`)
 #[path = "../../mfsk-app-shared/src/activator.rs"]
 #[allow(dead_code)]
@@ -33,6 +34,10 @@ mod hunter;
 #[path = "../../mfsk-app-shared/src/tx_plan.rs"]
 #[allow(dead_code)]
 mod tx_plan;
+// the web UI's parser, ring and JSON: pure `core`, tested on the host (`hosttest/mfsk-app-shared/tests/web_ui.rs`) and measured under QEMU (`rp2350-qemu`)
+#[path = "../../mfsk-app-shared/src/web_ui.rs"]
+#[allow(dead_code)]
+mod web_ui;
 
 use core::fmt::Write as _;
 
@@ -206,6 +211,21 @@ async fn log_task(mut tx: Sender<'static, Driver<'static, USB>>) -> ! {
 /// The host's commands: a packet that is exactly `B` sends the board back to the boot ROM's drive for the next UF2 (no button; `flash.sh`); anything else is lines of
 /// settings (`config::apply`: `dial`, `spy`, `qso`, `parity`, `blind`, `dump`, `show`), each answered with the `config:` line or `config error: ...`. Only a one-byte `B`
 /// reboots, since a callsign in a `qso` line may hold one.
+/// Which side took a command line.
+pub enum CmdKind {
+    Qso,
+    Config,
+}
+
+/// One command line, from the USB port (`cmd_task`) or the web (`web.rs`): the QSO machines' commands first (`me`, `cq`, `call`, `stop`, `arm`, `disarm`, `txdf`, `sim`,
+/// `status`), then the settings (`config::apply`). **The caller decides who may send a keying command**: the web asks for the radio's account first.
+pub fn run_command(text: &str) -> (CmdKind, Result<(), &'static str>) {
+    match qso::command(text) {
+        Some(r) => (CmdKind::Qso, r),
+        None => (CmdKind::Config, config::apply(text)),
+    }
+}
+
 #[embassy_executor::task]
 async fn cmd_task(mut rx: Receiver<'static, Driver<'static, USB>>) -> ! {
     let mut buf = [0u8; 64];
@@ -220,14 +240,13 @@ async fn cmd_task(mut rx: Receiver<'static, Driver<'static, USB>>) -> ! {
             for &b in &buf[..n] {
                 if b == b'\n' || b == b'\r' {
                     if n_line > 0 {
-                        let text = core::str::from_utf8(&line[..n_line]).unwrap_or("");
-                        // the QSO machines' commands first (`me`, `cq`, `call`, `stop`, `arm`, `disarm`, `txdf`, `sim`, `status`), then the settings
-                        match qso::command(text) {
-                            Some(Ok(())) => {}
-                            Some(Err(e)) => info!("qso error: {}", e),
-                            None => match core::str::from_utf8(&line[..n_line]).map_err(|_| "not text").and_then(config::apply) {
-                                Ok(()) => config::show(),
-                                Err(e) => info!("config error: {}", e),
+                        match core::str::from_utf8(&line[..n_line]) {
+                            Err(_) => info!("config error: not text"),
+                            Ok(text) => match run_command(text) {
+                                (CmdKind::Qso, Ok(())) => {}
+                                (CmdKind::Qso, Err(e)) => info!("qso error: {}", e),
+                                (CmdKind::Config, Ok(())) => config::show(),
+                                (CmdKind::Config, Err(e)) => info!("config error: {}", e),
                             },
                         }
                     }
@@ -500,7 +519,7 @@ async fn main(spawner: Spawner) {
     control.set_power_management(cyw43::PowerManagementMode::None).await;
 
     // DHCP, DNS, SNTP's socket and the source's: the SpyServer's TCP one, or the radio's three UDP ones (control, CI-V, audio)
-    static RESOURCES: StaticCell<StackResources<7>> = StaticCell::new();
+    static RESOURCES: StaticCell<StackResources<8>> = StaticCell::new();
     let (stack, net_runner) = embassy_net::new(
         net_device,
         embassy_net::Config::dhcpv4(Default::default()),
@@ -530,6 +549,7 @@ async fn main(spawner: Spawner) {
         info!("SNTP {}: shortest round trip {} us, heap arena {} KB", ntp_host, rtt, ft8::heap_kb());
     }
     spawner.spawn(ntp_task(stack, ntp_host).unwrap());
+    spawner.spawn(web::http_task(stack).unwrap());
 
     // SpyServer
     // the dial and the server are read at each connect (`config`: the host may change them while the board runs; the stream is left and made again then)
@@ -728,6 +748,8 @@ async fn main(spawner: Spawner) {
 
 /// The report line every 15 s (both sources): the stream's bytes a second and its losses, the dump and report pipes, the slots, both cores, the heap.
 pub fn report(bytes_per_s: usize, lost: u32, slotter: &rx::Slotter) {
+    web::SLOTS.store(slotter.slots_done(), core::sync::atomic::Ordering::Relaxed);
+    web::DROPPED.store(slotter.slots_dropped(), core::sync::atomic::Ordering::Relaxed);
     info!(
         "net: {} B/s, lost {}; dump lines dropped {}, report lines dropped {}; slots decoded {}, dropped {}; core 1: phase {}, waiting for a store {}, steps {}, stack {} B of {}; core 0 stack {} B of {}; slotter {}; heap {} KB (peak {} KB)",
         bytes_per_s,
