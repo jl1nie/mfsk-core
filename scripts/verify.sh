@@ -3,7 +3,8 @@
 #
 #   scripts/verify.sh                run every stage, stop at the first failure
 #   scripts/verify.sh --keep-going   run every stage whatever fails
-#   scripts/verify.sh --no-esp       skip the embedded `+esp` checks
+#   scripts/verify.sh --no-esp       skip the embedded crates' checks
+#   scripts/verify.sh --embedded     only the embedded stage (the release procedure's step: a release PR changes no embedded path)
 #   scripts/verify.sh --quick        only the pre-push gate (what a push would run), no stamp
 #   scripts/verify.sh --tree         also run the merge gate on the working tree (uncommitted changes)
 #   scripts/verify.sh --all          ignore the scope: every stage, and pre-push's PREPUSH_FULL=1 stages (what CI
@@ -22,8 +23,13 @@
 #              HEAD is the stronger form of the same test, so there is no second run on the working tree;
 #              `--tree` adds it for an uncommitted change.
 #   skimmer    cargo test -p skimmer-core -p sdr-io (library or skimmer paths)
-#   esp        cargo check --release in each embedded-poc crate, **in parallel with the rest** (own target
-#              dir; skipped, and said so, when the `esp` toolchain is absent)
+#   embedded   cargo check --release in each embedded-poc crate that builds on its own, **in parallel with the rest**
+#              (own target dirs). The crates are found, not listed: one with a `rust-toolchain.toml` or a `[build] target` in
+#              its `.cargo/config.toml` is checked; a library built through its dependents (`embedded-shared`,
+#              `mfsk-app-shared`) and `armv7a-size` (a nightly measurement, run.sh) are not. A crate whose toolchain or
+#              target is not installed here, or whose `verify-needs` file names a path that is absent (a generated or
+#              downloaded input, with the command that makes it), is SKIPped and named in the output; a skip is not a pass.
+#              Not CI's: the crates are not crates.io's, and a check only says they build (docs/notes/DEV_CHECKS.md).
 #
 # A full PASS stamps `target/verify/passed-<HEAD sha>`; `.githooks/pre-push` then does not repeat the gate
 # for that commit. (`--quick` runs only pre-push and stamps nothing.)
@@ -48,6 +54,7 @@ cd "$(git rev-parse --show-toplevel)"
 
 KEEP_GOING=0
 RUN_ESP=1
+ONLY_EMBEDDED=0
 QUICK=0
 TREE=0
 ALL=0
@@ -55,6 +62,7 @@ for arg in "$@"; do
   case "$arg" in
     --keep-going) KEEP_GOING=1 ;;
     --no-esp) RUN_ESP=0 ;;
+    --embedded) ONLY_EMBEDDED=1 ;;
     --quick) QUICK=1 ;;
     --tree) TREE=1 ;;
     --all) ALL=1 ;;
@@ -81,6 +89,10 @@ else
   changed="$( { git diff --name-only "$base" HEAD; git diff --name-only; git ls-files --others --exclude-standard; } | sort -u)"
   eval "$(scripts/scope.sh <<< "$changed")"
   echo "SCOPE lib=$lib ffi=$ffi ffitest=$ffitest rust=$rust skimmer=$skimmer esp=$esp ($(echo "$changed" | grep -c .) changed paths)"
+fi
+if [ "$ONLY_EMBEDDED" = 1 ]; then
+  lib=0 ffi=0 ffitest=0 rust=0 skimmer=0 esp=1
+  echo "SCOPE --embedded: the embedded stage only"
 fi
 failed=()
 n=0
@@ -150,11 +162,44 @@ clean_checkout() {
   return $status
 }
 
-esp_check() {
-  local ok=0
-  for crate in m5stack-cores3-app m5stack-s3 m5stack-s3-app m5stack-core2-app; do
+# The embedded-poc crates that build on their own, found by their files (see the header). Skips go to $VERIFY_DIR/embedded.skips,
+# which the end of the run prints: the stage's log is only shown when it fails, and a skip must not be silent.
+embedded_check() {
+  local ok=0 dir crate chan tgt miss line path hint
+  : >"$VERIFY_DIR/embedded.skips"
+  for dir in embedded-poc/*/; do
+    dir="${dir%/}"
+    crate="$(basename "$dir")"
+    [ -f "$dir/Cargo.toml" ] || continue
+    chan="$(sed -n 's/^channel *= *"\(.*\)".*/\1/p' "$dir/rust-toolchain.toml" 2>/dev/null | head -1)"
+    tgt="$(sed -n 's/^target *= *"\(.*\)".*/\1/p' "$dir/.cargo/config.toml" 2>/dev/null | head -1)"
+    if [ -z "$chan$tgt" ]; then
+      echo "-- $crate: no toolchain or target of its own (a library built through its dependents, or a tool)"
+      continue
+    fi
+    if [ -n "$chan" ]; then
+      rustup toolchain list 2>/dev/null | grep -q "^$chan" ||
+        { echo "SKIP  $crate: the '$chan' toolchain is not installed" | tee -a "$VERIFY_DIR/embedded.skips"; continue; }
+    else
+      (cd "$dir" && rustup target list --installed 2>/dev/null | grep -qx "$tgt") ||
+        { echo "SKIP  $crate: the target $tgt is not installed for its toolchain (rustup target add $tgt)" | tee -a "$VERIFY_DIR/embedded.skips"; continue; }
+    fi
+    miss=""
+    if [ -f "$dir/verify-needs" ]; then
+      while IFS= read -r line; do
+        case "$line" in "" | "#"*) continue ;; esac
+        path="${line%% *}"
+        hint="${line#"$path"}"
+        hint="${hint#"${hint%%[![:space:]]*}"}"
+        [ -e "$dir/$path" ] || miss="$miss $path ($hint)"
+      done <"$dir/verify-needs"
+    fi
+    if [ -n "$miss" ]; then
+      echo "SKIP  $crate: missing input:$miss" | tee -a "$VERIFY_DIR/embedded.skips"
+      continue
+    fi
     echo "== $crate"
-    (cd "embedded-poc/$crate" && cargo check --release) || ok=1
+    (cd "$dir" && cargo check --release) || ok=1
   done
   return $ok
 }
@@ -167,11 +212,11 @@ fi
 # The embedded check has its own target directories and toolchain: start it now, collect it at the end.
 esp_pid=""
 if [ "$QUICK" = 0 ] && [ "$esp" = 1 ]; then
-  if [ "$RUN_ESP" = 1 ] && rustup toolchain list 2>/dev/null | grep -q '^esp'; then
-    ( stage esp esp_check >"$VERIFY_DIR/esp.verdict" 2>&1 ) &
+  if [ "$RUN_ESP" = 1 ]; then
+    ( stage embedded embedded_check >"$VERIFY_DIR/esp.verdict" 2>&1 ) &
     esp_pid=$!
   else
-    echo "SKIP  esp (no 'esp' toolchain or --no-esp: the embedded crates were not compiled)"
+    echo "SKIP  embedded (--no-esp: the embedded crates were not compiled)"
   fi
 fi
 
@@ -194,6 +239,7 @@ fi
 if [ -n "$esp_pid" ]; then
   wait "$esp_pid"
   cat "$VERIFY_DIR/esp.verdict"
-  grep -q '^FAIL' "$VERIFY_DIR/esp.verdict" && failed+=("esp")
+  [ -s "$VERIFY_DIR/embedded.skips" ] && cat "$VERIFY_DIR/embedded.skips"
+  grep -q '^FAIL' "$VERIFY_DIR/esp.verdict" && failed+=("embedded")
 fi
 finish

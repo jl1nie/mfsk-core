@@ -1,0 +1,2 @@
+# Inputs that are fetched, not committed; the stage SKIPs the crate while one is absent.
+fw/43439A0.bin  bash get-firmware.sh

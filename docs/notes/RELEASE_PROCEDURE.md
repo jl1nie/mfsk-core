@@ -61,6 +61,11 @@ than quoting that sentence.
 `mfsk-core/CHANGELOG.md` (`scripts/sync-changelog.sh`; 0.17.0 shipped without one, found 2026-12-02). Edit the root file, run the script, commit
 both: pre-commit refuses a commit that leaves them different, and `publish-dry-run` and `release.yml` check it again.
 
+**The embedded crates, before the tag: `scripts/verify.sh --embedded`** (2026-12-07). Every `embedded-poc/*` crate with a toolchain file or a build target
+is `cargo check`ed against this release's library; a library, `armv7a-size` (a nightly measurement) and any crate without those are named and left out.
+A crate whose toolchain or target is not installed here, or whose `verify-needs` inputs (generated or fetched files) are absent, is SKIPped and
+named with the command that makes the input. A FAIL or SKIP is reported to the user; the crates are not crates.io's, so it does not block the tag.
+
 **API check, before the version is chosen: `scripts/semver-check.sh`** (`cargo-semver-checks`, 2026-11-30). It compares `mfsk-core`'s
 public Rust API at HEAD with the last tag's, with the features the release publishes (`full`). A reported break means a **minor** bump
 while the crate is 0.x (the bump rule below) and an `**API change**` mark on the CHANGELOG entry that caused it. What it does not see: the

@@ -1,0 +1,2 @@
+# Inputs that are fetched, not committed; the stage SKIPs the crate while one is absent.
+embassy/cyw43/Cargo.toml  bash get-embassy.sh

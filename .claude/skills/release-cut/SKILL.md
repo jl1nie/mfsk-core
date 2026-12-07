@@ -44,7 +44,9 @@ Behaviour fixes land first, in their own PRs. The release PR carries:
   (`docs/notes/AGENT_WORKFLOW.md` §7).
 
 `scripts/ci-wait.sh` on the release PR before merging and on `main` after it (a release PR carries metadata and docs, so
-`scripts/verify.sh` would build nothing: not a step here).
+`scripts/verify.sh` would build nothing: not a step here), and **`scripts/verify.sh --embedded` on `main` before the tag**: it
+checks every embedded-poc crate that builds on its own against this release's library. A FAIL or a SKIP is reported to the user
+with the crate named; it does not stop the release (the embedded crates are not crates.io's), the user decides.
 
 Skimmer release instead: its own version in `apps/skimmer/{core,cli}/Cargo.toml`,
 `apps/skimmer/gui/src-tauri/Cargo.toml`, `apps/skimmer/gui/src-tauri/tauri.conf.json` (checked by

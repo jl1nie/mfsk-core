@@ -1,0 +1,3 @@
+# Inputs that are generated or fetched, not committed; the stage SKIPs the crate while one is absent.
+qso3_busy_8k.raw   from the repo root: cargo run -q --release -p embedded-host-hosttest --bin embedded-slot8k -- embedded-poc/assets/qso3_busy.wav embedded-poc/rp2350-pico/qso3_busy_8k.raw
+qso3_busy_12k.raw  python3 line 9 of flash.sh
