@@ -8,7 +8,10 @@
 //! knows the radio: the firmware feeds [`Ring::push`] from its decode path and calls [`parse`] on what a socket read.
 //! `hosttest/mfsk-app-shared` runs the tests; `embedded-poc/rp2350-qemu` measures the stack, heap and instructions on a Cortex-M33.
 //!
-//! **No authentication.** A request that keys the transmitter ([`is_keying`]) is for the firmware to refuse or to gate on a token it holds.
+//! **The page has no login; the commands that key the transmitter do.** A request for one ([`is_keying`]) is let through only with an HTTP Basic header that
+//! [`credentials_match`] accepts against the account the firmware already holds for the radio (`ICOM_USER` / `ICOM_PASS`: the owner's decision, 2026-12-07: the
+//! IC-705's id and password). Otherwise the firmware answers 401 ([`write_head`] adds the challenge). HTTP is plain text: the account is readable by anyone on the LAN who
+//! listens, and the radio's own login does not protect this page (the board is already logged in). An empty account never matches.
 
 use core::fmt::{self, Write};
 
@@ -223,8 +226,8 @@ pub fn parse(buf: &[u8]) -> Request<'_> {
     }
 }
 
-/// A command that keys the transmitter or arms it (`call`, `cq`, `arm`: `rp2350-wifi/src/qso.rs`'s commands). The firmware refuses these on the web
-/// unless it holds a token, because the page has no authentication.
+/// A command that keys the transmitter or arms it (`call`, `cq`, `arm`: `rp2350-wifi/src/qso.rs`'s commands). The firmware lets these through on the web
+/// only with [`credentials_match`].
 pub fn is_keying(line: &str) -> bool {
     matches!(
         line.split_ascii_whitespace().next(),
@@ -232,7 +235,93 @@ pub fn is_keying(line: &str) -> bool {
     )
 }
 
+/// The text of an `Authorization: Basic <base64>` header in the request head (not decoded), or `None`: absent, another scheme, or the head is not complete.
+pub fn basic_credentials(buf: &[u8]) -> Option<&[u8]> {
+    let end = find(buf, b"\r\n\r\n")?;
+    let head = &buf[..end];
+    let mut rest = match find(head, b"\r\n") {
+        Some(i) => &head[i + 2..],
+        None => &[][..],
+    };
+    while !rest.is_empty() {
+        let e = find(rest, b"\r\n").unwrap_or(rest.len());
+        let h = &rest[..e];
+        if starts_ci(h, b"authorization:") {
+            let v = h[b"authorization:".len()..].trim_ascii();
+            return if starts_ci(v, b"basic ") {
+                Some(v[b"basic ".len()..].trim_ascii())
+            } else {
+                None
+            };
+        }
+        rest = &rest[(e + 2).min(rest.len())..];
+    }
+    None
+}
+
+fn b64_val(c: u8) -> Option<u8> {
+    match c {
+        b'A'..=b'Z' => Some(c - b'A'),
+        b'a'..=b'z' => Some(c - b'a' + 26),
+        b'0'..=b'9' => Some(c - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    }
+}
+
+/// Standard base64 (with or without `=` padding) into `out`; `None` for another character or when `out` is too small.
+fn b64_decode(src: &[u8], out: &mut [u8]) -> Option<usize> {
+    let body = match src {
+        [b @ .., b'=', b'='] => b,
+        [b @ .., b'='] => b,
+        b => b,
+    };
+    let (mut n, mut acc, mut bits) = (0usize, 0u32, 0u32);
+    for &c in body {
+        acc = (acc << 6) | b64_val(c)? as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            *out.get_mut(n)? = (acc >> bits) as u8;
+            n += 1;
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Some(n)
+}
+
+/// Whether the base64 of a Basic header ([`basic_credentials`]) is `user:pass`. Compared without stopping at the first difference (the length is not hidden).
+/// **An empty user or password never matches**: a build with no account set cannot be let in by an empty header.
+pub fn credentials_match(b64: &[u8], user: &str, pass: &str) -> bool {
+    if user.is_empty() || pass.is_empty() {
+        return false;
+    }
+    let mut buf = [0u8; 96];
+    let Some(n) = b64_decode(b64, &mut buf) else {
+        return false;
+    };
+    let got = &buf[..n];
+    let (u, p) = (user.as_bytes(), pass.as_bytes());
+    if got.len() != u.len() + 1 + p.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (i, &g) in got.iter().enumerate() {
+        let want = if i < u.len() {
+            u[i]
+        } else if i == u.len() {
+            b':'
+        } else {
+            p[i - u.len() - 1]
+        };
+        diff |= g ^ want;
+    }
+    diff == 0
+}
+
 /// The status line and headers. The body is closed by the connection (`Connection: close`, no length), so a JSON body is streamed with no buffer.
+/// A 401 carries the Basic challenge, which makes a browser ask for the account.
 pub fn write_head<W: Write>(
     out: &mut W,
     status: u16,
@@ -242,6 +331,7 @@ pub fn write_head<W: Write>(
     let reason = match status {
         200 => "OK",
         400 => "Bad Request",
+        401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
         413 => "Payload Too Large",
@@ -252,6 +342,9 @@ pub fn write_head<W: Write>(
         "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nCache-Control: no-store\r\nConnection: close\r\n",
         status, reason, ctype
     )?;
+    if status == 401 {
+        out.write_str("WWW-Authenticate: Basic realm=\"mfsk\"\r\n")?;
+    }
     if let Some(n) = len {
         write!(out, "Content-Length: {}\r\n", n)?;
     }
