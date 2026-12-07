@@ -57,6 +57,10 @@ Whether the SNTP task's DNS and UDP sockets are ever open at the same time as th
 ## 5. Not done
 
 Nothing on a board; no socket, no Wi-Fi, no embassy-net in the measurement; the SRAM8/9 region not linked; the HTTP task's real future size; the emit deadline with HTTP running; the SPI LCD
-(not chosen; a full RGB565 320 x 240 frame is 150 KB and cannot fit, a line- or rectangle-at-a-time draw can: the `embedded-graphics` parts of `mfsk-app-shared/src/ui` are the candidates, untried on the RP2350).
-The page has **no authentication**: `is_keying` names the commands (`call`, `cq`, `arm`) a firmware should refuse on the web unless it holds a token.
+(**the owner chose the ILI9341, 2026-12-07: it is cheap to get, and wants DMA**). A full RGB565 320 x 240 frame is 150 KB and cannot fit, so a 16-row band (240 x 16 x 2 = 7 680 B) is drawn into RAM and
+sent by DMA: `mipidsi` 0.10's `Interface` is blocking, so `mipidsi` does the init only and the pixels go through embassy-rp's `Spi<Async>::write` (`embedded-poc/rp2350-lcd-probe`: **builds, never run**; its
+README has the shape and what is unchecked). Derived, not measured: the band could live in SRAM8 + SRAM9 (contiguous, 8 KB, `0x20080000..0x20082000`), which would cost the main pool nothing and keep the DMA's reads off
+the striped RAM the cores use, **but those 8 KB are also what section 4 offers the web UI (6-7 KB)**: one of the two. `mipidsi` also has `ILI9225Rgb565` (176 x 220), not used: the shared UI's decode row is 14 + 22 = 36
+columns, 216 px at 6 px, wider than its 176. The shared UI's `render` functions take a `DrawTarget` and plain data, but `ui/state.rs` (`std::sync::Mutex`, `std::time::Instant`) holds the types they import: untried on the RP2350.
+The page has no login, but the commands that key the transmitter (`is_keying`: `call`, `cq`, `arm`) need an HTTP Basic header that matches the IC-705 account the board already holds (owner, 2026-12-07; `credentials_match`, tested on the host, 6 tests, three mutations caught). **Not done**: the HTTP task that uses it, a browser's behaviour on the 401 (a `fetch` from the page may or may not raise the prompt; not tried), and the plain-text exposure of the account on the LAN. The radio's own login does not protect the page: the board is logged in already.
 `web_ui.rs` is in the shared crate's `lib.rs` but the `+esp` crates were not built; the file is `core`-only and is compiled by the host test and the QEMU crate.

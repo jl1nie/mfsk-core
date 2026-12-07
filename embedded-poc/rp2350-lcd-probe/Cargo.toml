@@ -1,0 +1,27 @@
+[package]
+name = "rp2350-lcd-probe"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+description = "First light for an ILI9341 SPI LCD on a Pico 2 W: mipidsi for the init, a band redrawn into RAM and sent by DMA. Outside the workspace; built, never run."
+
+[workspace]
+
+[dependencies]
+cortex-m = "0.7.10"
+cortex-m-rt = "0.7.7"
+embassy-executor = "0.10.0"
+embassy-rp = { version = "0.10.0", features = ["rp235xa", "time-driver", "critical-section-impl", "binary-info", "executor-thread", "executor-interrupt"] }
+embassy-time = "0.5.1"
+embedded-graphics = "0.8.1"
+embedded-hal-bus = "0.3"
+mipidsi = "0.10.0"
+panic-halt = "1"
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+debug = 1
+panic = "abort"
