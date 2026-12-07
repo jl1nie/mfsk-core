@@ -392,11 +392,103 @@ fn qso_context() -> Option<ApContext> {
     ApContext::new(f[0], f[1], stage, f[3].parse().unwrap(), f[4].parse().unwrap())
 }
 
+/// The board's web UI core (`mfsk-app-shared/src/web_ui.rs`: pure `core`), the one source file the firmware would ship.
+#[allow(dead_code)]
+#[path = "../../mfsk-app-shared/src/web_ui.rs"]
+mod web_ui;
+
+/// `RP2350_WEB=<n>`: n rounds of what a Pico's HTTP task does per connection, with the ring full of the longest messages: `parse` a request, then write the
+/// answer through a writer that keeps nothing (a socket's chunked writer would; its own frames are not in this number). Prints the stack the calls used
+/// (the area below the caller painted before and scanned after), the heap's live and peak bytes before and after (the layer allocates nothing: it must say 0),
+/// and the largest answer. The instructions are the plugin's whole-run `INSNS`: run n = 1 and n = 201 and take the difference (`run.sh`'s way).
+fn web_bench(n: usize) {
+    use core::fmt::Write;
+    use web_ui::*;
+    struct Count(usize);
+    impl Write for Count {
+        fn write_str(&mut self, s: &str) -> core::fmt::Result {
+            self.0 += s.len();
+            Ok(())
+        }
+    }
+    let mut ring = Ring::new();
+    for i in 0..ROWS {
+        ring.push(Row::new(86_399, -24, -250, 4_999, i % 2 == 0, "W8ABC/P <...> RR73 +12 PM95 ABCDEFGH XYZ"));
+    }
+    let status = Status { utc_s: 86_399, dial_hz: 14_074_000, source: "icom", proto: "ft8", slots: 99_999, dropped: 99, heap_kb: 380, armed: true };
+    let reqs: [&[u8]; 4] = [
+        b"GET /state.json HTTP/1.1\r\nHost: 192.168.1.50\r\nAccept: */*\r\nUser-Agent: Mozilla/5.0\r\n\r\n",
+        b"GET / HTTP/1.1\r\nHost: 192.168.1.50\r\n\r\n",
+        b"POST /cmd HTTP/1.1\r\nHost: 192.168.1.50\r\nContent-Length: 20\r\n\r\ndial 14074000 usb-d\r\n",
+        b"GET /nope HTTP/1.1\r\n\r\n",
+    ];
+    let live0 = LIVE.load(Ordering::Relaxed);
+    let peak0 = PEAK.load(Ordering::Relaxed);
+    // paint the stack below this frame, run, scan: the depth the calls reached
+    const PAINT: u32 = 0xA55A_A55A;
+    let sp = cortex_m::register::msp::read() as usize;
+    let (lo, hi) = (sp - 8192, sp - 64);
+    let mut a = lo;
+    while a < hi {
+        unsafe { core::ptr::write_volatile(a as *mut u32, PAINT) };
+        a += 4;
+    }
+    let mut sink = 0usize;
+    let mut biggest = 0usize;
+    for i in 0..n {
+        let r = reqs[i % reqs.len()];
+        let mut c = Count(0);
+        match parse(core::hint::black_box(r)) {
+            Request::State => {
+                let _ = write_head(&mut c, 200, "application/json", None);
+                let _ = render_state(&mut c, &status, &ring);
+            }
+            Request::Index => {
+                let _ = write_head(&mut c, 200, "text/html", Some(INDEX_HTML.len()));
+                c.0 += INDEX_HTML.len();
+            }
+            Request::Command(l) => {
+                sink += is_keying(l) as usize;
+                let _ = write_head(&mut c, 200, "text/plain", Some(3));
+            }
+            _ => {
+                let _ = write_head(&mut c, 404, "text/plain", Some(0));
+            }
+        }
+        biggest = biggest.max(c.0);
+        sink += c.0;
+    }
+    let mut m = lo;
+    while m < hi && unsafe { core::ptr::read_volatile(m as *const u32) } == PAINT {
+        m += 4;
+    }
+    let depth = sp - m;
+    core::hint::black_box(sink);
+    hprintln!(
+        "WEB rounds {}, largest answer {} B, stack used by the calls {} B (area {} B), heap live {} -> {} B, peak {} -> {} B, ring {} B, row {} B",
+        n,
+        biggest,
+        depth,
+        hi - lo,
+        live0,
+        LIVE.load(Ordering::Relaxed),
+        peak0,
+        PEAK.load(Ordering::Relaxed),
+        core::mem::size_of::<Ring>(),
+        core::mem::size_of::<Row>()
+    );
+}
+
 #[entry]
 fn main() -> ! {
     unsafe {
         let p = core::ptr::addr_of_mut!(HEAP_MEM) as *mut u8;
         ALLOC.inner.init(p as usize, HEAP_BYTES);
+    }
+    if let Some(n) = option_env!("RP2350_WEB") {
+        web_bench(n.parse().unwrap());
+        debug::exit(debug::EXIT_SUCCESS);
+        loop {}
     }
     if let Some(w) = option_env!("RP2350_BENCH") {
         bench_kernel(w, 2000);

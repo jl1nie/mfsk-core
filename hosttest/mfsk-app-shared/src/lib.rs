@@ -106,6 +106,10 @@ pub mod all_txt;
 #[path = "../../../embedded-poc/mfsk-app-shared/src/heard_queue.rs"]
 pub mod heard_queue;
 
+/// The board's web UI core: bounded HTTP parse, a ring of the latest decodes, the JSON and the page. No `alloc`, no dependency.
+#[path = "../../../embedded-poc/mfsk-app-shared/src/web_ui.rs"]
+pub mod web_ui;
+
 /// Icom CI-V framing — the bytes both the StickS3 (BLE) and the CoreS3
 /// (USB CDC) exchange with an IC-705, tested where tests run rather
 /// than on a radio.

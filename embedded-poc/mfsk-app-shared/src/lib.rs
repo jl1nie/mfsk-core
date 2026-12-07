@@ -36,6 +36,7 @@ pub mod tx_picker;
 pub mod tx_plan;
 pub mod udp_log;
 pub mod ui;
+pub mod web_ui;
 pub mod wifi;
 pub mod wifi_policy;
 pub mod wifi_pref;
