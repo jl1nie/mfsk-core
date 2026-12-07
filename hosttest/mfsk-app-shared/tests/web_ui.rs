@@ -226,3 +226,101 @@ fn the_head_and_the_page() {
     );
     assert!(INDEX_HTML.is_ascii());
 }
+
+// ---- the Basic account (the IC-705's, for the commands that key the transmitter) ----
+
+/// `base64("user:pass")` is the textbook vector; the others are RFC 7617's `Aladdin:open sesame`.
+#[test]
+fn basic_credentials_are_read_and_matched() {
+    let req = b"POST /cmd HTTP/1.1\r\nHost: x\r\nauthorization:  Basic dXNlcjpwYXNz \r\nContent-Length: 2\r\n\r\ncq";
+    let b64 = basic_credentials(req).expect("header");
+    assert_eq!(b64, b"dXNlcjpwYXNz");
+    assert!(credentials_match(b64, "user", "pass"));
+    assert!(credentials_match(
+        b"QWxhZGRpbjpvcGVuIHNlc2FtZQ==",
+        "Aladdin",
+        "open sesame"
+    ));
+    // the padding may be left out
+    assert!(credentials_match(
+        b"QWxhZGRpbjpvcGVuIHNlc2FtZQ",
+        "Aladdin",
+        "open sesame"
+    ));
+}
+
+#[test]
+fn wrong_credentials_do_not_match() {
+    let b64 = b"dXNlcjpwYXNz"; // user:pass
+    assert!(!credentials_match(b64, "user", "pasS")); // one character
+    assert!(!credentials_match(b64, "user", "passs")); // longer
+    assert!(!credentials_match(b64, "user", "pas")); // shorter
+    assert!(!credentials_match(b64, "usex", "pass"));
+    assert!(!credentials_match(b64, "user:pas", "s")); // the same bytes split elsewhere is the same string: but not a match for a different pair
+    assert!(!credentials_match(b"dXNlcjpwYXNz!", "user", "pass")); // not base64
+    assert!(!credentials_match(b"", "user", "pass"));
+}
+
+/// A build with no account (`ICOM_USER` / `ICOM_PASS` empty) must not be opened by an empty or a bare-colon header.
+#[test]
+fn an_empty_account_never_matches() {
+    assert!(!credentials_match(b"Og==", "", "")); // ":"
+    assert!(!credentials_match(b"", "", ""));
+    assert!(!credentials_match(b"dXNlcjo=", "user", "")); // "user:"
+    assert!(!credentials_match(b"OnBhc3M=", "", "pass")); // ":pass"
+}
+
+#[test]
+fn other_authorization_forms_give_nothing() {
+    assert_eq!(basic_credentials(b"GET / HTTP/1.1\r\n\r\n"), None);
+    let bearer = b"GET / HTTP/1.1\r\nAuthorization: Bearer abc\r\n\r\n";
+    assert_eq!(basic_credentials(bearer), None);
+    // the head is not complete: nothing yet
+    assert_eq!(
+        basic_credentials(b"GET / HTTP/1.1\r\nAuthorization: Basic QQ=="),
+        None
+    );
+    // not read from the body
+    let in_body =
+        b"POST /cmd HTTP/1.1\r\nContent-Length: 30\r\n\r\nAuthorization: Basic dXNlcjpwYXNz";
+    assert_eq!(basic_credentials(in_body), None);
+}
+
+/// Whatever a client sends, the three functions neither panic nor match: every prefix of a good request and a run of arbitrary bytes.
+#[test]
+fn the_account_code_does_not_panic() {
+    let good =
+        b"POST /cmd HTTP/1.1\r\nAuthorization: Basic dXNlcjpwYXNz\r\nContent-Length: 2\r\n\r\ncq";
+    for n in 0..=good.len() {
+        let _ = basic_credentials(&good[..n]);
+    }
+    let mut x: u32 = 0x1234_5678;
+    for len in 0..200usize {
+        let mut v = [0u8; 200];
+        for b in v.iter_mut().take(len) {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            *b = (x >> 24) as u8;
+        }
+        let _ = basic_credentials(&v[..len]);
+        assert!(!credentials_match(&v[..len], "user", "pass"));
+    }
+    // longer than the decode buffer: refused, not cut
+    let long = [b'A'; 400];
+    assert!(!credentials_match(&long, "user", "pass"));
+}
+
+#[test]
+fn a_401_carries_the_challenge() {
+    let mut s = String::new();
+    write_head(&mut s, 401, "text/plain", Some(0)).unwrap();
+    assert!(s.starts_with("HTTP/1.1 401 Unauthorized\r\n"), "{s}");
+    assert!(
+        s.contains("WWW-Authenticate: Basic realm=\"mfsk\"\r\n"),
+        "{s}"
+    );
+    assert!(s.ends_with("\r\n\r\n"));
+    // and only a 401 does
+    let mut ok = String::new();
+    write_head(&mut ok, 200, "text/plain", None).unwrap();
+    assert!(!ok.contains("WWW-Authenticate"));
+}
