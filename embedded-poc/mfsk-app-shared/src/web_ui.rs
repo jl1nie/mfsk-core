@@ -375,6 +375,8 @@ pub const COMMANDS: &[Command] = &[
     cmd("disarm", false, false),
     cmd("txdf", false, false),
     cmd("sim", false, false),
+    cmd("target", false, false),
+    cmd("reset", false, false),
     // the settings
     cmd("dial", false, false),
     cmd("mode", false, false),

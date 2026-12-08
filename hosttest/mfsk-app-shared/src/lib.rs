@@ -110,6 +110,10 @@ pub mod heard_queue;
 #[path = "../../../embedded-poc/mfsk-app-shared/src/web_ui.rs"]
 pub mod web_ui;
 
+/// The QSO machines of one station as one value, moved out of `rp2350-wifi/src/qso.rs` so the Pico and the Zero 2 W run the same logic.
+#[path = "../../../embedded-poc/mfsk-app-shared/src/session.rs"]
+pub mod session;
+
 /// Icom CI-V framing — the bytes both the StickS3 (BLE) and the CoreS3
 /// (USB CDC) exchange with an IC-705, tested where tests run rather
 /// than on a radio.
