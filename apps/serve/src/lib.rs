@@ -22,6 +22,10 @@
 
 mod stream;
 
+/// The cells flow as it runs in a slot, for a host program that calls it directly instead of through the JSON lines (`apps/portable`: no
+/// base64 and no parse per 100 ms chunk). The same worker thread and steps `slot_*` requests use.
+pub use stream::{EMIT_ROWS, Row, Step, Stream};
+
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
