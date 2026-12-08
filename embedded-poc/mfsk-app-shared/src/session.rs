@@ -61,6 +61,13 @@ pub struct Activation {
     pub target: u16,
 }
 
+/// A SOTA or POTA reference (`JA/TK-001`, `JA-0001`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Reference {
+    pota: bool,
+    id: String<16>,
+}
+
 /// What a decision logged: the record, the settings it was made under, and which machine made it.
 ///
 /// **`sent`**: the closing message of this contact (the RR73 or the 73) was armed, so it is going out. A machine that is not armed (never armed, the armed
@@ -127,6 +134,8 @@ pub struct Session {
     decided: Option<i64>,
     stations: Vec<Station, STATIONS>,
     activation: Activation,
+    /// The award reference of this activation (`ref SOTA JA/TK-001`): written to each ADIF record.
+    reference: Option<Reference>,
     phase: QsoPhase,
     /// The text decided for the next own slot (what the page shows); empty when nothing.
     next_tx: String<40>,
@@ -178,6 +187,7 @@ impl Session {
                 logged: 0,
                 target: 0,
             },
+            reference: None,
             phase: QsoPhase::Idle,
             next_tx: String::new(),
         }
@@ -210,6 +220,13 @@ impl Session {
 
     pub fn armed(&self) -> u16 {
         self.armed
+    }
+
+    /// `("SOTA" | "POTA", the reference)` set by `ref`, if any.
+    pub fn reference(&self) -> Option<(&'static str, &str)> {
+        self.reference
+            .as_ref()
+            .map(|r| (if r.pota { "POTA" } else { "SOTA" }, r.id.as_str()))
     }
 
     pub fn activation(&self) -> Activation {
@@ -597,6 +614,32 @@ impl Session {
                 self.activation.target = arg
                     .parse()
                     .map_err(|_| "target: N contacts, 0 for no limit")?;
+                Ok(Effect::None)
+            })(),
+            "ref" => (|| {
+                let (kind, id) = arg.split_once(' ').unwrap_or((arg, ""));
+                if kind.eq_ignore_ascii_case("off") && id.is_empty() {
+                    self.reference = None;
+                    return Ok(Effect::None);
+                }
+                let pota = match kind {
+                    k if k.eq_ignore_ascii_case("pota") => true,
+                    k if k.eq_ignore_ascii_case("sota") => false,
+                    _ => return Err("ref: SOTA JA/TK-001, POTA JA-0001, or off"),
+                };
+                let id = id.trim();
+                let mut r = String::<16>::new();
+                for ch in id.chars() {
+                    if !(ch.is_ascii_alphanumeric() || ch == '/' || ch == '-') {
+                        return Err("ref: letters, digits, / and - only");
+                    }
+                    r.push(ch.to_ascii_uppercase())
+                        .map_err(|_| "ref: 16 characters at most")?;
+                }
+                if r.is_empty() {
+                    return Err("ref: SOTA JA/TK-001, POTA JA-0001, or off");
+                }
+                self.reference = Some(Reference { pota, id: r });
                 Ok(Effect::None)
             })(),
             "reset" => {

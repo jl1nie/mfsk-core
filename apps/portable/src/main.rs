@@ -10,6 +10,7 @@ use std::sync::mpsc::sync_channel;
 use mfsk_portable::air::{Air, Far, SimAir, WavAir};
 use mfsk_portable::clock::{Clock, PacedClock, VirtualClock};
 use mfsk_portable::engine::Engine;
+use mfsk_portable::logbook::Logbook;
 use mfsk_portable::server::{Account, Hub, Server};
 
 fn arg(args: &[String], name: &str) -> Option<String> {
@@ -27,6 +28,8 @@ fn main() {
     let slots: Option<usize> = arg(&args, "--slots").and_then(|s| s.parse().ok());
     let speed: Option<f64> = arg(&args, "--speed").and_then(|s| s.parse().ok());
     let http = arg(&args, "--http");
+    // the log (ADIF per activation, ALL.TXT per day) and its downloads: `--log-dir DIR`
+    let log_dir: Option<std::path::PathBuf> = arg(&args, "--log-dir").map(Into::into);
     let account = arg(&args, "--account").and_then(|a| {
         a.split_once(':').map(|(u, p)| Account {
             user: u.into(),
@@ -53,6 +56,7 @@ fn main() {
                 vec![
                     "me JL1NIE/P PM95".into(),
                     "target 3".into(),
+                    "ref POTA JA-0001".into(),
                     "cq 1 POTA".into(),
                     "arm 40".into(),
                 ],
@@ -72,6 +76,9 @@ fn main() {
     };
 
     let mut engine = Engine::new(clock, air);
+    if let Some(d) = &log_dir {
+        engine = engine.with_logbook(Logbook::open(d));
+    }
     let (hub, events) = Hub::spawn();
     let (cmd_tx, cmd_rx) = sync_channel(16);
     engine.attach(cmd_rx, events);
@@ -81,7 +88,13 @@ fn main() {
             "serving http://{} (commands need --account user:pass)",
             l.local_addr().unwrap()
         );
-        Server::spawn(l, hub.clone(), cmd_tx.clone(), account.clone())
+        Server::spawn(
+            l,
+            hub.clone(),
+            cmd_tx.clone(),
+            account.clone(),
+            log_dir.clone(),
+        )
     });
     for l in &script {
         println!("> {l}: {:?}", engine.command(l));

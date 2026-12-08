@@ -163,6 +163,34 @@ fn a_dry_contact_does_not_count_toward_the_target() {
     }
 }
 
+/// `ref` sets the activation's award reference, upper-cased and bounded; `ref off` clears it; anything else is refused and leaves what was set.
+#[test]
+fn the_reference_is_set_checked_and_cleared() {
+    let mut s = ready();
+    assert_eq!(s.reference(), None);
+    cmd(&mut s, "ref sota ja/tk-001").unwrap();
+    assert_eq!(s.reference(), Some(("SOTA", "JA/TK-001")));
+    cmd(&mut s, "ref POTA JA-0001").unwrap();
+    assert_eq!(s.reference(), Some(("POTA", "JA-0001")));
+    for bad in [
+        "ref",
+        "ref SOTA",
+        "ref IOTA EU-005",
+        "ref SOTA JA TK",
+        "ref SOTA ABCDEFGHIJKLMNOPQ",
+        "ref POTA JA_0001",
+    ] {
+        assert!(cmd(&mut s, bad).is_err(), "{bad}");
+        assert_eq!(
+            s.reference(),
+            Some(("POTA", "JA-0001")),
+            "{bad} must leave it"
+        );
+    }
+    cmd(&mut s, "ref off").unwrap();
+    assert_eq!(s.reference(), None);
+}
+
 #[test]
 fn a_slot_is_decided_once() {
     let mut s = ready();

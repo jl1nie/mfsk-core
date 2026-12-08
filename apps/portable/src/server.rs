@@ -11,6 +11,7 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
@@ -19,6 +20,7 @@ use std::time::Duration;
 use mfsk_app_shared_hosttest::web_ui::{self, Request, Ring};
 
 use crate::engine::{CmdReq, Event, StatusOwned};
+use crate::logbook;
 
 /// Events the engine may have queued for the publisher before it drops the display's copy.
 pub const EVENT_QUEUE: usize = 256;
@@ -168,6 +170,7 @@ impl Server {
         hub: Hub,
         cmd_tx: SyncSender<CmdReq>,
         account: Option<Account>,
+        log_dir: Option<PathBuf>,
     ) -> Server {
         let addr = listener.local_addr().expect("a bound listener");
         let stop = Arc::new(AtomicBool::new(false));
@@ -188,12 +191,18 @@ impl Server {
                         );
                         continue;
                     }
-                    let (hub, cmd_tx, account, open) =
-                        (hub.clone(), cmd_tx.clone(), account.clone(), open.clone());
+                    let (hub, cmd_tx, account, open, log_dir) = (
+                        hub.clone(),
+                        cmd_tx.clone(),
+                        account.clone(),
+                        open.clone(),
+                        log_dir.clone(),
+                    );
                     let _ = std::thread::Builder::new()
                         .name("portable-conn".into())
                         .spawn(move || {
-                            let _ = serve_one(c, &hub, &cmd_tx, account.as_ref());
+                            let _ =
+                                serve_one(c, &hub, &cmd_tx, account.as_ref(), log_dir.as_deref());
                             open.fetch_sub(1, Ordering::AcqRel);
                         });
                 }
@@ -208,6 +217,9 @@ impl Server {
         let _ = TcpStream::connect(self.addr);
     }
 }
+
+/// The largest log file a download reads whole (a day of `ALL.TXT` on a busy band is a few MB).
+const LOG_DOWNLOAD_MAX: u64 = 16 << 20;
 
 fn respond(c: &mut TcpStream, status: u16, ctype: &str, body: &[u8]) -> std::io::Result<()> {
     let mut head = String::new();
@@ -228,6 +240,7 @@ fn serve_one(
     hub: &Hub,
     cmd_tx: &SyncSender<CmdReq>,
     account: Option<&Account>,
+    log_dir: Option<&Path>,
 ) -> std::io::Result<()> {
     c.set_read_timeout(Some(Duration::from_secs(5)))?;
     c.set_write_timeout(Some(Duration::from_secs(5)))?;
@@ -251,6 +264,46 @@ fn serve_one(
             "text/html; charset=utf-8",
             web_ui::INDEX_HTML.as_bytes(),
         ),
+        // the log directory: the list, or one file as a download. Reads, so no account (the same as `state.json`); the name was checked by the parser and again here.
+        Request::Log(name) => {
+            let Some(dir) = log_dir else {
+                return respond(&mut c, 404, "text/plain", b"no log on this server");
+            };
+            if name.is_empty() {
+                let mut t = String::new();
+                for (n, len) in logbook::list_files(dir) {
+                    t.push_str(&format!("{n} {len}\n"));
+                }
+                return respond(&mut c, 200, "text/plain", t.as_bytes());
+            }
+            if !logbook::is_log_file(name) {
+                return respond(&mut c, 404, "text/plain", b"not a log file");
+            }
+            match std::fs::metadata(dir.join(name)) {
+                Ok(m) if m.len() > LOG_DOWNLOAD_MAX => {
+                    respond(&mut c, 413, "text/plain", b"too large")
+                }
+                Ok(_) => {
+                    match std::fs::read(dir.join(name)) {
+                        Ok(body) => {
+                            let mut h = String::new();
+                            let _ = web_ui::write_head(
+                                &mut h,
+                                200,
+                                "application/octet-stream",
+                                Some(body.len()),
+                            );
+                            // one more header before the blank line: the browser saves it under its own name
+                            let h = h.replacen("\r\n\r\n", &format!("\r\nContent-Disposition: attachment; filename=\"{name}\"\r\n\r\n"), 1);
+                            c.write_all(h.as_bytes())?;
+                            c.write_all(&body)
+                        }
+                        Err(_) => respond(&mut c, 404, "text/plain", b"not found"),
+                    }
+                }
+                Err(_) => respond(&mut c, 404, "text/plain", b"not found"),
+            }
+        }
         Request::State => respond(&mut c, 200, "application/json", hub.state_json().as_bytes()),
         Request::Events { since } => {
             let mut h = String::new();

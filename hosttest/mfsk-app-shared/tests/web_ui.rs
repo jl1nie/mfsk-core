@@ -643,3 +643,35 @@ fn only_the_pages_own_origin_passes() {
         "Host: 192.168.4.1\r\nOrigin: http://192.168.4.1.evil.example\r\n"
     )));
 }
+
+#[test]
+fn the_log_paths_name_files_and_nothing_else() {
+    let r = |p: &str| {
+        let b = format!("GET {p} HTTP/1.1\r\nHost: x\r\n\r\n").into_bytes();
+        match parse(&b) {
+            Request::Log(n) => Some(n.to_string()),
+            _ => None,
+        }
+    };
+    assert_eq!(r("/logs").as_deref(), Some(""));
+    assert_eq!(
+        r("/logs/ALL-20261208.TXT").as_deref(),
+        Some("ALL-20261208.TXT")
+    );
+    assert_eq!(
+        r("/logs/activation-20261208-0412-JL1NIE.adi").as_deref(),
+        Some("activation-20261208-0412-JL1NIE.adi")
+    );
+    for bad in [
+        "/logs/",
+        "/logs/..",
+        "/logs/.env",
+        "/logs/../x",
+        "/logs/a/b",
+        "/logs/a%2fb",
+        "/logs/a b",
+        &format!("/logs/{}", "x".repeat(LOG_NAME_MAX + 1)),
+    ] {
+        assert!(r(bad).is_none(), "{bad}");
+    }
+}

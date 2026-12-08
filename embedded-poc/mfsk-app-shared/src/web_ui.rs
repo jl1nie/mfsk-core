@@ -229,6 +229,9 @@ pub enum Request<'a> {
     Events {
         since: u32,
     },
+    /// `GET /logs` (the name is empty: the list of files) or `GET /logs/<name>`: a file of the log directory. The name is checked here: 1 to [`LOG_NAME_MAX`] bytes of
+    /// letters, digits, `-`, `_` and `.`, and not starting with a `.`, so it cannot name a path. A server without a log directory answers 404.
+    Log(&'a str),
     /// `POST /cmd`: one line for `config.rs`'s parser (trailing CR / LF removed).
     Command(&'a str),
     NotFound,
@@ -237,6 +240,17 @@ pub enum Request<'a> {
     TooLarge,
     /// Not all of it has arrived: read more and call again.
     Incomplete,
+}
+
+/// The longest file name `GET /logs/<name>` takes.
+pub const LOG_NAME_MAX: usize = 64;
+
+fn log_name_ok(n: &str) -> bool {
+    !n.is_empty()
+        && n.len() <= LOG_NAME_MAX
+        && !n.starts_with('.')
+        && n.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
 fn find(h: &[u8], n: &[u8]) -> Option<usize> {
@@ -293,6 +307,13 @@ pub fn parse(buf: &[u8]) -> Request<'_> {
     match (method, path) {
         (b"GET", b"/") => Request::Index,
         (b"GET", b"/state.json") => Request::State,
+        (b"GET", b"/logs") => Request::Log(""),
+        (b"GET", p) if p.starts_with(b"/logs/") => {
+            match core::str::from_utf8(&p[b"/logs/".len()..]) {
+                Ok(n) if log_name_ok(n) => Request::Log(n),
+                _ => Request::BadRequest,
+            }
+        }
         (b"GET", b"/events") => match since_of(query) {
             Some(since) => Request::Events { since },
             None => Request::BadRequest,
@@ -378,6 +399,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("target", false, false),
     cmd("reset", false, false),
     // the settings
+    cmd("ref", false, false),
     cmd("dial", false, false),
     cmd("mode", false, false),
     cmd("source", false, false),

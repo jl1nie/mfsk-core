@@ -16,11 +16,13 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 use mfsk_app_shared_hosttest::activator::PartnerStage;
 use mfsk_app_shared_hosttest::session::{Effect, Logged, Outcome, Session, Slot};
 use mfsk_app_shared_hosttest::web_ui::{self, QsoPhase, QsoRole, QsoStatus, Status};
+use mfsk_app_shared_hosttest::{adif, all_txt};
 use mfsk_core::ft8::decode_block::{ApContext, ApStage};
 use mfsk_serve::{EMIT_ROWS, Step, Stream};
 
 use crate::air::{Air, RATE};
 use crate::clock::Clock;
+use crate::logbook::Logbook;
 
 /// The audio of 100 ms.
 const CHUNK: usize = RATE as usize / 10;
@@ -144,6 +146,8 @@ pub struct Engine {
     slots: u32,
     dropped: u32,
     dial_hz: u32,
+    /// The log on disk, if a directory was given.
+    log: Option<Logbook>,
 }
 
 fn packs(call: &str, grid: &str) -> bool {
@@ -170,7 +174,22 @@ impl Engine {
             slots: 0,
             dropped: 0,
             dial_hz: 0,
+            log: None,
         }
+    }
+
+    /// Keep the log in this logbook: contacts (ADIF, one file per activation) and every decode and transmission (`ALL.TXT`, one file per day).
+    pub fn with_logbook(mut self, log: Logbook) -> Self {
+        self.log = Some(log);
+        self
+    }
+
+    pub fn logbook(&self) -> Option<&Logbook> {
+        self.log.as_ref()
+    }
+
+    fn dial(&self) -> Option<u64> {
+        (self.dial_hz != 0).then_some(self.dial_hz as u64)
     }
 
     /// Commands come from `rx`, events go to `tx` (both bounded by their creators).
@@ -242,6 +261,12 @@ impl Engine {
                 if matches!(effect, Effect::Stop) {
                     self.ap = None;
                 }
+                // `reset` starts a new activation: the next contact opens a new ADIF file
+                if line.trim() == "reset"
+                    && let Some(log) = self.log.as_mut()
+                {
+                    log.new_activation();
+                }
                 Ok("ok".to_string())
             }
             Some(Err(e)) => Err(e.to_string()),
@@ -281,6 +306,21 @@ impl Engine {
     /// Rows from a step: remembered, handed to the session, shown.
     fn rows(&mut self, slot_s: i64, step: &Step, to_pool: bool) {
         for r in &step.rows {
+            let dial = self.dial();
+            if let Some(log) = self.log.as_mut() {
+                log.all_txt(
+                    slot_s,
+                    &all_txt::rx_line(
+                        slot_s,
+                        dial,
+                        "FT8",
+                        r.snr_db.round() as i32,
+                        r.dt_sec,
+                        r.freq_hz.round() as i32,
+                        &r.text,
+                    ),
+                );
+            }
             self.session
                 .decoded(slot_s, &r.text, r.snr_db, r.freq_hz, r.dt_sec, to_pool);
             self.decodes.push((slot_s, r.text.clone()));
@@ -294,6 +334,36 @@ impl Engine {
             );
             self.send(Event::Row(row));
         }
+    }
+
+    /// A contact into the ADIF file, if the closing message went out: a contact decided while dry or after a halt was never completed with the partner, and is not a QSO to log.
+    fn write_contact(&mut self, l: &Logged) {
+        let Some(log) = self.log.as_mut() else { return };
+        if !l.sent {
+            eprintln!(
+                "logbook: {} not written: its closing message was not sent",
+                l.rec.call.as_str()
+            );
+            return;
+        }
+        let par = self.session.tx_parity() as i64;
+        let unix = |p: u32| p as i64 * 30 + par * 15;
+        let reference = self.session.reference();
+        let hz = (self.dial_hz != 0).then_some(self.dial_hz as u64);
+        log.contact(&adif::Qso {
+            call: l.rec.call.as_str(),
+            grid: l.rec.grid.as_str(),
+            mode: "FT8",
+            rst_sent: l.rec.rst_sent,
+            rst_rcvd: l.rec.rst_rcvd,
+            on_unix: unix(l.rec.on_period),
+            off_unix: unix(l.rec.off_period) + 15,
+            dial_hz: hz,
+            my_call: l.cfg.my_call.as_str(),
+            my_grid: l.cfg.my_grid.as_str(),
+            my_sota_ref: reference.filter(|r| r.0 == "SOTA").map(|r| r.1),
+            my_pota_ref: reference.filter(|r| r.0 == "POTA").map(|r| r.1),
+        });
     }
 
     /// The decisions for the slot after `slot_s`, if it is ours.
@@ -325,6 +395,7 @@ impl Engine {
             }
         }
         if let Some(l) = o.logged {
+            self.write_contact(&l);
             self.logged.push(l);
         }
         // the decoder's QSO context: the partner and what they are expected to send, in their slots (the other parity)
@@ -360,6 +431,10 @@ impl Engine {
                 text: text.clone(),
                 aborted: false,
             });
+            let (dial, df) = (self.dial(), self.session.txdf().round() as i32);
+            if let Some(log) = self.log.as_mut() {
+                log.all_txt(slot_s, &all_txt::tx_line(slot_s, dial, "FT8", df, &text));
+            }
             for i in 1..=(15 * 10) {
                 self.clock.wait_until(t0 + i * CHUNK_NS);
                 self.drain_commands();

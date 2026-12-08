@@ -51,7 +51,7 @@ fn rig(account: Option<(&str, &str)>) -> Rig {
         user: u.into(),
         pass: p.into(),
     });
-    let server = Server::spawn(l, hub.clone(), cmd_tx, account);
+    let server = Server::spawn(l, hub.clone(), cmd_tx, account, None);
     Rig {
         hub,
         events,

@@ -5,4 +5,5 @@
 pub mod air;
 pub mod clock;
 pub mod engine;
+pub mod logbook;
 pub mod server;

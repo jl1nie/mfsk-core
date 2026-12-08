@@ -232,7 +232,7 @@ async fn serve(s: &mut TcpSocket<'_>, req: &mut [u8], out: &mut [u8]) {
             }
         }
         // `/events` holds a connection open; this board has one socket, so it answers 404 and the client falls back to `/state.json` (`ZERO2W_WEB_UI.md` 4b)
-        Request::NotFound | Request::Events { .. } => send(s, out, 404, "text/plain", b"not found").await,
+        Request::NotFound | Request::Events { .. } | Request::Log(_) => send(s, out, 404, "text/plain", b"not found").await,
         Request::TooLarge => send(s, out, 413, "text/plain", b"too large").await,
         Request::BadRequest | Request::Incomplete => send(s, out, 400, "text/plain", b"bad request").await,
     }
