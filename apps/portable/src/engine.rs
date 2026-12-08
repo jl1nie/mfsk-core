@@ -1,0 +1,426 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! The slot path: audio in, decodes out, the QSO machines decide, a frame is recorded for the transmitter.
+//!
+//! **One thread, and it waits for nothing but the clock.** Its inputs are the audio source and a bounded command queue read with `try_recv` between chunks; its outputs are
+//! decisions and `try_send`s into the publisher's bounded queue (a full queue drops the display's copy and counts it, never blocks). The HTTP threads, the SD card and a phone
+//! that has stopped reading are all on the other side of those queues (`docs/notes/ZERO2W_WEB_UI.md` 4b).
+//!
+//! A slot is fed to the cells flow in 100 ms chunks as the clock says they arrive, the early emit runs when the store has `EMIT_ROWS` rows, the SIC at 14.0 s and the tail at
+//! the slot's end: the order `rp2350-wifi` and `mfsk-serve`'s slot flow run. After the emit and after the tail the decisions for the next slot are taken (`Session::slot_done`).
+//! The audio source is a trait and so is the clock: a run on [`VirtualClock`](crate::clock::VirtualClock) takes as long as the decoding does and reads no wall clock.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
+
+use mfsk_app_shared_hosttest::activator::PartnerStage;
+use mfsk_app_shared_hosttest::session::{Effect, Logged, Outcome, Session, Slot};
+use mfsk_app_shared_hosttest::web_ui::{self, QsoPhase, QsoRole, QsoStatus, Status};
+use mfsk_core::ft8::decode_block::{ApContext, ApStage};
+use mfsk_serve::{EMIT_ROWS, Step, Stream};
+
+use crate::air::{Air, RATE};
+use crate::clock::Clock;
+
+/// The audio of 100 ms.
+const CHUNK: usize = RATE as usize / 10;
+const CHUNK_NS: i64 = 100_000_000;
+/// The SIC starts this long into the slot (`PROFILES.md` section 0: 14.0 s on the Zero 2 W).
+const SIC_AT_NS: i64 = 14_000_000_000;
+/// The transmitter's play-out delay the frame is sent ahead by (`tx_plan::send_start_ns`); the IC-705's network remote asks for 150 ms.
+const BUFFER_NS: i64 = 150_000_000;
+
+/// A command from outside (the web), and where its answer goes.
+pub struct CmdReq {
+    pub line: String,
+    pub reply: SyncSender<Result<String, String>>,
+}
+
+/// What the publisher is told.
+pub enum Event {
+    Row(web_ui::Row),
+    Status(StatusOwned),
+}
+
+/// [`Status`] with its strings owned, so it can cross the thread boundary.
+#[derive(Clone)]
+pub struct StatusOwned {
+    pub utc_s: u32,
+    pub dial_hz: u32,
+    pub source: &'static str,
+    pub proto: &'static str,
+    pub slots: u32,
+    pub dropped: u32,
+    pub armed: bool,
+    pub role: QsoRole,
+    pub phase: QsoPhase,
+    pub partner: String,
+    pub next_tx: String,
+    pub logged: u16,
+    pub target: u16,
+    pub armed_left: u16,
+}
+
+impl StatusOwned {
+    pub fn idle() -> Self {
+        Self {
+            utc_s: 0,
+            dial_hz: 0,
+            source: "sim",
+            proto: "ft8",
+            slots: 0,
+            dropped: 0,
+            armed: false,
+            role: QsoRole::Off,
+            phase: QsoPhase::Idle,
+            partner: String::new(),
+            next_tx: String::new(),
+            logged: 0,
+            target: 0,
+            armed_left: 0,
+        }
+    }
+
+    pub fn status(&self) -> Status<'_> {
+        Status {
+            utc_s: self.utc_s,
+            dial_hz: self.dial_hz,
+            source: self.source,
+            proto: self.proto,
+            slots: self.slots,
+            dropped: self.dropped,
+            // a host build has no heap arena to report
+            heap_kb: 0,
+            armed: self.armed,
+            qso: QsoStatus {
+                role: self.role,
+                phase: self.phase,
+                partner: &self.partner,
+                next_tx: &self.next_tx,
+                logged: self.logged,
+                target: self.target,
+                armed_left: self.armed_left,
+            },
+        }
+    }
+}
+
+/// A frame the transmitter was given.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TxRecord {
+    pub slot_s: i64,
+    pub text: String,
+    /// Dropped on the air by a `stop` / `disarm` during its slot.
+    pub aborted: bool,
+}
+
+/// A decision, keyed or dry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Decision {
+    pub slot_s: i64,
+    pub text: String,
+    pub keyed: bool,
+}
+
+pub struct Engine {
+    clock: Box<dyn Clock>,
+    air: Box<dyn Air>,
+    stream: Stream,
+    pub session: Session,
+    cmd_rx: Option<Receiver<CmdReq>>,
+    events: Option<SyncSender<Event>>,
+    stop: Arc<AtomicBool>,
+    /// The frame for the transmitter: (slot, text).
+    frame: Option<(i64, String)>,
+    /// The decoder's QSO context and the parity of the slots it applies to.
+    ap: Option<(ApContext, u8)>,
+    pub tx_log: Vec<TxRecord>,
+    pub decisions: Vec<Decision>,
+    pub logged: Vec<Logged>,
+    /// Every decode, in order: (slot, text).
+    pub decodes: Vec<(i64, String)>,
+    slots: u32,
+    dropped: u32,
+    dial_hz: u32,
+}
+
+fn packs(call: &str, grid: &str) -> bool {
+    mfsk_core::msg::wsjt77::pack77("CQ", call, grid).is_some()
+}
+
+impl Engine {
+    pub fn new(clock: Box<dyn Clock>, air: Box<dyn Air>) -> Self {
+        Self {
+            clock,
+            air,
+            stream: Stream::spawn(),
+            session: Session::new(),
+            cmd_rx: None,
+            events: None,
+            stop: Arc::new(AtomicBool::new(false)),
+            frame: None,
+            ap: None,
+            tx_log: Vec::new(),
+            decisions: Vec::new(),
+            logged: Vec::new(),
+            decodes: Vec::new(),
+            slots: 0,
+            dropped: 0,
+            dial_hz: 0,
+        }
+    }
+
+    /// Commands come from `rx`, events go to `tx` (both bounded by their creators).
+    pub fn attach(&mut self, rx: Receiver<CmdReq>, tx: SyncSender<Event>) {
+        self.cmd_rx = Some(rx);
+        self.events = Some(tx);
+    }
+
+    pub fn stop_flag(&self) -> Arc<AtomicBool> {
+        self.stop.clone()
+    }
+
+    pub fn now_ns(&self) -> i64 {
+        self.clock.now_ns()
+    }
+
+    pub fn dropped(&self) -> u32 {
+        self.dropped
+    }
+
+    fn send(&mut self, e: Event) {
+        let Some(tx) = &self.events else { return };
+        match tx.try_send(e) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) => self.dropped = self.dropped.saturating_add(1),
+            Err(TrySendError::Disconnected(_)) => {}
+        }
+    }
+
+    fn status(&self) -> StatusOwned {
+        let q = self.session.snapshot();
+        StatusOwned {
+            utc_s: (self.clock.now_ns() / 1_000_000_000).rem_euclid(86_400) as u32,
+            dial_hz: self.dial_hz,
+            source: self.air.name(),
+            proto: "ft8",
+            slots: self.slots,
+            dropped: self.dropped,
+            armed: self.session.armed() > 0,
+            role: q.role,
+            phase: q.phase,
+            partner: q.partner.to_string(),
+            next_tx: q.next_tx.to_string(),
+            logged: q.logged,
+            target: q.target,
+            armed_left: q.armed_left,
+        }
+    }
+
+    fn publish_status(&mut self) {
+        let s = self.status();
+        self.send(Event::Status(s));
+    }
+
+    /// A line from the operator: the session's, or a setting.
+    pub fn command(&mut self, line: &str) -> Result<String, String> {
+        let now_s = self.clock.now_ns().div_euclid(1_000_000_000);
+        let r = match self.session.command(line, now_s, packs) {
+            Some(Ok(effect)) => {
+                if matches!(effect, Effect::Abort | Effect::Stop) {
+                    // no frame waits, and the one on the air (if any) is dropped
+                    self.frame = None;
+                    if let Some(t) = self.tx_log.last_mut()
+                        && t.slot_s == now_s - now_s.rem_euclid(15)
+                    {
+                        t.aborted = true;
+                    }
+                }
+                if matches!(effect, Effect::Stop) {
+                    self.ap = None;
+                }
+                Ok("ok".to_string())
+            }
+            Some(Err(e)) => Err(e.to_string()),
+            None => self.setting(line),
+        };
+        self.publish_status();
+        r
+    }
+
+    /// The settings lines this build has: `show`, `dial`, `proto ft8`. The rest are the Pico's (`rp2350-wifi/src/config.rs`): a radio's address, a SpyServer, the AP's blind rung.
+    fn setting(&mut self, line: &str) -> Result<String, String> {
+        let (cmd, arg) = line
+            .trim()
+            .split_once(' ')
+            .map_or((line.trim(), ""), |(c, a)| (c, a.trim()));
+        match cmd {
+            "show" | "" => Ok("ok".into()),
+            "dial" => {
+                self.dial_hz = arg
+                    .parse()
+                    .map_err(|_| "dial: Hz, e.g. dial 7041000".to_string())?;
+                Ok("ok".into())
+            }
+            "proto" if arg == "ft8" => Ok("ok".into()),
+            "proto" => Err("proto: this build runs FT8 only".into()),
+            _ => Err(format!("{cmd}: not on this build")),
+        }
+    }
+
+    fn drain_commands(&mut self) {
+        while let Some(req) = self.cmd_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            let r = self.command(&req.line);
+            let _ = req.reply.try_send(r);
+        }
+    }
+
+    /// Rows from a step: remembered, handed to the session, shown.
+    fn rows(&mut self, slot_s: i64, step: &Step, to_pool: bool) {
+        for r in &step.rows {
+            self.session
+                .decoded(slot_s, &r.text, r.snr_db, r.freq_hz, r.dt_sec, to_pool);
+            self.decodes.push((slot_s, r.text.clone()));
+            let row = web_ui::Row::new(
+                slot_s.rem_euclid(86_400) as u32,
+                r.snr_db.round().clamp(-50.0, 49.0) as i8,
+                (r.dt_sec * 100.0).round().clamp(-32_768.0, 32_767.0) as i16,
+                r.freq_hz.round().clamp(0.0, 65_535.0) as u16,
+                r.place != "emit",
+                &r.text,
+            );
+            self.send(Event::Row(row));
+        }
+    }
+
+    /// The decisions for the slot after `slot_s`, if it is ours.
+    fn decide(&mut self, slot_s: i64) {
+        match self
+            .session
+            .slot_done(slot_s, self.clock.now_ns(), BUFFER_NS, RATE)
+        {
+            Slot::None => {}
+            Slot::TooLate(t) => {
+                eprintln!("qso: the decision for slot {t} came too late: nothing sent")
+            }
+            Slot::Decided(o) => self.apply(o),
+        }
+        self.publish_status();
+    }
+
+    fn apply(&mut self, o: Outcome) {
+        if let Some((msg, cfg)) = &o.tx {
+            let text = msg.text(cfg).to_string();
+            let keyed = o.armed_left.is_some();
+            self.decisions.push(Decision {
+                slot_s: o.tx_slot,
+                text: text.clone(),
+                keyed,
+            });
+            if keyed {
+                self.frame = Some((o.tx_slot, text));
+            }
+        }
+        if let Some(l) = o.logged {
+            self.logged.push(l);
+        }
+        // the decoder's QSO context: the partner and what they are expected to send, in their slots (the other parity)
+        let par = 1 - self.session.tx_parity();
+        self.ap = o.ctx.and_then(|(my, his, stage, f, dt)| {
+            let stage = match stage {
+                PartnerStage::Calling => ApStage::Calling,
+                PartnerStage::Replying => ApStage::Replying,
+                PartnerStage::Rogers => ApStage::Rogers,
+                PartnerStage::Signoff => ApStage::Signoff,
+            };
+            Some((
+                ApContext::new(my.as_str(), his.as_str(), stage, f, dt)?,
+                par,
+            ))
+        });
+    }
+
+    /// One slot, from its boundary to its end.
+    pub fn step_slot(&mut self, slot_s: i64) {
+        let t0 = slot_s * 1_000_000_000;
+        self.clock.wait_until(t0);
+        self.drain_commands();
+        if let Some((_, text)) = self.frame.take_if(|(s, _)| *s == slot_s) {
+            // our transmission: the slot's audio is our own, nothing is decoded. Time passes in chunks so a Halt is seen.
+            self.tx_log.push(TxRecord {
+                slot_s,
+                text: text.clone(),
+                aborted: false,
+            });
+            self.air.transmitted(slot_s, &text);
+            for i in 1..=(15 * 10) {
+                self.clock.wait_until(t0 + i * CHUNK_NS);
+                self.drain_commands();
+            }
+        } else {
+            self.receive(slot_s);
+        }
+        self.air.slot_over(slot_s);
+        self.slots += 1;
+        self.publish_status();
+    }
+
+    fn receive(&mut self, slot_s: i64) {
+        let t0 = slot_s * 1_000_000_000;
+        let audio = self.air.slot(slot_s);
+        let peak = audio.iter().map(|&s| (s as i32).abs()).max().unwrap_or(0);
+        let qso = self
+            .ap
+            .as_ref()
+            .filter(|(_, par)| *par == (slot_s.div_euclid(15).rem_euclid(2)) as u8)
+            .map(|(c, _)| *c);
+        if let Err(e) = self.stream.open(peak, false, false, qso) {
+            eprintln!("slot {slot_s}: open: {e}");
+            return;
+        }
+        let (mut emitted, mut sicced) = (false, false);
+        for (i, chunk) in audio.chunks(CHUNK).enumerate() {
+            let t = t0 + (i as i64 + 1) * CHUNK_NS;
+            self.clock.wait_until(t);
+            self.drain_commands();
+            let st = match self.stream.feed(chunk.to_vec()) {
+                Ok(st) => st,
+                Err(e) => {
+                    eprintln!("slot {slot_s}: feed: {e}");
+                    return;
+                }
+            };
+            if !emitted && st.filled_rows >= EMIT_ROWS {
+                emitted = true;
+                match self.stream.emit() {
+                    Ok(step) => self.rows(slot_s, &step, true),
+                    Err(e) => eprintln!("slot {slot_s}: emit: {e}"),
+                }
+                self.decide(slot_s);
+            }
+            if emitted && !sicced && t - t0 >= SIC_AT_NS {
+                sicced = true;
+                match self.stream.sic(true) {
+                    Ok(step) => self.rows(slot_s, &step, true),
+                    Err(e) => eprintln!("slot {slot_s}: sic: {e}"),
+                }
+            }
+        }
+        match self.stream.finish() {
+            Ok(step) => self.rows(slot_s, &step, true),
+            Err(e) => eprintln!("slot {slot_s}: finish: {e}"),
+        }
+        self.decide(slot_s);
+    }
+
+    /// `n` slots from `first_slot` (UTC seconds of a boundary), or until the stop flag when `n` is `None`.
+    pub fn run(&mut self, first_slot: i64, n: Option<usize>) {
+        let mut s = first_slot;
+        let mut done = 0;
+        while !self.stop.load(Ordering::Relaxed) && n.is_none_or(|n| done < n) {
+            self.step_slot(s);
+            s += 15;
+            done += 1;
+        }
+    }
+}

@@ -1,0 +1,17 @@
+[package]
+name        = "mfsk-portable"
+version     = "0.1.0"
+rust-version.workspace = true
+edition     = "2024"
+license     = "GPL-3.0-only"
+publish     = false
+description = "The Pi Zero 2 W's activation app, run on the host first: the cells flow, the QSO machines of mfsk-app-shared and a web UI. docs/notes/ZERO2W_WEB_UI.md."
+
+[dependencies]
+mfsk-core  = { path = "../../mfsk-core", features = ["std", "ft8", "ft4"] }
+mfsk-serve = { path = "../serve" }
+# the shared QSO / web modules, compiled from their one source (`#[path]`) by the host harness: the same files the boards build
+mfsk-app-shared-hosttest = { path = "../../hosttest/mfsk-app-shared" }
+
+[dev-dependencies]
+serde_json = "1"

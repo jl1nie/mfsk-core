@@ -7,6 +7,8 @@ members  = [
     "apps/sdr-io", "apps/skimmer/core", "apps/skimmer/cli",
     # `mfsk-serve`: a resident decode/encode process speaking JSON lines (#760).
     "apps/serve",
+    # `mfsk-portable`: the Pi Zero 2 W's SOTA / POTA activation app (decode + the QSO machines + a web UI), run on the host first (docs/notes/ZERO2W_WEB_UI.md).
+    "apps/portable",
 ]
 # `embedded-poc/*` are stand-alone Cargo projects targeting embedded
 # MCUs (ESP32-S3, RP2350, …) with their own toolchain (`+esp` for

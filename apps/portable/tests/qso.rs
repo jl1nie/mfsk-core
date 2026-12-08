@@ -1,0 +1,181 @@
+//! `mfsk-portable`, closed loop: our QSO machines against the other station's, through the library's encoder, noise and the cells flow's real decode.
+//!
+//! Virtual time, a seeded noise floor: nothing here reads a clock. These decode for real, so run them with `--release`
+//! (`cargo test -p mfsk-portable --release`); in a debug build each slot takes many seconds.
+use std::sync::OnceLock;
+use std::sync::mpsc::sync_channel;
+
+use mfsk_app_shared_hosttest::session::Logged;
+use mfsk_app_shared_hosttest::web_ui::QsoRole;
+use mfsk_portable::air::{Far, SimAir};
+use mfsk_portable::clock::VirtualClock;
+use mfsk_portable::engine::{Engine, TxRecord};
+use mfsk_portable::server::Hub;
+
+/// 2026-12-08 12:00:00 UTC; a multiple of 30 s, so its slot is parity 0. The far station transmits in parity 0, we in parity 1.
+const START: i64 = 1_796_731_200;
+
+fn engine(far: Far, snr: f64) -> Engine {
+    Engine::new(
+        Box::new(VirtualClock::new(START * 1_000_000_000)),
+        Box::new(SimAir::new(1, snr, far)),
+    )
+}
+
+fn run(e: &mut Engine, from: i64, slots: usize) {
+    for i in 0..slots as i64 {
+        e.step_slot(from + 15 * i);
+    }
+}
+
+fn send(e: &mut Engine, line: &str) {
+    e.command(line)
+        .unwrap_or_else(|err| panic!("{line}: {err}"));
+}
+
+fn texts(e: &Engine) -> Vec<String> {
+    e.tx_log.iter().map(|t| t.text.clone()).collect()
+}
+
+/// A CQ answered by a station that calls, runs to RR73 and 73: the one run both the closed-loop test and the stalled-client test judge.
+fn cq_run() -> (Vec<TxRecord>, Vec<Logged>) {
+    let mut e = engine(Far::hunter("W1AW", "FN31", 0, 1_000.0), -10.0);
+    send(&mut e, "me JL1NIE/P PM95");
+    send(&mut e, "cq 1");
+    send(&mut e, "arm 40");
+    run(&mut e, START, 12);
+    (e.tx_log.clone(), e.logged.clone())
+}
+
+fn baseline() -> &'static (Vec<TxRecord>, Vec<Logged>) {
+    static B: OnceLock<(Vec<TxRecord>, Vec<Logged>)> = OnceLock::new();
+    B.get_or_init(cq_run)
+}
+
+#[test]
+fn a_cq_is_answered_and_logged_at_minus_10_db() {
+    let (tx, logged) = baseline();
+    let t: Vec<&str> = tx.iter().map(|t| t.text.as_str()).collect();
+    assert_eq!(t[0], "CQ JL1NIE/P PM95");
+    assert!(t[1].starts_with("W1AW JL1NIE/P -"), "the report: {t:?}");
+    assert_eq!(t[2], "W1AW JL1NIE/P RR73", "{t:?}");
+    assert_eq!(logged.len(), 1, "one contact, logged once: {logged:?}");
+    let l = &logged[0];
+    assert!(l.sent, "armed: the RR73 went out");
+    assert_eq!(l.rec.call.as_str(), "W1AW");
+    assert_eq!(l.by, QsoRole::Cq);
+    assert!(l.rec.rst_rcvd.is_some(), "their report reached us");
+    // the whole exchange within six of our transmissions
+    assert!(tx.len() >= 3 && tx.iter().position(|t| t.text.ends_with("RR73")).unwrap() < 6);
+}
+
+#[test]
+fn a_called_station_is_worked_to_the_log() {
+    let mut e = engine(Far::cq("W1AW", "FN31", 0, 1_000.0), -10.0);
+    send(&mut e, "me JL1NIE/P PM95");
+    send(&mut e, "arm 40");
+    // the far station calls CQ in its slots; four slots are enough for it to be heard
+    run(&mut e, START, 4);
+    assert!(
+        e.decodes.iter().any(|(_, t)| t.starts_with("CQ W1AW")),
+        "the far CQ was not decoded: {:?}",
+        e.decodes
+    );
+    send(&mut e, "call W1AW");
+    run(&mut e, START + 15 * 4, 8);
+    let t = texts(&e);
+    assert!(t[0].starts_with("W1AW JL1NIE/P PM95"), "Tx1: {t:?}");
+    assert_eq!(e.logged.len(), 1, "{t:?} {:?}", e.decodes);
+    assert_eq!(e.logged[0].rec.call.as_str(), "W1AW");
+    assert_eq!(e.logged[0].by, QsoRole::Call);
+}
+
+/// The precision guard (principle 5): a CQ with nobody answering, on a pure noise floor, decodes nothing, logs nothing and sends nothing but its CQ.
+#[test]
+fn noise_only_logs_nothing() {
+    let mut e = engine(Far::silent(), -10.0);
+    send(&mut e, "me JL1NIE/P PM95");
+    send(&mut e, "cq 1");
+    send(&mut e, "arm 40");
+    run(&mut e, START, 20);
+    assert!(e.decodes.is_empty(), "phantom decodes: {:?}", e.decodes);
+    assert!(e.logged.is_empty());
+    assert!(
+        !e.tx_log.is_empty() && e.tx_log.iter().all(|t| t.text == "CQ JL1NIE/P PM95"),
+        "{:?}",
+        texts(&e)
+    );
+}
+
+/// Halt in the middle of a contact: after `disarm`, no frame is keyed for any later slot.
+#[test]
+fn halt_mid_contact_keys_nothing_more() {
+    let mut e = engine(Far::hunter("W1AW", "FN31", 0, 1_000.0), -10.0);
+    send(&mut e, "me JL1NIE/P PM95");
+    send(&mut e, "cq 1");
+    send(&mut e, "arm 40");
+    // our CQ in slot 1 (START+15), the far call in START+30, our report goes out in START+45
+    run(&mut e, START, 4);
+    assert!(
+        e.tx_log.len() >= 2 && e.tx_log[1].text.starts_with("W1AW JL1NIE/P -"),
+        "{:?}",
+        texts(&e)
+    );
+    let sent = e.tx_log.len();
+    send(&mut e, "disarm");
+    run(&mut e, START + 15 * 4, 8);
+    assert_eq!(
+        e.tx_log.len(),
+        sent,
+        "something was keyed after disarm: {:?}",
+        texts(&e)
+    );
+    // The far station had already answered our report (R-report) before the halt, so the unarmed machine goes on to decide RR73 and logs the contact: the closing message was
+    // never sent. That is `qso.rs`'s dry-run behaviour, kept; `sent` is how a log writer tells these apart (`ZERO2W_WEB_UI.md`, scenario table).
+    assert!(
+        e.logged.iter().all(|l| !l.sent),
+        "a contact logged after the halt claims its RR73 went out: {:?}",
+        e.logged.iter().map(|l| l.sent).collect::<Vec<_>>()
+    );
+}
+
+/// A phone that has stopped reading is dropped by the publisher and does not move the slot path: the same run with a stalled subscriber and a full event queue sends and
+/// logs exactly what the run without any display did.
+#[test]
+fn a_stalled_display_does_not_move_the_decisions() {
+    // run on a thread with a deadline: a slot path that waited on the display would hang, and a hang must be a failure
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (hub, events) = Hub::spawn();
+        // a subscriber with room for one message that never reads
+        let (_first, _rx) = hub.subscribe(0, 1);
+        let mut e = engine(Far::hunter("W1AW", "FN31", 0, 1_000.0), -10.0);
+        let (_cmd_tx, cmd_rx) = sync_channel(4);
+        e.attach(cmd_rx, events);
+        send(&mut e, "me JL1NIE/P PM95");
+        send(&mut e, "cq 1");
+        send(&mut e, "arm 40");
+        run(&mut e, START, 12);
+        // give the publisher a moment to drain, then: the stalled subscriber was dropped, not waited for
+        for _ in 0..100 {
+            if hub.subscribers() == 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let _ = done_tx.send((
+            e.tx_log.clone(),
+            e.logged.len(),
+            hub.subscribers(),
+            hub.dropped_clients(),
+        ));
+    });
+    let (tx_log, logged, subs, dropped) = done_rx
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the slot path waited on a display that was not reading");
+    let (base_tx, base_logged) = baseline();
+    assert_eq!(&tx_log, base_tx);
+    assert_eq!(logged, base_logged.len());
+    assert_eq!(subs, 0);
+    assert!(dropped >= 1);
+}
