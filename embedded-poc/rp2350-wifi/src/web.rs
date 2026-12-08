@@ -129,8 +129,8 @@ fn authorised(request: &[u8]) -> bool {
     web_ui::basic_credentials(request).is_some_and(|b64| web_ui::credentials_match(b64, crate::icom::USER, crate::icom::PASS))
 }
 
-/// The page's status block, from what the firmware already keeps.
-fn status<'a>() -> Status<'a> {
+/// The page's status block, from what the firmware already keeps; `q` is the QSO machines' snapshot (`qso::snapshot`, taken once per answer).
+fn status<'a>(q: &'a crate::qso::QsoCopy) -> Status<'a> {
     let cfg = crate::config::get();
     Status {
         utc_s: (crate::ft8::utc_now_ns() / 1_000_000_000).rem_euclid(86_400) as u32,
@@ -147,8 +147,7 @@ fn status<'a>() -> Status<'a> {
         dropped: DROPPED.load(Ordering::Relaxed),
         heap_kb: crate::ft8::heap_kb() as u32,
         armed: crate::qso::armed(),
-        // the QSO machines' own state arrives with `session.rs` (the next commit); until then the page shows no machine
-        qso: web_ui::QsoStatus::OFF,
+        qso: q.status(),
     }
 }
 
@@ -178,7 +177,8 @@ async fn serve(s: &mut TcpSocket<'_>, req: &mut [u8], out: &mut [u8]) {
                 return;
             }
             // the status is read once: the pieces that carry it are one snapshot
-            let st = status();
+            let q = crate::qso::snapshot();
+            let st = status(&q);
             let pieces: [&dyn Fn(&mut BufW) -> fmt::Result; 4] = [
                 &|w| web_ui::state_head(w, &st, total),
                 &|w| web_ui::state_qso(w, &st.qso),

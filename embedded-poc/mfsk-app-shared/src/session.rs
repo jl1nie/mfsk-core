@@ -186,7 +186,8 @@ impl Session {
         self.stations.iter().find(|s| s.call.as_str() == call)
     }
 
-    fn partner_expectation(&self) -> Option<(&str, PartnerStage)> {
+    /// The partner being worked and what they are expected to send next (the decoder's AP aims at it).
+    pub fn partner_expectation(&self) -> Option<(&str, PartnerStage)> {
         match &self.role {
             Role::Off => None,
             Role::Cq(a) => a.partner_expectation(),

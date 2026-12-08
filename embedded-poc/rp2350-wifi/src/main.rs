@@ -34,6 +34,10 @@ mod hunter;
 #[path = "../../mfsk-app-shared/src/tx_plan.rs"]
 #[allow(dead_code)]
 mod tx_plan;
+// the QSO machines of one station as one value (the logic `qso.rs` used to hold): pure, host-tested, and run by the Zero 2 W's `apps/portable` too
+#[path = "../../mfsk-app-shared/src/session.rs"]
+#[allow(dead_code)]
+mod session;
 // the web UI's parser, ring and JSON: pure `core`, tested on the host (`hosttest/mfsk-app-shared/tests/web_ui.rs`) and measured under QEMU (`rp2350-qemu`)
 #[path = "../../mfsk-app-shared/src/web_ui.rs"]
 #[allow(dead_code)]
