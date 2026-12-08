@@ -7,7 +7,7 @@ use std::sync::mpsc::sync_channel;
 
 use mfsk_app_shared_hosttest::session::Logged;
 use mfsk_app_shared_hosttest::web_ui::QsoRole;
-use mfsk_portable::air::{Far, SimAir};
+use mfsk_portable::air::{Air, Far, Proto, SimAir};
 use mfsk_portable::clock::VirtualClock;
 use mfsk_portable::engine::{Engine, TxRecord};
 use mfsk_portable::server::Hub;
@@ -480,4 +480,157 @@ fn proto_is_switched_only_when_nothing_runs_and_only_where_the_source_has_it() {
             .contains("FT8 slots only")
     );
     assert_eq!(w.proto(), mfsk_portable::air::Proto::Ft8);
+}
+
+/// A simulated far station seen as a radio: `live` (the audio is read in chunks, the slot's peak is not known beforehand), and the calls a transmitter gets are recorded.
+struct AsRadio {
+    inner: SimAir,
+    slot: Vec<i16>,
+    at: usize,
+    calls: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+impl Air for AsRadio {
+    fn slot(&mut self, _: i64) -> Vec<i16> {
+        Vec::new()
+    }
+    fn live(&self) -> bool {
+        true
+    }
+    fn chunk(&mut self, slot_ms: i64, n: usize) -> Vec<i16> {
+        if self.at == 0 || self.at >= self.slot.len() {
+            self.slot = self.inner.slot(slot_ms);
+            self.at = 0;
+        }
+        let c = self.slot[self.at..(self.at + n).min(self.slot.len())].to_vec();
+        self.at += n;
+        c
+    }
+    fn tx_start(&mut self, slot_ms: i64, text: &str, proto: Proto, hz: f32) -> Result<(), String> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("start {slot_ms} {proto:?} {hz:.0} {text}"));
+        Ok(())
+    }
+    fn tx_abort(&mut self) {
+        self.calls.lock().unwrap().push("abort".into());
+    }
+    fn set_dial(&mut self, hz: u32) -> Result<(), String> {
+        self.calls.lock().unwrap().push(format!("dial {hz}"));
+        Ok(())
+    }
+    fn transmitted(&mut self, slot_ms: i64, text: &str) {
+        self.inner.transmitted(slot_ms, text)
+    }
+    fn slot_over(&mut self, slot_ms: i64) {
+        self.at = 0;
+        self.inner.slot_over(slot_ms)
+    }
+    fn set_proto(&mut self, p: Proto) -> Result<(), String> {
+        self.inner.set_proto(p)
+    }
+    fn name(&self) -> &'static str {
+        "radio"
+    }
+}
+
+fn radio_engine(snr: f64) -> (Engine, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    let calls = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+    let r = AsRadio {
+        inner: SimAir::new(1, snr, Far::hunter("W1AW", "FN31", 0, 1_000.0)),
+        slot: vec![],
+        at: 0,
+        calls: calls.clone(),
+    };
+    let e = Engine::new(
+        Box::new(VirtualClock::new(START * 1_000_000_000)),
+        Box::new(r),
+    );
+    (e, calls)
+}
+
+/// A live source: audio read in chunks and the decoder's gain from the slot before, yet the QSO completes (the first slot of a parity is mis-scaled at worst); the radio is told to key
+/// in our slots only, with our frequency, the dial goes to it first, and a Halt cuts the frame on the air.
+#[test]
+fn a_live_source_completes_a_qso_and_is_keyed_in_our_slots() {
+    let (mut e, calls) = radio_engine(-10.0);
+    send(&mut e, "dial 7074000");
+    send(&mut e, "me JL1NIE/P PM95");
+    send(&mut e, "cq 1");
+    send(&mut e, "arm 40");
+    run(&mut e, START, 8);
+    let t = texts(&e);
+    assert_eq!(t[0], "CQ JL1NIE/P PM95");
+    assert_eq!(e.logged.len(), 1, "{t:?}");
+    let c = calls.lock().unwrap().clone();
+    assert_eq!(c[0], "dial 7074000", "the radio is told first");
+    let starts: Vec<&String> = c.iter().filter(|l| l.starts_with("start")).collect();
+    assert_eq!(starts.len(), e.tx_log.len(), "{c:?}");
+    assert!(
+        starts[0].contains("Ft8") && starts[0].ends_with("CQ JL1NIE/P PM95"),
+        "{starts:?}"
+    );
+    for (s, x) in starts.iter().zip(&e.tx_log) {
+        assert!(s.contains(&format!("start {} ", x.slot_ms)), "{s} {x:?}");
+        assert_eq!((x.slot_ms - START * 1000) % 30_000, 15_000, "our parity");
+    }
+    // Halt mid-frame: the radio is told to stop
+    send(&mut e, "cq 1");
+    let before = calls.lock().unwrap().len();
+    send(&mut e, "disarm");
+    assert!(
+        calls.lock().unwrap()[before..].iter().any(|l| l == "abort"),
+        "{:?}",
+        calls.lock().unwrap()
+    );
+}
+
+/// A refused frame (the radio would not key) is not counted as heard by anyone and says so in the log: it is marked aborted.
+#[test]
+fn a_frame_the_radio_refused_is_marked_not_sent() {
+    struct Refuse(AsRadio);
+    impl Air for Refuse {
+        fn slot(&mut self, s: i64) -> Vec<i16> {
+            self.0.slot(s)
+        }
+        fn live(&self) -> bool {
+            true
+        }
+        fn chunk(&mut self, s: i64, n: usize) -> Vec<i16> {
+            self.0.chunk(s, n)
+        }
+        fn tx_start(&mut self, _: i64, _: &str, _: Proto, _: f32) -> Result<(), String> {
+            Err("PTT on: no answer".into())
+        }
+        fn slot_over(&mut self, s: i64) {
+            self.0.slot_over(s)
+        }
+        fn transmitted(&mut self, s: i64, t: &str) {
+            self.0.transmitted(s, t)
+        }
+        fn name(&self) -> &'static str {
+            "radio"
+        }
+    }
+    let calls = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+    let inner = AsRadio {
+        inner: SimAir::new(1, -10.0, Far::hunter("W1AW", "FN31", 0, 1_000.0)),
+        slot: vec![],
+        at: 0,
+        calls,
+    };
+    let mut e = Engine::new(
+        Box::new(VirtualClock::new(START * 1_000_000_000)),
+        Box::new(Refuse(inner)),
+    );
+    send(&mut e, "me JL1NIE/P PM95");
+    send(&mut e, "cq 1");
+    send(&mut e, "arm 40");
+    run(&mut e, START, 8);
+    assert!(
+        !e.tx_log.is_empty() && e.tx_log.iter().all(|t| t.aborted),
+        "{:?}",
+        e.tx_log
+    );
+    assert!(e.logged.is_empty(), "the far station never heard us");
 }

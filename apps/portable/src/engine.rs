@@ -27,6 +27,8 @@ use crate::logbook::Logbook;
 /// The audio of 100 ms.
 const CHUNK: usize = RATE as usize / 10;
 const CHUNK_NS: i64 = 100_000_000;
+/// The gain's start for a live source before any slot of that parity has been heard: a typical SSB audio peak (an assumption; the first slot of each parity may be mis-scaled).
+const LIVE_PEAK_FIRST: i32 = 3_000;
 /// The SIC starts this long into the slot (`PROFILES.md` section 0: 14.0 s on the Zero 2 W).
 const SIC_AT_NS: i64 = 14_000_000_000;
 /// FT4's early emit and SIC, from the slot's start.
@@ -153,6 +155,8 @@ pub struct Engine {
     log: Option<Logbook>,
     /// FT8 or FT4: the slot's length, the decoder's flow, the messages' encoder.
     proto: Proto,
+    /// A live source's slot is not there to take the peak of: the last slot of the same parity's peak sets the decoder's gain (the board's way, `PROFILES.md`).
+    live_peak: [i32; 2],
 }
 
 fn packs(call: &str, grid: &str) -> bool {
@@ -181,6 +185,7 @@ impl Engine {
             dial_hz: 0,
             log: None,
             proto: Proto::Ft8,
+            live_peak: [LIVE_PEAK_FIRST; 2],
         }
     }
 
@@ -263,6 +268,7 @@ impl Engine {
                 if matches!(effect, Effect::Abort | Effect::Stop) {
                     // no frame waits, and the one on the air (if any) is dropped
                     self.frame = None;
+                    self.air.tx_abort();
                     if let Some(t) = self.tx_log.last_mut()
                         && t.slot_ms == now_ms - now_ms.rem_euclid(period_ms)
                     {
@@ -296,9 +302,12 @@ impl Engine {
         match cmd {
             "show" | "" => Ok("ok".into()),
             "dial" => {
-                self.dial_hz = arg
+                let hz: u32 = arg
                     .parse()
                     .map_err(|_| "dial: Hz, e.g. dial 7041000".to_string())?;
+                // a radio is told first: the displayed dial is the radio's, not what was asked
+                self.air.set_dial(hz)?;
+                self.dial_hz = hz;
                 Ok("ok".into())
             }
             "proto" => {
@@ -460,6 +469,16 @@ impl Engine {
                 text: text.clone(),
                 aborted: false,
             });
+            // a radio keys and plays now; the simulation hears us at the slot's end (`transmitted`)
+            if let Err(e) = self
+                .air
+                .tx_start(slot_ms, &text, self.proto, self.session.txdf())
+            {
+                eprintln!("slot {slot_ms}: not sent: {e}");
+                if let Some(t) = self.tx_log.last_mut() {
+                    t.aborted = true;
+                }
+            }
             let (dial, df) = (self.dial(), self.session.txdf().round() as i32);
             let (unix, label) = (slot_ms.div_euclid(1000), self.proto.label());
             if let Some(log) = self.log.as_mut() {
@@ -480,6 +499,9 @@ impl Engine {
         } else {
             self.receive(slot_ms);
         }
+        if let Some(e) = self.air.take_error() {
+            eprintln!("slot {slot_ms}: radio: {e}");
+        }
         self.air.slot_over(slot_ms);
         self.slots += 1;
         self.publish_status();
@@ -487,8 +509,24 @@ impl Engine {
 
     fn receive(&mut self, slot_ms: i64) {
         let t0 = slot_ms * 1_000_000;
-        let audio = self.air.slot(slot_ms);
-        let peak = audio.iter().map(|&s| (s as i32).abs()).max().unwrap_or(0);
+        let live = self.air.live();
+        let par = self.proto.timing().parity(slot_ms) as usize;
+        let audio = if live {
+            Vec::new()
+        } else {
+            self.air.slot(slot_ms)
+        };
+        let peak = if live {
+            self.live_peak[par]
+        } else {
+            audio.iter().map(|&s| (s as i32).abs()).max().unwrap_or(0)
+        };
+        let n_chunks = if live {
+            self.proto.slot_samples() / CHUNK
+        } else {
+            audio.len().div_ceil(CHUNK)
+        };
+        let mut seen_peak = 0i32;
         let qso = self
             .ap
             .as_ref()
@@ -505,11 +543,18 @@ impl Engine {
             return;
         }
         let (mut emitted, mut sicced) = (false, false);
-        for (i, chunk) in audio.chunks(CHUNK).enumerate() {
+        for i in 0..n_chunks {
             let t = t0 + (i as i64 + 1) * CHUNK_NS;
-            self.clock.wait_until(t);
+            // a live source arrives with the clock: the read waits for it; a recorded one is paced by the clock
+            let chunk: Vec<i16> = if live {
+                self.air.chunk(slot_ms, CHUNK)
+            } else {
+                self.clock.wait_until(t);
+                audio[i * CHUNK..((i + 1) * CHUNK).min(audio.len())].to_vec()
+            };
             self.drain_commands();
-            let st = match self.stream.feed(chunk.to_vec()) {
+            seen_peak = seen_peak.max(chunk.iter().map(|&s| (s as i32).abs()).max().unwrap_or(0));
+            let st = match self.stream.feed(chunk) {
                 Ok(st) => st,
                 Err(e) => {
                     eprintln!("slot {slot_ms}: feed: {e}");
@@ -541,6 +586,9 @@ impl Engine {
         match self.stream.finish() {
             Ok(step) => self.rows(slot_ms, &step, true),
             Err(e) => eprintln!("slot {slot_ms}: finish: {e}"),
+        }
+        if live && seen_peak > 0 {
+            self.live_peak[par] = seen_peak;
         }
         self.decide(slot_ms);
     }

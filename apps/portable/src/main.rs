@@ -39,7 +39,37 @@ fn main() {
     // 2026-12-08 12:00:00 UTC: a fixed start so a run is reproducible
     let start_s: i64 = 1_796_731_200;
 
-    let (air, script): (Box<dyn Air>, Vec<String>) = if let Some(dir) = arg(&args, "--wav") {
+    // a radio: `--radio qdx --serial /dev/serial/by-id/usb-QRP_Labs_QDX_Transceiver-if00 --audio-in plughw:CARD=QDX --audio-out plughw:CARD=QDX --me "JL1NIE/P PM95" [--dial HZ] [--amp 4000]`
+    let radio = arg(&args, "--radio");
+    let (air, script): (Box<dyn Air>, Vec<String>) = if let Some(kind) = &radio {
+        if kind != "qdx" {
+            panic!("--radio qdx (the IC-705 is not in this build), not {kind}");
+        }
+        let need = |n: &str| arg(&args, n).unwrap_or_else(|| panic!("--radio qdx needs {n}"));
+        let line =
+            mfsk_portable::cat::open_serial(&need("--serial")).unwrap_or_else(|e| panic!("{e}"));
+        let mut cat = mfsk_portable::cat::Kenwood::new(line);
+        // the radio's own state first: a QDX that does not answer is found here, not in the first slot
+        let (hz, tx) = cat
+            .info()
+            .unwrap_or_else(|e| panic!("the radio does not answer CAT: {e}"));
+        eprintln!("radio: dial {hz} Hz, transmitting: {tx}");
+        let mut r = mfsk_portable::radio::RadioAir::new(
+            "qdx",
+            &mfsk_portable::audio::Command::arecord(&need("--audio-in")),
+            &mfsk_portable::audio::Command::aplay(&need("--audio-out")),
+            Box::new(cat),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        if let Some(a) = arg(&args, "--amp").and_then(|a| a.parse().ok()) {
+            r = r.with_amplitude(a);
+        }
+        let mut script = vec![format!("me {}", need("--me"))];
+        if let Some(d) = arg(&args, "--dial") {
+            script.push(format!("dial {d}"));
+        }
+        (Box::new(r), script)
+    } else if let Some(dir) = arg(&args, "--wav") {
         (
             Box::new(
                 WavAir::from_dir(std::path::Path::new(&dir))
@@ -70,6 +100,7 @@ fn main() {
         }
     };
     let clock: Box<dyn Clock> = match (&http, speed) {
+        _ if radio.is_some() => Box::new(PacedClock::utc(1.0)),
         (_, Some(s)) => Box::new(PacedClock::from(start_s * 1_000_000_000, s)),
         (Some(_), None) => Box::new(PacedClock::from(start_s * 1_000_000_000, 1.0)),
         (None, None) => Box::new(VirtualClock::new(start_s * 1_000_000_000)),
@@ -104,11 +135,19 @@ fn main() {
         println!("> {l}: {:?}", engine.command(l));
     }
     let calling = arg(&args, "--sim").as_deref() == Some("call");
-    let n = slots.unwrap_or(40);
+    // a radio runs until it is stopped; a simulation for 40 slots unless told
+    let n = slots.unwrap_or(if radio.is_some() { usize::MAX } else { 40 });
     let period_ms = engine.proto().timing().period_ms;
     // the far station's CQ must be in the decodes first: 60 s in, as the FT8 slot 4 is
     let call_at = 60_000 / period_ms;
     let mut s = start_s * 1000;
+    if radio.is_some() {
+        // the next slot boundary at least 2 s away (the sound card's stream and the first CAT answers are up by then)
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
+        s = (now_ms + 2_000).div_euclid(period_ms) * period_ms + period_ms;
+    }
     for i in 0..n {
         let before = engine.decodes.len();
         engine.step_slot(s);

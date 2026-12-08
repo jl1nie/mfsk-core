@@ -78,8 +78,42 @@ impl Proto {
 const FRAME_START: usize = RATE as usize / 2;
 
 pub trait Air: Send {
-    /// The slot's 8 kHz audio, from the slot's boundary.
+    /// The slot's 8 kHz audio, from the slot's boundary. A source that is not [`Air::live`] makes the whole slot at once; a live one is read by [`Air::chunk`] as it arrives.
     fn slot(&mut self, slot_ms: i64) -> Vec<i16>;
+    /// A live source (a radio's audio): its slot is not there to be taken whole, the audio arrives with the clock. [`Air::chunk`] is read instead of [`Air::slot`], and the
+    /// decoder's gain comes from the last slot of the same parity, not from this slot's peak.
+    fn live(&self) -> bool {
+        false
+    }
+    /// Live only: the next `n` samples of the slot starting at `slot_ms` (8 kHz), waiting for them; fewer, or silence, if the source stalled (the engine counts it).
+    fn chunk(&mut self, _slot_ms: i64, _n: usize) -> Vec<i16> {
+        Vec::new()
+    }
+    /// A radio: the frame for `text` in the slot at `slot_ms` is to go on the air now (the engine calls it at the slot's start): synthesised at `hz`, keyed, played. `Err` is shown
+    /// and the frame is dropped. A source with no transmitter (the simulation hears us through [`Air::transmitted`]) does nothing.
+    fn tx_start(
+        &mut self,
+        _slot_ms: i64,
+        _text: &str,
+        _proto: Proto,
+        _hz: f32,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+    /// The last transmit error of a source with a transmitter (PTT refused, the card stopped), once.
+    fn take_error(&mut self) -> Option<String> {
+        None
+    }
+    /// Cut the frame on the air: the key is released and the audio dropped.
+    fn tx_abort(&mut self) {}
+    /// Set the radio's dial frequency (Hz). A source with no radio accepts it and does nothing.
+    fn set_dial(&mut self, _hz: u32) -> Result<(), String> {
+        Ok(())
+    }
+    /// The radio's dial frequency, if it can be read.
+    fn dial(&mut self) -> Option<u32> {
+        None
+    }
     /// We transmitted `text` in slot `slot_ms` (what the air hears of us).
     fn transmitted(&mut self, _slot_ms: i64, _text: &str) {}
     /// Slot `slot_ms` is over: whoever is on the air decides what to send next.

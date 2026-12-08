@@ -3,7 +3,10 @@
 //! (`docs/notes/ZERO2W_WEB_UI.md`). The decoder is `mfsk-serve`'s slot flow, the QSO machines and the web wire are `mfsk-app-shared`'s (the Pico's, from the same source files).
 
 pub mod air;
+pub mod audio;
+pub mod cat;
 pub mod clock;
 pub mod engine;
 pub mod logbook;
+pub mod radio;
 pub mod server;
