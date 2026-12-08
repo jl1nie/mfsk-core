@@ -17,7 +17,7 @@ contacts. The CQ-side machine already exists as pure code: `embedded-poc/mfsk-ap
 | | |
 |---|---|
 | terminals | a phone's browser, and an HDMI touch panel (Tauri or a kiosk browser). **Touch only**: no keyboard or mouse assumed. Responsive where possible. |
-| main actions, in order | 1 CQ start/stop and the answer to callers (the `activator.rs` machine runs the sequence); 2 TX halt / intervention (a Halt control always in the same place; manual message pick); 3 frequency and mode (the `freq_presets` list) |
+| main actions, in order | 1 CQ start/stop and the answer to callers (the `activator.rs` machine runs the sequence); 2 TX halt / intervention (a Halt control always in the same place; manual message pick); 3 frequency and mode (the `freq_presets` list); **4 calling another activator's CQ from the heard list (added 2026-12-08), then back to CQ** |
 | environment | readable in direct sun (high contrast, large type, light/dark, never colour alone); one hand or gloves (large targets, a confirmation or long press on anything that keys, main controls low on the screen); **works offline** (every asset ships on the board, no CDN) |
 | receive list | plain. **No** new-DXCC / unworked highlighting. |
 | log | stored on the SD card; **downloaded from a phone** through the page. ADIF and ALL.TXT. |
@@ -47,7 +47,8 @@ Still open: how the log splits across UTC days for a POTA upload (read the uploa
 | CQ-side QSO machine | `mfsk-app-shared/src/activator.rs` (`Activator::decide`, pure) |
 | ADIF with SOTA / POTA refs | `adif.rs` (`my_sota_ref`, `my_pota_ref`) |
 | ALL.TXT | `all_txt.rs` |
-| heard list, TX planning | `heard_queue.rs`, `tx_plan.rs`, `hunter.rs` |
+| heard list, TX planning | `heard_queue.rs`, `tx_plan.rs` |
+| calling a station's CQ (the caller's side) | `hunter.rs` (`Hunter::call`, `decide`: WSJT-X `DecodedMessageReaction.cpp`'s table, the other half of `activator.rs`; one target at a time) |
 | frequency presets | `freq_presets.rs` |
 | web protocol (Pico) | `web_ui.rs`: `no_std`, no `alloc`; `GET /state.json` (status + 24 rows), `POST /cmd` (a settings line), Basic auth for every command but the two reads |
 | LCD waterfall | `ui/waterfall.rs` |
@@ -61,7 +62,7 @@ A rich touch UI cannot be the same file. So the earlier idea of "one front end f
 1. **Backend shape on the Zero 2 W.** A std process (the `live_cells` decode path + the shared pure modules) that serves the page and the state. Does it reuse
    `web_ui.rs` (the parser and `state.json`), or a std HTTP stack? Decided by whether `web_ui.rs`'s `Request` / `Status` fit a std server without a fork (no code
    clones, memory: `feedback_no_code_clones`).
-2. **Push or poll.** The Pico polls every 2 s. A 15 s FT8 slot with TX state wants push (SSE / WebSocket) for Halt feedback. Measure the latency a poll adds to "TX is off".
+2. **Push or poll.** Closed in 4b: deltas by sequence number, polling only as the fallback.
 3. **Tauri against the slot budget.** WebKitGTK on 512 MB and 4 A53 next to a decode that already takes one core (`FT8_REPLY_TIMELINE.md` sections 6-8). Measured on the board
    with the decode running, comparing a Tauri window with a kiosk browser; the decode's finish time against the reply deadline is the number. Not asserted.
 4. **Waterfall transport.** Off by default; when on, what leaves the Zero 2 W (a column per slot or a stream) and what it costs the decode. Measured, off and on.
@@ -70,7 +71,65 @@ A rich touch UI cannot be the same file. So the earlier idea of "one front end f
    and how the UTC date for the log is obtained, are read from the code before the UI is designed. A DT-following clock cannot name the date by itself.
 8. **One Wi-Fi radio, two roles.** With the IC-705 over its Wi-Fi remote the Zero 2 W is a client of the radio's network; the phone also needs to reach it. Options (the radio's
    network and the phone on one LAN; an AP on the Zero 2 W with the radio over USB; both roles on one chip): which the brcmfmac driver on the Zero 2 W supports is **tested on the board**, not assumed.
+9. **Calling other activators (added 2026-12-08).** `activator.rs` never calls first (its own header); `hunter.rs` does, one target at a time. Open: (a) two machines in one activation: only one owns the TX at a time, and the hand-over
+   (CQ -> call -> CQ) is a state the UI shows, not two buttons that can both be live; (b) a standard FT8 message does not carry a SOTA / POTA reference, so the other station's reference is **typed by the operator or not logged**
+   (the ADIF fields `SOTA_REF` / `POTA_REF` for the partner exist in the format; whether `adif.rs` writes them is **checked in the code**); (c) whether a QSO made by calling counts towards the activation's total under SOTA / POTA
+   rules (summit-to-summit and park-to-park exist in both): **read the programmes' rules**, same as the thresholds; (d) the heard list marks `CQ SOTA` / `CQ POTA` calls (the modifier tokens `activator.rs` parses) so they are easy to find
+   without a "new DXCC" highlight, which stays out.
 7. **SD log download.** A page that lists and serves the files on the card; ADIF is split per activation (reference and UTC day). Atomic file writes, since the power can drop.
+
+## 4a. Why it is built on the host first (owner, 2026-12-08)
+
+The host build is for **judging the function: what is missing and what is more than needed**, not for efficiency. The architecture, the Zero 2 W's included, is
+tuned **after** the function is settled; Tauri / waterfall load measurements (questions 3 and 4) wait for that. Until then a host number is not a board number and
+is not used as one.
+
+The judgement is made against scenarios, one table kept in this note and filled in as the host build runs. Each row is a thing the operator does on a summit;
+the columns are what exists (`file:line`), what is missing, and what is more than needed.
+
+| scenario | exists | missing / extra |
+|---|---|---|
+| set the reference, the band and FT8 / FT4, start the activation | | |
+| CQ goes out each own period; a caller is answered | `activator.rs` | |
+| two or more callers at once (waiting list, `PENDING_MAX` 8) | `activator.rs` | |
+| a caller repeats, drops out, or starts over (the counting question, section 2) | `activator.rs` | |
+| tap another activator's CQ in the heard list and call them | `hunter.rs` | the UI to pick the CQ and the way out of the CQ loop |
+| leave CQ to call, then return to CQ (one activation, one log) | | how the two machines hand over (one TX owner at a time) |
+| the other activator's reference (S2S / P2P) | | whether it is known, typed or not logged (see question 9) |
+| Halt during a keyed TX; resume | | |
+| change the frequency or the mode mid-activation | | |
+| the count reaches the set number: stop, say so | `activator.rs` | |
+| the radio link drops and comes back (USB, Wi-Fi remote) | | |
+| the slot clock drifts, or the phone's clock differs | | |
+| the SD card is full, missing or pulled; power is cut mid-write | | |
+| download the ADIF / ALL.TXT from a phone, and re-download after more QSOs | | |
+| the page is open on two phones at once | | |
+
+## 4b. Structures not to build (owner, 2026-12-08)
+
+A shape that the architecture itself makes the limit is not built, and then tuned later. These are judged from the structure, **not measured**; each names what it protects.
+
+| rule | because |
+|---|---|
+| **The slot path (decode, the TX deadline, the slot clock) never waits on HTTP, the UI or the SD card.** It is its own thread(s), pinned as the 2026-12-04 measurement was (one core, `taskset -c 0`); the UI side reads a snapshot or a bounded channel and a full channel drops the UI's copy, never the slot path's | a slow phone, a pulled SD card or a hung browser must not move the reply deadline (`FT8_REPLY_TIMELINE.md`, about 0.36 s of margin) |
+| **No whole-state polling.** State changes go out as deltas keyed by a sequence number (the Pico's `Ring::by_seq` is that idea); a full state is sent only on connect. Polling stays as the fallback for a client that cannot hold a connection | a full 24-row answer every 2 s per client grows with clients x rate, whatever the board |
+| **One state, computed once, sent to N clients.** Nothing is derived per client | two phones and the HDMI panel must cost one more write each, not one more computation |
+| **The SD write is its own writer thread, append-only; the QSO record is flushed when the QSO completes**, not per message | an `fsync` on the slot path stalls it for as long as the card takes; a record lost to a power cut is the thing the log is for |
+| **The waterfall reuses what the decoder already holds** (the cells are built during reception, `PROFILES.md` section 0): **checked 2026-12-08, it holds** (below); a second FFT run for the display is not built. Nothing is computed, kept or sent while no client has it open | a display that doubles the front end's work is a cost on every slot, watched or not |
+| **Tauri is a thin client of the same backend on localhost**, not a second process that holds state or decodes | two owners of the QSO state are two truths; the HDMI panel and a phone must show the same one |
+| **A command (Halt, a frequency) goes to the slot path through the same bounded channel as any other, and is acted on at the next safe point the slot path itself names**, not through a lock the UI thread takes | Halt must not wait behind a request handler |
+
+**Waterfall source, read in the code (2026-12-08, not run):**
+- FT8: `HalfDbCells` (`mfsk-core/src/ft8/decode_block/coarse_lib.rs:71`): the slot's power spectrum as bytes in 0.5 dB units (at most 193), bins of 3.125 Hz, **184 rows a
+  slot (one per 80 ms)**, the decoder's 200-3000 Hz band, 172 KB. FT4: `Ft4Cells` (`ft4/cells/store.rs`): 251 bins of 10.4167 Hz, a row per 24 ms, 71.5 kB.
+- The store is **filled a row at a time as the audio arrives**: `slot_feed` in 100 ms chunks, `producer.store().filled_rows()` (`apps/serve/src/stream.rs:318`). A display can read a row when it is
+  written, so it needs no transform of its own.
+- The SIC works on **a copy** of the store (`stream.rs:372`), so the original rows are unsubtracted: what the decoder searched is what the display shows.
+- To handle in the design, found while reading: (a) the store covers the decoder's search band, not the whole audio; (b) the store is replaced at the next slot, so a display keeps its own
+  few rows or reads each row as it is filled; (c) the byte level is set by the slot's gain shift (`gain_shift_for_peak`; a live caller passes the previous slot's peak), so the level steps at a slot
+  boundary and the display normalises; (d) 896 bins a row is more than a phone needs: it is reduced in frequency and in time before it leaves the box. **Not measured**: the cost of copying a row out.
+
+Question 2 (push or poll) is closed by the second row; question 3 and 4 remain measurements, taken after the function is settled (4a).
 
 ## 5. Plan (steps; each ends with the test that judges it)
 
@@ -81,7 +140,7 @@ A rich touch UI cannot be the same file. So the earlier idea of "one front end f
 | 2 | Zero 2 W backend: decode + `Activator` + state/cmd, no UI beyond the 1 KB page | a recorded slot sequence through `Activator` logs a QSO the host test (`hosttest/mfsk-app-shared`) does not |
 | 3 | Touch UI: CQ / Halt / frequency, responsive, offline assets | Halt does not stop a keyed TX within one poll/push interval in the host model; an asset is fetched from outside the board |
 | 4 | Log: SD, ADIF with the reference, ALL.TXT, download from a phone | the ADIF a SOTA / POTA upload tool refuses, or a power cut mid-write leaves a truncated file |
-| 5 | Tauri trial (question 3) and the waterfall (question 4), measured | the decode's finish passes the reply deadline with either on, against the 2026-12-04 figure |
+| 5 | **After the function is settled (4a):** the architecture's efficiency on the board; Tauri (question 3) and the waterfall (question 4), measured | the decode's finish passes the reply deadline with either on, against the 2026-12-04 figure |
 
 Acceptance consumers (design mode): `hosttest/mfsk-app-shared` for every pure change; the Zero 2 W built and run (the user has the board: say which steps ran on it
 and which did not); the Pico page unchanged in size. `reviewer` (Opus) is required for step 1 (an interface between two targets).
