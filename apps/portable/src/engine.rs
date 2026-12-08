@@ -360,10 +360,17 @@ impl Engine {
                 text: text.clone(),
                 aborted: false,
             });
-            self.air.transmitted(slot_s, &text);
             for i in 1..=(15 * 10) {
                 self.clock.wait_until(t0 + i * CHUNK_NS);
                 self.drain_commands();
+            }
+            // heard on the other side only if it was not cut: a frame dropped mid-slot is not a decodable message
+            if self
+                .tx_log
+                .last()
+                .is_some_and(|t| t.slot_s == slot_s && !t.aborted)
+            {
+                self.air.transmitted(slot_s, &text);
             }
         } else {
             self.receive(slot_s);

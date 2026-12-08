@@ -218,7 +218,10 @@ async fn serve(s: &mut TcpSocket<'_>, req: &mut [u8], out: &mut [u8]) {
             }
         }
         Request::Command(line) => {
-            if web_ui::needs_account(line) && !authorised(head) {
+            if !web_ui::same_origin(head) {
+                info!("web: a command from another site's page was refused");
+                send(s, out, 403, "text/plain", b"another site's request").await;
+            } else if web_ui::needs_account(line) && !authorised(head) {
                 info!("web: a command without the radio's account was refused");
                 send(s, out, 401, "text/plain", b"the IC-705 account is needed for this command").await;
             } else {

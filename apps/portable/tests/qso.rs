@@ -279,3 +279,67 @@ fn a_stalled_display_does_not_move_the_decisions() {
     assert_eq!(subs, 0);
     assert!(dropped >= 1);
 }
+
+/// A clock that, the first time the engine waits past `at_ns`, queues one command line as if the operator's thumb came down then (the engine reads its queue every 100 ms of a keyed slot).
+struct ThumbClock {
+    inner: VirtualClock,
+    at_ns: i64,
+    line: Option<(
+        String,
+        std::sync::mpsc::SyncSender<mfsk_portable::engine::CmdReq>,
+    )>,
+}
+
+impl mfsk_portable::clock::Clock for ThumbClock {
+    fn now_ns(&self) -> i64 {
+        self.inner.now_ns()
+    }
+
+    fn wait_until(&mut self, ns: i64) {
+        if ns >= self.at_ns
+            && let Some((line, tx)) = self.line.take()
+        {
+            let (reply, _rx) = sync_channel(1);
+            tx.send(mfsk_portable::engine::CmdReq { line, reply })
+                .unwrap();
+        }
+        self.inner.wait_until(ns);
+    }
+}
+
+/// Halt while our frame is on the air: the record says it was aborted, and the far station never heard it (it answers a CQ that was cut, only if the abort is ignored).
+#[test]
+fn a_halt_during_our_keyed_slot_drops_the_frame() {
+    let (cmd_tx, cmd_rx) = sync_channel(4);
+    // our CQ goes out in the slot at START+15; the thumb comes down 4 s into it
+    let at = (START + 15) * 1_000_000_000 + 4_000_000_000;
+    let clock = ThumbClock {
+        inner: VirtualClock::new(START * 1_000_000_000),
+        at_ns: at,
+        line: Some(("disarm".into(), cmd_tx)),
+    };
+    let mut e = Engine::new(
+        Box::new(clock),
+        Box::new(SimAir::new(
+            1,
+            -10.0,
+            Far::hunter("W1AW", "FN31", 0, 1_000.0),
+        )),
+    );
+    let (_h, events) = Hub::spawn();
+    e.attach(cmd_rx, events);
+    e.command("me JL1NIE/P PM95").unwrap();
+    e.command("cq 1").unwrap();
+    e.command("arm 40").unwrap();
+    run(&mut e, START, 6);
+    assert_eq!(e.tx_log.len(), 1, "{:?}", texts(&e));
+    assert!(
+        e.tx_log[0].aborted,
+        "the frame on the air was not marked aborted"
+    );
+    assert!(
+        e.decodes.is_empty(),
+        "the far station answered a CQ that was cut off: {:?}",
+        e.decodes
+    );
+}

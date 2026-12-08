@@ -608,3 +608,38 @@ fn the_command_table_is_shaped_as_the_gates_assume() {
     assert_eq!(keying, ["arm", "call", "cq"]);
     assert!(COMMANDS.iter().all(|c| !(c.keying && c.reads)));
 }
+
+/// A command from another site's page is not the operator's, whatever account the browser attached.
+#[test]
+fn only_the_pages_own_origin_passes() {
+    let req =
+        |h: &str| format!("POST /cmd HTTP/1.1\r\n{h}Content-Length: 3\r\n\r\ncq ").into_bytes();
+    assert!(
+        same_origin(&req("Host: 192.168.4.1\r\n")),
+        "no Origin: curl, a native client"
+    );
+    assert!(same_origin(&req(
+        "Host: 192.168.4.1\r\nOrigin: http://192.168.4.1\r\n"
+    )));
+    assert!(same_origin(&req(
+        "host: 192.168.4.1:8080\r\norigin: HTTP://192.168.4.1:8080\r\n"
+    )));
+    assert!(!same_origin(&req(
+        "Host: 192.168.4.1\r\nOrigin: http://evil.example\r\n"
+    )));
+    assert!(
+        !same_origin(&req("Host: 192.168.4.1\r\nOrigin: https://192.168.4.1\r\n")),
+        "another scheme is another origin"
+    );
+    assert!(
+        !same_origin(&req("Host: 192.168.4.1\r\nOrigin: null\r\n")),
+        "a sandboxed or redirected page says null"
+    );
+    assert!(
+        !same_origin(&req("Origin: http://192.168.4.1\r\n")),
+        "an Origin and no Host to match it"
+    );
+    assert!(!same_origin(&req(
+        "Host: 192.168.4.1\r\nOrigin: http://192.168.4.1.evil.example\r\n"
+    )));
+}

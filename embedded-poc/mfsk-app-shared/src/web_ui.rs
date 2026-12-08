@@ -402,6 +402,37 @@ pub fn is_keying(line: &str) -> bool {
     command_of(line).is_some_and(|c| c.keying)
 }
 
+/// The value of header `name` (lower case, with its colon) in the request head, trimmed, or `None`: absent, or the head is not complete.
+fn header_value<'a>(buf: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
+    let end = find(buf, b"\r\n\r\n")?;
+    let head = &buf[..end];
+    let mut rest = match find(head, b"\r\n") {
+        Some(i) => &head[i + 2..],
+        None => &[][..],
+    };
+    while !rest.is_empty() {
+        let e = find(rest, b"\r\n").unwrap_or(rest.len());
+        let h = &rest[..e];
+        if starts_ci(h, name) {
+            return Some(h[name.len()..].trim_ascii());
+        }
+        rest = rest.get(e + 2..).unwrap_or(&[]);
+    }
+    None
+}
+
+/// Is this request from the page this server sent (or from no browser)? A page from another site that the browser attached the account to names itself in `Origin`:
+/// that is refused. No `Origin` (curl, a native client) passes; `Origin: http://<the Host header>` passes; anything else does not.
+pub fn same_origin(buf: &[u8]) -> bool {
+    let Some(origin) = header_value(buf, b"origin:") else {
+        return true;
+    };
+    let Some(host) = header_value(buf, b"host:") else {
+        return false;
+    };
+    starts_ci(origin, b"http://") && origin[b"http://".len()..].eq_ignore_ascii_case(host)
+}
+
 /// The text of an `Authorization: Basic <base64>` header in the request head (not decoded), or `None`: absent, another scheme, or the head is not complete.
 pub fn basic_credentials(buf: &[u8]) -> Option<&[u8]> {
     let end = find(buf, b"\r\n\r\n")?;
