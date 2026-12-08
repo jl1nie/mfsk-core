@@ -218,6 +218,9 @@ impl Server {
     }
 }
 
+/// The page.
+pub const INDEX_HTML: &str = include_str!("../assets/index.html");
+
 /// The largest log file a download reads whole (a day of `ALL.TXT` on a busy band is a few MB).
 const LOG_DOWNLOAD_MAX: u64 = 16 << 20;
 
@@ -244,7 +247,7 @@ fn serve_one(
 ) -> std::io::Result<()> {
     c.set_read_timeout(Some(Duration::from_secs(5)))?;
     c.set_write_timeout(Some(Duration::from_secs(5)))?;
-    let mut buf = [0u8; web_ui::REQ_MAX];
+    let mut buf = [0u8; web_ui::HOST_REQ_MAX];
     let mut n = 0;
     loop {
         let k = c.read(&mut buf[n..])?;
@@ -252,17 +255,22 @@ fn serve_one(
             return Ok(());
         }
         n += k;
-        if !matches!(web_ui::parse(&buf[..n]), Request::Incomplete) || n == buf.len() {
+        if !matches!(
+            web_ui::parse_with(&buf[..n], web_ui::HOST_REQ_MAX),
+            Request::Incomplete
+        ) || n == buf.len()
+        {
             break;
         }
     }
     let head = &buf[..n];
-    match web_ui::parse(head) {
+    match web_ui::parse_with(head, web_ui::HOST_REQ_MAX) {
+        // this server's own page (touch, responsive, one file with nothing outside it): the Pico's `INDEX_HTML` is a 1 KB poller for its one socket
         Request::Index => respond(
             &mut c,
             200,
             "text/html; charset=utf-8",
-            web_ui::INDEX_HTML.as_bytes(),
+            INDEX_HTML.as_bytes(),
         ),
         // the log directory: the list, or one file as a download. Reads, so no account (the same as `state.json`); the name was checked by the parser and again here.
         Request::Log(name) => {

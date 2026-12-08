@@ -259,3 +259,51 @@ fn commands_need_the_account() {
     assert_eq!(post(none.server.addr, "status", None).0, 200);
     none.server.stop();
 }
+
+/// The page: served at `/`, one file with nothing outside it (it must load from a summit with no network), and every command word it sends is one the machine's table knows,
+/// the keying ones among them asking for the account. (The page's behaviour in a browser is `tests/browser/smoke.js`, by hand.)
+#[test]
+fn the_page_is_one_offline_file_and_sends_only_known_commands() {
+    let r = rig(None);
+    let (code, body) = http(r.server.addr, "GET / HTTP/1.1\r\nHost: x\r\n\r\n");
+    assert_eq!(code, 200);
+    assert!(body.len() < 64 * 1024, "{} bytes", body.len());
+    for outside in [
+        "http://",
+        "https://",
+        "src=\"//",
+        "@import",
+        "<link rel=\"stylesheet\"",
+    ] {
+        assert!(
+            !body.contains(outside),
+            "the page reaches outside itself: {outside}"
+        );
+    }
+    for id in [
+        "halt", "cq", "rows", "callgo", "loglist", "refset", "tgtset", "meset",
+    ] {
+        assert!(body.contains(&format!("id=\"{id}\"")), "{id}");
+    }
+    assert!(
+        body.contains("EventSource") && body.contains("/state.json"),
+        "push, with the poll as the way back"
+    );
+    // the command words the page sends, from the places it builds them
+    for word in [
+        "cq", "arm", "disarm", "stop", "call", "dial", "proto", "ref", "target", "me", "reset",
+    ] {
+        assert!(
+            body.contains(&format!("'{word}")) || body.contains(&format!("'{word} ")),
+            "the page does not send {word:?}"
+        );
+        let c = mfsk_app_shared_hosttest::web_ui::COMMANDS
+            .iter()
+            .find(|c| c.name == word);
+        assert!(
+            c.is_some_and(|c| !c.reads),
+            "{word:?} is not a command the table knows"
+        );
+    }
+    r.server.stop();
+}

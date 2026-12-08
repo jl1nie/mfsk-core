@@ -279,10 +279,19 @@ fn since_of(query: Option<&[u8]>) -> Option<u32> {
     Some(0)
 }
 
-/// Parses what a connection has read so far. No allocation; the returned command borrows `buf`.
+/// The request bytes a host server keeps for one connection. A browser's head is far bigger than [`REQ_MAX`] (measured on 2026-12-08: Chrome with the account attached got
+/// `413`): the Pico's 512 B is what its page, a `fetch` of the same origin, was sized for and has not met a browser; a host has the room.
+pub const HOST_REQ_MAX: usize = 8192;
+
+/// [`parse_with`] at the firmware's [`REQ_MAX`].
 pub fn parse(buf: &[u8]) -> Request<'_> {
+    parse_with(buf, REQ_MAX)
+}
+
+/// Parses what a connection has read so far, keeping at most `req_max` bytes of head and body. No allocation; the returned command borrows `buf`.
+pub fn parse_with(buf: &[u8], req_max: usize) -> Request<'_> {
     let Some(end) = find(buf, b"\r\n\r\n") else {
-        return if buf.len() >= REQ_MAX {
+        return if buf.len() >= req_max {
             Request::TooLarge
         } else {
             Request::Incomplete
@@ -345,7 +354,7 @@ pub fn parse(buf: &[u8]) -> Request<'_> {
             let Some(n) = len else {
                 return Request::BadRequest;
             };
-            if n > LINE_MAX || end + 4 + n > REQ_MAX {
+            if n > LINE_MAX || end + 4 + n > req_max {
                 return Request::TooLarge;
             }
             if body.len() < n {

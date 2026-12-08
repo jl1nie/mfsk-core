@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>mfsk portable</title>
+<link rel="icon" href="data:,">
+<style>
+/* One file, no outside resource: it must load from a summit with no network. High contrast by default (sunlight); the dark theme is a toggle. */
+:root{--bg:#fff;--fg:#000;--dim:#555;--line:#000;--ok:#006b1f;--bad:#b00000;--hi:#ffe600;--btn:#e8e8e8}
+body.dark{--bg:#000;--fg:#fff;--dim:#aaa;--line:#fff;--ok:#4cff7a;--bad:#ff6b6b;--hi:#665c00;--btn:#222}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--fg);font:18px/1.25 system-ui,sans-serif;-webkit-text-size-adjust:100%}
+body{padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+button,select,input{font:inherit;color:var(--fg);background:var(--btn);border:3px solid var(--line);border-radius:10px;min-height:56px;padding:6px 12px}
+button{font-weight:700;touch-action:manipulation}
+button:active{background:var(--hi)}
+button:disabled{opacity:.4}
+#app{display:grid;gap:8px;padding:8px;max-width:1100px;margin:auto;grid-template-columns:1fr;grid-template-areas:"top" "act" "heard" "more"}
+@media (min-width:760px){#app{grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);grid-template-areas:"top top" "act heard" "more heard"}}
+#top{grid-area:top;border:3px solid var(--line);border-radius:10px;padding:8px;display:grid;gap:4px}
+#top .r1{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
+#count{font-size:44px;font-weight:800}#count small{font-size:20px;color:var(--dim)}
+#phase{font-size:26px;font-weight:800}
+#next,#link{color:var(--dim);font-size:16px}
+#link.bad{color:var(--bad);font-weight:700}
+#act{grid-area:act;display:grid;gap:8px;align-content:start}
+#act .row{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#cq{min-height:84px;font-size:28px;background:var(--ok);color:#fff;border-color:var(--line)}
+body.dark #cq{color:#000}
+#halt{min-height:112px;font-size:40px;background:var(--bad);color:#fff;border-color:var(--line)}
+#callbar{display:none;border:3px solid var(--line);background:var(--hi);border-radius:10px;padding:8px}
+#callbar.on{display:grid;gap:8px}
+#callbar b{font-size:26px}
+#heard{grid-area:heard;align-self:start;position:sticky;top:8px;border:3px solid var(--line);border-radius:10px;overflow:hidden;min-height:200px}
+#heard h2,#more h2{margin:0;padding:6px 10px;font-size:16px;background:var(--line);color:var(--bg)}
+#rows{max-height:60vh;overflow:auto}
+.hr{display:grid;grid-template-columns:3.4em 3em 4em 1fr;gap:6px;padding:10px 8px;border-bottom:1px solid var(--dim);font-variant-numeric:tabular-nums;font-size:17px}
+.hr.cq{font-weight:800;background:var(--hi);cursor:pointer}
+.hr.mine{color:var(--ok);font-weight:800}
+.hr.late{color:var(--dim)}
+.hr span:last-child{overflow-wrap:anywhere}
+#more{grid-area:more;border:3px solid var(--line);border-radius:10px;overflow:hidden}
+#more .body{padding:8px;display:grid;gap:8px}
+#more label{display:grid;gap:2px;font-size:14px;color:var(--dim)}
+#more .two{display:grid;grid-template-columns:1fr auto;gap:8px;align-items:end}
+#bands{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+#bands button{min-height:48px;font-size:16px}
+#bands button.on,#modes button.on{background:var(--hi)}
+#modes{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+#toast{position:fixed;left:8px;right:8px;bottom:8px;padding:12px;border:3px solid var(--line);background:var(--hi);border-radius:10px;font-weight:700;display:none;z-index:9}
+#toast.bad{background:var(--bad);color:#fff}
+#files a{display:block;padding:10px 0;color:var(--fg);font-weight:700}
+</style>
+</head>
+<body>
+<div id="app">
+ <section id="top">
+  <div class="r1"><span id="phase">…</span><span id="count"><span id="logged">0</span><small> / <span id="target">–</span> QSO</small></span></div>
+  <div id="next"></div>
+  <div class="r1"><span id="clock"></span><span id="link">connecting…</span></div>
+ </section>
+
+ <section id="act">
+  <div class="two" style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+   <button id="cq">START CQ</button>
+   <select id="cqmod" aria-label="CQ type"><option value="">CQ</option><option>POTA</option><option>SOTA</option><option>DX</option></select>
+  </div>
+  <button id="halt">HALT</button>
+  <div id="callbar"><div>Call <b id="callwho"></b> ?</div><div class="row"><button id="callgo">CALL</button><button id="callno">cancel</button></div></div>
+  <div class="row"><button id="rearm">ARM +40</button><button id="theme">sun / dark</button></div>
+ </section>
+
+ <section id="heard"><h2>HEARD · tap a CQ to call</h2><div id="rows"></div></section>
+
+ <section id="more"><h2>SETUP · LOG</h2><div class="body">
+  <div id="bands"></div>
+  <div id="modes"><button data-m="ft8">FT8</button><button data-m="ft4">FT4</button></div>
+  <div class="two"><label>Reference<select id="refkind"><option>POTA</option><option>SOTA</option></select></label><span></span></div>
+  <div class="two"><label>number (JA-0001 · JA/TK-001)<input id="refid" autocapitalize="characters" autocomplete="off"></label><button id="refset">SET</button></div>
+  <div class="two"><label>Stop after N QSOs (0 = never)<input id="tgt" inputmode="numeric" autocomplete="off"></label><button id="tgtset">SET</button></div>
+  <div class="two"><label>My call · grid<input id="me" autocapitalize="characters" autocomplete="off" placeholder="JL1NIE PM95"></label><button id="meset">SET</button></div>
+  <div class="two"><button id="newact">NEW ACTIVATION (reset count)</button><span></span></div>
+  <button id="loglist">LOG FILES</button>
+  <div id="files"></div>
+ </div></section>
+</div>
+<div id="toast"></div>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+let st=null, rows=[], lastSeq=-1, es=null, polling=null, pend=null;
+const BANDS=[['80m',3573000],['40m',7074000],['30m',10136000],['20m',14074000],['17m',18100000],['15m',21074000],['12m',24915000],['10m',28074000],['6m',50313000]];
+const PH={idle:'IDLE',cq:'CALLING CQ',calling:'CALLING',working:'IN QSO',done:'DONE'};
+
+function toast(t,bad){const e=$('toast');e.textContent=t;e.className=bad?'bad':'';e.style.display='block';clearTimeout(toast.t);toast.t=setTimeout(()=>e.style.display='none',bad?6000:2500)}
+
+// One command line. A refusal (401: the account; 400: the machine's own words) is shown, never swallowed.
+async function cmd(line){
+  const r=await fetch('/cmd',{method:'POST',body:line,credentials:'same-origin'});
+  const t=await r.text();
+  if(!r.ok){toast(r.status===401?'Account needed: '+t:line+': '+t,true);throw new Error(t)}
+  return t;
+}
+async function seq(lines,msg){try{for(const l of lines)await cmd(l);if(msg)toast(msg)}catch(e){}}
+
+function pad(n){return String(n).padStart(2,'0')}
+function hms(s){s=((s%86400)+86400)%86400;return pad(s/3600|0)+':'+pad((s%3600)/60|0)+':'+pad(s%60)}
+
+// a CQ row: "CQ [POTA|DX|007] CALL [GRID]"  ->  CALL
+function cqCall(m){
+  const t=m.trim().split(/\s+/); if(t[0]!=='CQ'||t.length<2) return null;
+  let c=t[1];
+  if(t.length>=3&&/^([A-Z]{1,4}|\d{3})$/.test(t[1])&&/\d/.test(t[2])&&/^[A-Z0-9\/]{3,13}$/.test(t[2])) c=t[2];
+  return /\d/.test(c)&&/^[A-Z0-9\/]{3,13}$/.test(c)?c:null;
+}
+
+function drawTop(){
+  if(!st) return;
+  const q=st.qso;
+  $('phase').textContent=(q.role==='off'?'OFF':PH[q.phase]||q.phase.toUpperCase())+(q.partner?' · '+q.partner:'');
+  $('logged').textContent=q.logged; $('target').textContent=q.target||'–';
+  $('next').textContent=q.next?('next TX: '+q.next+(q.armed_left!=null?'  ('+q.armed_left+' armed)':'')):(st.armed?'armed':'not armed: nothing will be sent');
+  $('clock').textContent='UTC '+hms(st.utc)+' · '+st.proto.toUpperCase()+' · '+(st.dial?(st.dial/1e6).toFixed(3)+' MHz':'dial –');
+  const on=q.role!=='off';
+  $('cq').textContent=on&&q.role==='cq'?'CQ RUNNING':'START CQ';
+  $('cq').disabled=on&&q.role==='cq'; // pressing it again would restart the machine and drop the partner
+  $('rearm').disabled=!on;
+  document.querySelectorAll('#bands button').forEach(b=>b.classList.toggle('on',+b.dataset.hz===st.dial));
+  document.querySelectorAll('#modes button').forEach(b=>b.classList.toggle('on',b.dataset.m===st.proto));
+}
+function drawRows(){
+  const mine=st&&st.me;
+  $('rows').innerHTML='';
+  for(const r of rows){
+    const d=document.createElement('div');
+    const call=cqCall(r.m);
+    d.className='hr'+(call?' cq':'')+(r.late?' late':'')+(st&&st.qso.partner&&r.m.includes(st.qso.partner)?' mine':'');
+    for(const v of [hms(r.t).slice(3),r.snr,r.hz,r.m]){const s=document.createElement('span');s.textContent=v;d.appendChild(s)}
+    if(call) d.onclick=()=>askCall(call);
+    $('rows').appendChild(d);
+  }
+}
+function askCall(c){pend=c;$('callwho').textContent=c;$('callbar').classList.add('on')}
+
+function onStatus(j){st=j;drawTop()}
+function onRow(r,id){if(id!=null){if(id<=lastSeq)return;lastSeq=id}rows.unshift(r);if(rows.length>40)rows.pop();drawRows()}
+
+function setLink(t,bad){const e=$('link');e.textContent=t;e.className=bad?'bad':''}
+
+// push when the server can hold the connection; poll state.json when it cannot (the Pico's one socket) or when the stream breaks
+function connect(){
+  if(!window.EventSource){return poll()}
+  es=new EventSource('/events'+(lastSeq>=0?'?since='+(lastSeq+1):''));
+  es.addEventListener('status',e=>{setLink('live');onStatus(JSON.parse(e.data))});
+  es.addEventListener('row',e=>onRow(JSON.parse(e.data),+e.lastEventId));
+  es.onerror=()=>{es.close();es=null;setLink('no link: retrying',true);poll();setTimeout(()=>{if(!es)connect()},4000)};
+}
+function poll(){
+  if(polling) return;
+  const f=()=>fetch('/state.json').then(r=>r.json()).then(j=>{
+    setLink('polling');
+    // newest first in the JSON: add the ones not yet seen, oldest of them first
+    const fresh=j.rows.slice(0,Math.max(0,j.total-(lastSeq+1))).reverse();
+    for(const r of fresh){lastSeq++;rows.unshift(r)}
+    if(lastSeq<0&&!rows.length&&j.rows.length){rows=j.rows.slice();lastSeq=j.total-1}
+    rows=rows.slice(0,40);onStatus(j);drawRows()
+  }).catch(()=>setLink('no link',true));
+  f();polling=setInterval(()=>{if(es){clearInterval(polling);polling=null}else f()},2000);
+}
+
+$('cq').onclick=()=>{const m=$('cqmod').value;seq(['cq'+(m?' '+m:''),'arm'],'CQ started')};
+$('halt').onclick=()=>seq(['disarm','stop'],'HALTED');
+$('rearm').onclick=()=>seq(['arm'],'armed');
+$('callgo').onclick=()=>{const c=pend;$('callbar').classList.remove('on');pend=null;if(c)seq(['call '+c,'arm'],'calling '+c)};
+$('callno').onclick=()=>{$('callbar').classList.remove('on');pend=null};
+$('theme').onclick=()=>{document.body.classList.toggle('dark');try{localStorage.setItem('dark',document.body.classList.contains('dark')?'1':'')}catch(e){}};
+for(const [n,hz] of BANDS){const b=document.createElement('button');b.textContent=n;b.dataset.hz=hz;b.onclick=()=>seq(['dial '+hz],n);$('bands').appendChild(b)}
+document.querySelectorAll('#modes button').forEach(b=>b.onclick=()=>seq(['proto '+b.dataset.m],b.dataset.m.toUpperCase()));
+$('refset').onclick=()=>{const v=$('refid').value.trim();seq([v?'ref '+$('refkind').value+' '+v:'ref off'],v?'reference set':'reference cleared')};
+$('tgtset').onclick=()=>{const v=$('tgt').value.trim();if(/^\d+$/.test(v))seq(['target '+v],'target '+v);else toast('a number, 0 for no limit',true)};
+$('meset').onclick=()=>{const v=$('me').value.trim().replace(/\s+/g,' ');if(v)seq(['me '+v],'station set')};
+$('newact').onclick=()=>{if(confirm('Start a new activation? The QSO count goes to 0 and the next contact opens a new ADIF file.'))seq(['stop','reset'],'new activation')};
+$('loglist').onclick=async()=>{
+  try{const t=await (await fetch('/logs')).text();const box=$('files');box.innerHTML='';
+    const ls=t.trim()?t.trim().split('\n'):[];if(!ls.length){box.textContent='no log files yet';return}
+    for(const l of ls.reverse()){const [n,sz]=l.split(' ');const a=document.createElement('a');a.href='/logs/'+n;a.textContent=n+'  ('+Math.ceil(sz/1024)+' KB)';box.appendChild(a)}
+  }catch(e){toast('no log on this server',true)}
+};
+try{if(localStorage.getItem('dark'))document.body.classList.add('dark')}catch(e){}
+connect();
+</script>
+</body>
+</html>

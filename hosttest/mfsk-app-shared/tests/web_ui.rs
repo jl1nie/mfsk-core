@@ -675,3 +675,24 @@ fn the_log_paths_name_files_and_nothing_else() {
         assert!(r(bad).is_none(), "{bad}");
     }
 }
+
+/// A browser's request head is long (user agent, client hints, accept lists, the account): the firmware's 512 B does not hold it, a host's buffer does. Chrome with the account
+/// attached was refused `413` by a host server sized like the Pico's (2026-12-08); the host limit is still a bound.
+#[test]
+fn a_browsers_head_fits_the_host_limit_and_not_the_firmwares() {
+    let head = "GET /state.json HTTP/1.1\r\nHost: 192.168.4.1:8080\r\nConnection: keep-alive\r\n\
+sec-ch-ua: \"Chromium\";v=\"140\", \"Not=A?Brand\";v=\"24\", \"Google Chrome\";v=\"140\"\r\nsec-ch-ua-mobile: ?1\r\nsec-ch-ua-platform: \"Android\"\r\n\
+Authorization: Basic dTpwYXNzd29yZHBhc3N3b3JkcGFzc3dvcmQ=\r\nUser-Agent: Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36\r\n\
+Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7\r\n\
+Sec-Fetch-Site: none\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-User: ?1\r\nSec-Fetch-Dest: document\r\nAccept-Encoding: gzip, deflate\r\nAccept-Language: ja,en-US;q=0.9,en;q=0.8\r\n\r\n";
+    let b = head.as_bytes();
+    assert!(b.len() > REQ_MAX && b.len() < 1500, "{} bytes", b.len());
+    assert!(matches!(parse(&b[..REQ_MAX]), Request::TooLarge));
+    assert!(matches!(parse_with(b, HOST_REQ_MAX), Request::State));
+    // still a bound: no end of head within the limit is TooLarge, however it is read
+    let endless = vec![b'a'; HOST_REQ_MAX];
+    assert!(matches!(
+        parse_with(&endless, HOST_REQ_MAX),
+        Request::TooLarge
+    ));
+}
