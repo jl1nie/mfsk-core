@@ -144,23 +144,84 @@ fn halt_mid_contact_keys_nothing_more() {
 }
 
 /// The same guard with the AP context on: a partner is expected (`call W1AW`) and the far station never answers, so the decoder is aimed at
-/// a call that is not there. Nothing may be decoded or logged out of the noise.
+/// a call that is not there. Nothing may be decoded or logged out of the noise. A standard call for us: the library's `ApContext` is `None` for a compound one
+/// (see `ap_is_not_engaged_for_a_compound_call`), and then this would guard nothing.
 #[test]
 fn noise_after_a_call_logs_nothing() {
     let mut e = engine(Far::silent(), -10.0);
-    send(&mut e, "me JL1NIE/P PM95");
+    send(&mut e, "me JL1NIE PM95");
     // W1AW is "heard" by hand (the far station is silent), so the call is accepted and the decoder is aimed at it
     send(&mut e, "sim CQ W1AW FN31");
     send(&mut e, "call W1AW");
     send(&mut e, "arm 40");
-    run(&mut e, START, 20);
+    // the hunter gives up after its retries and the context goes with it: watch every slot, not the last
+    let mut engaged = 0;
+    for i in 0..20 {
+        e.step_slot(START + 15 * i);
+        engaged += e.ap_active() as usize;
+    }
+    assert!(
+        engaged >= 3,
+        "the AP context was set after {engaged} slots: this run guarded little"
+    );
     assert!(e.decodes.is_empty(), "phantom decodes: {:?}", e.decodes);
     assert!(e.logged.is_empty());
     assert!(
-        e.tx_log.iter().all(|t| t.text.starts_with("W1AW JL1NIE/P")),
+        e.tx_log.iter().all(|t| t.text.starts_with("W1AW JL1NIE")),
         "{:?}",
         texts(&e)
     );
+}
+
+/// What a portable station gets: `JL1NIE/P` is a compound call and `ApContext::new` is `None` for it ("a hashed or compound call has no fixed 28 bits"), so the decoder
+/// is never aimed at the partner. Pinned so that a library change that lets it engage shows here (then this test, and the note's line, change).
+#[test]
+fn ap_is_not_engaged_for_a_compound_call() {
+    let mut e = engine(Far::hunter("W1AW", "FN31", 0, 1_000.0), -10.0);
+    send(&mut e, "me JL1NIE/P PM95");
+    send(&mut e, "cq 1");
+    send(&mut e, "arm 40");
+    let mut engaged = false;
+    for i in 0..8 {
+        e.step_slot(START + 15 * i);
+        engaged |= e.ap_active();
+    }
+    assert!(!e.logged.is_empty(), "the contact itself runs without it");
+    assert!(!engaged);
+}
+
+/// What the AP buys, measured: the same eight noise seeds at -20 dB (2500 Hz), a standard call, our CQ answered by a station that calls, runs its report and signs off. With the
+/// partner's context the decoder finds more of the far station's messages than without. Measured 2026-12-08: 27 / 21 over twelve seeds (here eight, fewer to keep the run short).
+#[test]
+fn the_ap_context_finds_more_at_minus_20_db() {
+    let decoded = |ap: bool| {
+        let mut n = 0;
+        let mut engaged = false;
+        for seed in 1..=8 {
+            let mut e = Engine::new(
+                Box::new(VirtualClock::new(START * 1_000_000_000)),
+                Box::new(SimAir::new(
+                    seed,
+                    -20.0,
+                    Far::hunter("W1AW", "FN31", 0, 1_000.0),
+                )),
+            );
+            e.ap_enabled = ap;
+            send(&mut e, "me JL1NIE PM95");
+            send(&mut e, "cq 1");
+            send(&mut e, "arm 40");
+            for i in 0..14 {
+                e.step_slot(START + 15 * i);
+                engaged |= e.ap_active();
+            }
+            n += e.decodes.len();
+        }
+        assert!(engaged, "the context was never set (ap {ap})");
+        n
+    };
+    let (on, off) = (decoded(true), decoded(false));
+    println!("-20 dB, eight seeds: {on} decoded with the AP context, {off} without");
+    assert!(on > off, "{on} with, {off} without");
 }
 
 /// A far station that keeps calling after its contact is logged again (the activator's own dupe rule, as decided).

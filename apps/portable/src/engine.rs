@@ -134,6 +134,8 @@ pub struct Engine {
     frame: Option<(i64, String)>,
     /// The decoder's QSO context and the parity of the slots it applies to.
     ap: Option<(ApContext, u8)>,
+    /// Off: the decoder is never given the QSO's context (for comparing what the AP buys).
+    pub ap_enabled: bool,
     pub tx_log: Vec<TxRecord>,
     pub decisions: Vec<Decision>,
     pub logged: Vec<Logged>,
@@ -160,6 +162,7 @@ impl Engine {
             stop: Arc::new(AtomicBool::new(false)),
             frame: None,
             ap: None,
+            ap_enabled: true,
             tx_log: Vec::new(),
             decisions: Vec::new(),
             logged: Vec::new(),
@@ -340,6 +343,11 @@ impl Engine {
         });
     }
 
+    /// A QSO context is set: the decoder is aimed at the partner in their slots.
+    pub fn ap_active(&self) -> bool {
+        self.ap.is_some()
+    }
+
     /// One slot, from its boundary to its end.
     pub fn step_slot(&mut self, slot_s: i64) {
         let t0 = slot_s * 1_000_000_000;
@@ -372,6 +380,7 @@ impl Engine {
         let qso = self
             .ap
             .as_ref()
+            .filter(|_| self.ap_enabled)
             .filter(|(_, par)| *par == (slot_s.div_euclid(15).rem_euclid(2)) as u8)
             .map(|(c, _)| *c);
         if let Err(e) = self.stream.open(peak, false, false, qso) {
