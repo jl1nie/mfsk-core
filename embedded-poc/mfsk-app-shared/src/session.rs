@@ -414,13 +414,14 @@ impl Session {
             self.role = Role::Off;
         }
         self.phase = phase;
-        if logged.is_some() {
-            self.activation.logged = self.activation.logged.saturating_add(1);
-        }
         let armed_left = (tx.is_some() && self.armed > 0).then(|| {
             self.armed -= 1;
             self.armed
         });
+        // the activation counts a contact whose closing message went out: a dry run, or what an unarmed machine decides after `disarm`, is not one the partner completed
+        if logged.is_some() && armed_left.is_some() {
+            self.activation.logged = self.activation.logged.saturating_add(1);
+        }
         self.next_tx = tx
             .as_ref()
             .map(|m| String::try_from(m.text(&cfg).as_str()).unwrap_or_default())
@@ -476,6 +477,10 @@ impl Session {
                 for ch in c.chars() {
                     call.push(ch.to_ascii_uppercase())
                         .map_err(|_| "me: a call of 13 characters at most")?;
+                }
+                // ASCII only: the grid is cut by bytes below, and a multi-byte character would split (the page lets UTF-8 through)
+                if !g.is_ascii() {
+                    return Err("me: a 4- or 6-character grid");
                 }
                 let grid: String<6> =
                     String::try_from(g).map_err(|_| "me: a 4- or 6-character grid")?;
@@ -585,12 +590,19 @@ impl Session {
                 Ok(Effect::None)
             }
             "target" => (|| {
+                if matches!(self.role, Role::Cq(_)) {
+                    // the running CQ machine took its target when it was made; changing the count under it would show a number it does not act on
+                    return Err("target: stop the CQ first");
+                }
                 self.activation.target = arg
                     .parse()
                     .map_err(|_| "target: N contacts, 0 for no limit")?;
                 Ok(Effect::None)
             })(),
             "reset" => {
+                if matches!(self.role, Role::Cq(_)) {
+                    return Some(Err("reset: stop the CQ first"));
+                }
                 self.activation.logged = 0;
                 Ok(Effect::None)
             }

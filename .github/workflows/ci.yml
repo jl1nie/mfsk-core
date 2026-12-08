@@ -163,6 +163,7 @@ jobs:
               - 'apps/skimmer/core/**'
               - 'apps/skimmer/cli/**'
               - 'apps/serve/**'
+              - 'apps/portable/**'
             # `hosttest/mfsk-app-shared` compiles modules out of
             # `embedded-poc/mfsk-app-shared/src/` and runs in the `ffi`
             # job. Neither path was in `src`, so a change to either
@@ -788,6 +789,12 @@ jobs:
       # (hash table, checkpoints). Reads `qso3_busy.wav`, so it needs the corpus as the job's other tests do.
       - name: cargo test -p mfsk-serve
         run: cargo test -p mfsk-serve --release
+
+      # `mfsk-portable` (`apps/portable`): the Zero 2 W's app on the host. Its closed-loop QSO, the noise-only precision guard,
+      # the stalled-display and the HTTP account-gate tests are the only place those run; they decode for real, hence `--release`.
+      # Reads vendored slots from `embedded-poc/assets`, so it needs the corpus too.
+      - name: cargo test -p mfsk-portable
+        run: cargo test -p mfsk-portable --release
 
       - name: Build mfsk-ffi
         if: needs.changes.outputs.bindings == 'true'

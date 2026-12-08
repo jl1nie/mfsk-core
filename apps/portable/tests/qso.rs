@@ -133,10 +133,49 @@ fn halt_mid_contact_keys_nothing_more() {
     // The far station had already answered our report (R-report) before the halt, so the unarmed machine goes on to decide RR73 and logs the contact: the closing message was
     // never sent. That is `qso.rs`'s dry-run behaviour, kept; `sent` is how a log writer tells these apart (`ZERO2W_WEB_UI.md`, scenario table).
     assert!(
+        !e.logged.is_empty(),
+        "the unarmed machine finishes the contact it was in (else this test says nothing)"
+    );
+    assert!(
         e.logged.iter().all(|l| !l.sent),
         "a contact logged after the halt claims its RR73 went out: {:?}",
         e.logged.iter().map(|l| l.sent).collect::<Vec<_>>()
     );
+}
+
+/// The same guard with the AP context on: a partner is expected (`call W1AW`) and the far station never answers, so the decoder is aimed at
+/// a call that is not there. Nothing may be decoded or logged out of the noise.
+#[test]
+fn noise_after_a_call_logs_nothing() {
+    let mut e = engine(Far::silent(), -10.0);
+    send(&mut e, "me JL1NIE/P PM95");
+    // W1AW is "heard" by hand (the far station is silent), so the call is accepted and the decoder is aimed at it
+    send(&mut e, "sim CQ W1AW FN31");
+    send(&mut e, "call W1AW");
+    send(&mut e, "arm 40");
+    run(&mut e, START, 20);
+    assert!(e.decodes.is_empty(), "phantom decodes: {:?}", e.decodes);
+    assert!(e.logged.is_empty());
+    assert!(
+        e.tx_log.iter().all(|t| t.text.starts_with("W1AW JL1NIE/P")),
+        "{:?}",
+        texts(&e)
+    );
+}
+
+/// A far station that keeps calling after its contact is logged again (the activator's own dupe rule, as decided).
+#[test]
+fn a_caller_that_repeats_is_logged_again() {
+    let mut far = Far::hunter("W1AW", "FN31", 0, 1_000.0);
+    far.repeat = true;
+    let mut e = engine(far, -10.0);
+    send(&mut e, "me JL1NIE/P PM95");
+    send(&mut e, "cq 1");
+    send(&mut e, "arm 40");
+    run(&mut e, START, 16);
+    assert!(e.logged.len() >= 2, "{:?}", texts(&e));
+    assert_eq!(e.session.activation().logged as usize, e.logged.len());
+    assert!(e.logged.iter().all(|l| l.rec.call.as_str() == "W1AW"));
 }
 
 /// A phone that has stopped reading is dropped by the publisher and does not move the slot path: the same run with a stalled subscriber and a full event queue sends and

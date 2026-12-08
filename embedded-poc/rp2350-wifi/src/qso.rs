@@ -132,9 +132,11 @@ pub fn slot_done(slot_s: i64, tail: bool) {
     };
     let (h, m, s) = hms(o.tx_slot);
     let txdf = with(|st| st.txdf());
-    let phase = match (o.stopped, o.phase) {
+    // the label the old code printed: "call" for any active hunter (its phase is Working as well as Calling), "cq" for the activator
+    let calling = with(|st| st.snapshot().role) == QsoRole::Call;
+    let phase = match (o.stopped, calling) {
         (true, _) => "stopped",
-        (_, QsoPhase::Calling) => "call",
+        (_, true) => "call",
         _ => "cq",
     };
     match &o.tx {

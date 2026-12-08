@@ -137,7 +137,8 @@ impl Hub {
         let mut g = self.shared.lock().unwrap();
         let total = g.ring.total();
         let mut first = vec![sse("status", None, &status_json(&g.status, total))];
-        for seq in since..total {
+        // the ring keeps the last ROWS: a `since` from long ago would walk the rest for nothing, under the lock
+        for seq in since.max(total.saturating_sub(web_ui::ROWS as u32))..total {
             if let Some(r) = g.ring.by_seq(seq) {
                 first.push(sse("row", Some(seq), &row_json(&r)));
             }
@@ -222,6 +223,26 @@ fn authorised(req: &[u8], account: Option<&Account>) -> bool {
     })
 }
 
+/// A request from another site's page (the browser names it in `Origin`) is not the operator's: refuse it, however the credentials were attached.
+/// An `Origin` that is the host itself (the page this server sent) passes; a request with none (curl, a native client) passes.
+fn same_origin(req: &[u8]) -> bool {
+    let head_end = req
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .unwrap_or(req.len());
+    let head = String::from_utf8_lossy(&req[..head_end]).to_ascii_lowercase();
+    let value = |name: &str| {
+        head.lines()
+            .find_map(|l| l.strip_prefix(name).map(|v| v.trim().to_string()))
+    };
+    match value("origin:") {
+        None => true,
+        Some(o) => {
+            value("host:").is_some_and(|h| o.strip_prefix("http://").is_some_and(|rest| rest == h))
+        }
+    }
+}
+
 fn serve_one(
     mut c: TcpStream,
     hub: &Hub,
@@ -269,6 +290,9 @@ fn serve_one(
             }
         }
         Request::Command(line) => {
+            if !same_origin(head) {
+                return respond(&mut c, 403, "text/plain", b"another site's request");
+            }
             if web_ui::needs_account(line) && !authorised(head, account) {
                 return respond(
                     &mut c,

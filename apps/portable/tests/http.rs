@@ -229,6 +229,25 @@ fn commands_need_the_account() {
         post(a, "bad one", Some("u:p")),
         (400, "no such thing".to_string())
     );
+    // a page from another site that the phone's browser attached the account to: refused whatever the credentials
+    let cross = |origin: &str| {
+        let body = "disarm";
+        http(
+            a,
+            &format!(
+                "POST /cmd HTTP/1.1\r\nHost: {a}\r\nOrigin: {origin}\r\nAuthorization: Basic {}\r\nContent-Length: {}\r\n\r\n{body}",
+                b64("u:p"),
+                body.len()
+            ),
+        )
+        .0
+    };
+    assert_eq!(cross("http://evil.example"), 403);
+    assert_eq!(
+        cross(&format!("http://{a}")),
+        200,
+        "the page this server sent"
+    );
     r.server.stop();
 
     let none = rig(None);

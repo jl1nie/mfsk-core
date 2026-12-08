@@ -21,6 +21,7 @@ while IFS= read -r f; do
     mfsk-ffi/*|mfsk-ffi-abi/*) ffi=1; ffitest=1; rust=1 ;;
     hosttest/*) rust=1 ;;
     apps/skimmer/core/*|apps/skimmer/cli/*|apps/sdr-io/*) rust=1; skimmer=1 ;;
+    apps/portable/*) rust=1 ;;
     embedded-poc/*) esp=1 ;;
   esac
 done

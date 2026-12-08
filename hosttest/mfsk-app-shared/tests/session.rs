@@ -22,6 +22,8 @@ fn ready() -> Session {
             .unwrap()
             .is_ok()
     );
+    // armed: a contact counts toward the activation only when its closing message goes out (the dry cases disarm)
+    assert!(s.command("arm 40", T0 + 3, packs).unwrap().is_ok());
     s
 }
 
@@ -105,14 +107,59 @@ fn the_cq_modifier_is_transmitted() {
 fn a_contact_logged_while_dry_says_it_was_not_sent() {
     for (arm, sent) in [(false, false), (true, true)] {
         let mut s = ready();
-        cmd(&mut s, "cq").unwrap();
-        if arm {
-            cmd(&mut s, "arm 10").unwrap();
+        if !arm {
+            cmd(&mut s, "disarm").unwrap();
         }
+        cmd(&mut s, "cq").unwrap();
         decided(decide(&mut s, T0));
         let (b, _) = cq_contact(&mut s, T0 + 30, "W1AW");
         let l = b.logged.expect("logged either way");
         assert_eq!(l.sent, sent, "armed: {arm}");
+    }
+}
+
+/// `me` with a grid that is not ASCII is refused: the grid is cut by bytes, and `me K1ABC aÄÄ` (5 bytes, a character split at byte 4) panicked the slot thread.
+#[test]
+fn a_non_ascii_grid_is_refused_not_cut() {
+    let mut s = Session::new();
+    assert!(cmd(&mut s, "me K1ABC aÄÄ").is_err());
+    assert!(cmd(&mut s, "me K1ABC ÄÄ").is_err());
+    assert!(cmd(&mut s, "me K1ABC FN31").is_ok());
+}
+
+/// `target` and `reset` change the count the running CQ machine took when it was made, which they cannot reach: refused while a CQ runs, so the page never shows a number
+/// the machine does not act on. After `stop` they work, and the next `cq` takes them.
+#[test]
+fn target_and_reset_are_refused_while_a_cq_runs() {
+    let mut s = ready();
+    cmd(&mut s, "cq").unwrap();
+    assert_eq!(
+        cmd(&mut s, "target 3").unwrap_err(),
+        "target: stop the CQ first"
+    );
+    assert_eq!(
+        cmd(&mut s, "reset").unwrap_err(),
+        "reset: stop the CQ first"
+    );
+    cmd(&mut s, "stop").unwrap();
+    cmd(&mut s, "target 3").unwrap();
+    assert_eq!(s.activation().target, 3);
+    cmd(&mut s, "reset").unwrap();
+}
+
+/// The activation counts the contacts whose closing message went out: a dry one (not armed) is logged, and does not move the count.
+#[test]
+fn a_dry_contact_does_not_count_toward_the_target() {
+    for (arm, count) in [(false, 0), (true, 1)] {
+        let mut s = ready();
+        if !arm {
+            cmd(&mut s, "disarm").unwrap();
+        }
+        cmd(&mut s, "cq").unwrap();
+        decided(decide(&mut s, T0));
+        let (b, _) = cq_contact(&mut s, T0 + 30, "W1AW");
+        assert!(b.logged.is_some());
+        assert_eq!(s.activation().logged, count, "armed: {arm}");
     }
 }
 
@@ -168,6 +215,7 @@ fn a_late_decision_sends_nothing_and_keeps_what_was_heard() {
 #[test]
 fn dry_until_armed_then_one_less_each_transmission() {
     let mut s = ready();
+    cmd(&mut s, "disarm").unwrap();
     cmd(&mut s, "cq").unwrap();
     let o = decided(decide(&mut s, T0));
     assert!(
