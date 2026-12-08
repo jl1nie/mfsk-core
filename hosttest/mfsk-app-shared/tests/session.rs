@@ -85,6 +85,37 @@ fn a_cq_is_answered_through_to_the_log() {
     assert_eq!(s.snapshot().logged, 1);
 }
 
+/// `cq TOKEN` and `cq NNN` reach the air: the message is made with the CQ machine's settings (`qso.rs` made it from a fresh config and sent a plain CQ).
+#[test]
+fn the_cq_modifier_is_transmitted() {
+    for (line, want) in [
+        ("cq POTA", "CQ POTA JL1NIE/P PM95"),
+        ("cq 007", "CQ 007 JL1NIE/P PM95"),
+        ("cq", "CQ JL1NIE/P PM95"),
+    ] {
+        let mut s = ready();
+        cmd(&mut s, line).unwrap();
+        assert_eq!(text(&decided(decide(&mut s, T0))), want, "{line}");
+        assert_eq!(s.snapshot().next_tx, want);
+    }
+}
+
+/// A machine that is not armed still logs what it decides, and says the closing message was not sent (`Logged::sent`): `qso.rs` logged both alike.
+#[test]
+fn a_contact_logged_while_dry_says_it_was_not_sent() {
+    for (arm, sent) in [(false, false), (true, true)] {
+        let mut s = ready();
+        cmd(&mut s, "cq").unwrap();
+        if arm {
+            cmd(&mut s, "arm 10").unwrap();
+        }
+        decided(decide(&mut s, T0));
+        let (b, _) = cq_contact(&mut s, T0 + 30, "W1AW");
+        let l = b.logged.expect("logged either way");
+        assert_eq!(l.sent, sent, "armed: {arm}");
+    }
+}
+
 #[test]
 fn a_slot_is_decided_once() {
     let mut s = ready();

@@ -224,7 +224,7 @@ pub struct Status<'a> {
 pub enum Request<'a> {
     Index,
     State,
-    /// `GET /events[?since=N]`: the rows newer than sequence number `N` (all of them without it), then every change, as they happen. A server that cannot hold a
+    /// `GET /events[?since=N]`: the rows from sequence number `N` on (`N` is the `total` the client last saw; none given: all the ring keeps), then every change, as they happen. A server that cannot hold a
     /// connection (the Pico's one socket) answers 404 and the client falls back to [`Request::State`].
     Events {
         since: u32,

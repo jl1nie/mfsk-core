@@ -165,6 +165,9 @@ pub fn slot_done(slot_s: i64, tail: bool) {
     }
     if let Some(l) = &o.logged {
         log_qso(&l.rec, &l.cfg);
+        if !l.sent {
+            info!("qso: that contact's closing message was not keyed (dry): the partner did not receive it");
+        }
     }
     // the decoder's QSO context: the partner and what they are expected to send, in their slots (the other parity)
     let par = with(|st| 1 - st.tx_parity());

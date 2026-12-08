@@ -62,11 +62,16 @@ pub struct Activation {
 }
 
 /// What a decision logged: the record, the settings it was made under, and which machine made it.
+///
+/// **`sent`**: the closing message of this contact (the RR73 or the 73) was armed, so it is going out. A machine that is not armed (never armed, the armed
+/// transmissions used up, or after `disarm`) still runs and still logs what it decides: `sent` is false for those, and the partner never received the closing message.
+/// `qso.rs` logged them all alike; whether an unsent contact belongs in a log is for the log writer to decide, not hidden here.
 #[derive(Clone, Debug)]
 pub struct Logged {
     pub rec: QsoRecord,
     pub cfg: Config,
     pub by: QsoRole,
+    pub sent: bool,
 }
 
 /// What one decision produced, for the lines and the frame.
@@ -364,8 +369,12 @@ impl Session {
         self.decided = Some(t);
         let period = tx_plan::own_period(t);
         let heard = core::mem::take(&mut self.heard);
-        let Some(cfg) = self.cfg() else {
-            return Slot::None;
+        // the settings the running machine was made with: `cq TOKEN` / `cq NNN` live in the CQ machine's config, not in a fresh one made from `me`
+        // (`qso.rs` built it fresh, so its `cq POTA` was transmitted as a plain CQ: found by the first closed-loop run on the host, never seen on a board)
+        let cfg = match &self.role {
+            Role::Off => return Slot::None,
+            Role::Cq(a) => a.config().clone(),
+            Role::Hunt(h) => h.config().clone(),
         };
         let (tx, logged, phase, stopped, by) = match &mut self.role {
             Role::Off => return Slot::None,
@@ -429,7 +438,12 @@ impl Session {
         Slot::Decided(Outcome {
             tx_slot: t,
             tx: tx.map(|m| (m, cfg.clone())),
-            logged: logged.map(|rec| Logged { rec, cfg, by }),
+            logged: logged.map(|rec| Logged {
+                rec,
+                cfg,
+                by,
+                sent: armed_left.is_some(),
+            }),
             armed_left,
             phase,
             stopped,
