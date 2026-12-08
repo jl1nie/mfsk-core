@@ -89,21 +89,21 @@ the columns are what exists (`file:line`), what is missing, and what is more tha
 
 | scenario | exists | missing / extra |
 |---|---|---|
-| set the reference, the band and FT8 / FT4, start the activation | | |
-| CQ goes out each own period; a caller is answered | `activator.rs` | |
+| set the reference, the band and FT8 / FT4, start the activation | `me`, `target`, `cq TOKEN`, `arm`, `dial`, `mode` in `web_ui::COMMANDS`; `session.rs` | **host run 2026-12-08:** `me` + `target` + `cq POTA` + `arm` runs end to end. Missing: a reference-number field (the CQ token is the only carrier), `dial` / `mode` do nothing on the host (no radio), FT4 not wired in `apps/portable` |
+| CQ goes out each own period; a caller is answered | `activator.rs` | **seen on the host** at -10 dB through the real cells-flow decode: CQ, report, R-report, RR73, logged (`apps/portable/tests/qso.rs`). Found: `cq POTA` / `cq NNN` went out as a plain CQ (fixed in `session.rs`) |
 | two or more callers at once (waiting list, `PENDING_MAX` 8) | `activator.rs` | |
-| a caller repeats, drops out, or starts over (the counting question, section 2) | `activator.rs` | |
+| a caller repeats, drops out, or starts over (the counting question, section 2) | `activator.rs` | **seen:** a far station that keeps calling after RR73 is logged a second time (`W1AW` twice, activation count 2): the dupe rule is the activator's as-is (decision 2026-12-08), so the count rises. Not exercised: a caller that drops out mid-QSO |
 | tap another activator's CQ in the heard list and call them | `hunter.rs` | the UI to pick the CQ and the way out of the CQ loop |
-| leave CQ to call, then return to CQ (one activation, one log) | | how the two machines hand over (one TX owner at a time) |
+| leave CQ to call, then return to CQ (one activation, one log) | `Session` role + `Activation` | **built and unit-tested** (`count_survives_switch`); not run through the air. The activator's dupe memory does not survive a switch |
 | the other activator's reference (S2S / P2P) | | whether it is known, typed or not logged (see question 9) |
-| Halt during a keyed TX; resume | | |
-| change the frequency or the mode mid-activation | | |
-| the count reaches the set number: stop, say so | `activator.rs` | |
-| the radio link drops and comes back (USB, Wi-Fi remote) | | |
-| the slot clock drifts, or the phone's clock differs | | |
-| the SD card is full, missing or pulled; power is cut mid-write | | |
-| download the ADIF / ALL.TXT from a phone, and re-download after more QSOs | | |
-| the page is open on two phones at once | | |
+| Halt during a keyed TX; resume | `stop`, `disarm` (account needed) | **seen:** after `disarm` no further frame is keyed (`halt_mid_contact_keys_nothing_more`). **Found:** an unarmed machine still decides and logs the contact it was in; its RR73 never went out (`Logged.sent`). Missing: aborting a frame already being keyed in the same slot; resume is `arm` again |
+| change the frequency or the mode mid-activation | commands parse | **not exercised**: needs a radio source |
+| the count reaches the set number: stop, say so | `activator.rs`, `Activation` | built; `cq` refuses with "the target is reached"; the run to the target through the air is not in a test |
+| the radio link drops and comes back (USB, Wi-Fi remote) | | not built (no radio source) |
+| the slot clock drifts, or the phone's clock differs | `VirtualClock` only | not exercised: time following the decode DT is not built |
+| the SD card is full, missing or pulled; power is cut mid-write | | not built (no log writer) |
+| download the ADIF / ALL.TXT from a phone, and re-download after more QSOs | | not built; `Logged` carries the record, settings, machine and `sent` for the writer |
+| the page is open on two phones at once | `Hub` (one state, N subscribers), `/events` | **seen:** state rendered once, a never-reading subscriber is dropped and the decisions are identical (`a_stalled_display_does_not_move_the_decisions`). The touch page itself is not built |
 
 ## 4b. Structures not to build (owner, 2026-12-08)
 
