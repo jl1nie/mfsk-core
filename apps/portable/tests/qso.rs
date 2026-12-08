@@ -343,3 +343,37 @@ fn a_halt_during_our_keyed_slot_drops_the_frame() {
         e.decodes
     );
 }
+
+/// What a `/P` call costs, measured (2026-12-08): the same sixteen noise seeds at -20.5 dB (2500 Hz), our CQ answered by a station that calls, twenty slots. `JL1NIE/P` is a compound
+/// call, so neither the AP nor (on the other side, not simulated here) the partner's can be aimed (`ap_is_not_engaged_for_a_compound_call`). Completed QSOs: standard call 11 / 16,
+/// `/P` 5 / 16; at -20 dB 15 / 11, at -21 dB 3 / 0, and the same at -19 dB or stronger. Seeds this few move the borderline numbers; the test asserts the direction only.
+/// **Not all of it is the AP**: with the standard call's AP forced off the same seeds give 8 / 16, so about half the gap (11 -> 8) is the AP and the rest (8 -> 5) is not accounted for
+/// (the noise differs by message, sixteen seeds, or the type-2 message itself: not separated here). The test measures the cost of a `/P` call as a whole, not the AP's share.
+#[test]
+fn a_p_call_completes_fewer_qsos_at_minus_20_5_db() {
+    let completed = |me: &str| {
+        let mut n = 0;
+        for seed in 1..=16 {
+            let mut e = Engine::new(
+                Box::new(VirtualClock::new(START * 1_000_000_000)),
+                Box::new(SimAir::new(
+                    seed,
+                    -20.5,
+                    Far::hunter("W1AW", "FN31", 0, 1_000.0),
+                )),
+            );
+            send(&mut e, &format!("me {me} PM95"));
+            send(&mut e, "cq 1");
+            send(&mut e, "arm 40");
+            run(&mut e, START, 20);
+            n += !e.logged.is_empty() as usize;
+        }
+        n
+    };
+    let (std, portable) = (completed("JL1NIE"), completed("JL1NIE/P"));
+    println!("-20.5 dB, sixteen seeds: {std} QSOs with a standard call, {portable} with /P");
+    assert!(
+        std > portable,
+        "{std} with a standard call, {portable} with /P"
+    );
+}
