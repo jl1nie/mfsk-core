@@ -131,6 +131,81 @@ impl Default for Ring {
     }
 }
 
+/// Which QSO machine owns the transmitter (`session.rs`: one at a time, by construction).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QsoRole {
+    Off,
+    /// The CQ side (`activator.rs`).
+    Cq,
+    /// The caller's side (`hunter.rs`).
+    Call,
+}
+
+impl QsoRole {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            QsoRole::Off => "off",
+            QsoRole::Cq => "cq",
+            QsoRole::Call => "call",
+        }
+    }
+}
+
+/// Where the machine stands. A fixed set, so the JSON piece that carries it has a known size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QsoPhase {
+    Idle,
+    /// CQ out, nobody working.
+    Cq,
+    /// Called the target; nothing from them yet.
+    Calling,
+    /// A partner has answered.
+    Working,
+    /// The target number of contacts is reached.
+    Done,
+}
+
+impl QsoPhase {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            QsoPhase::Idle => "idle",
+            QsoPhase::Cq => "cq",
+            QsoPhase::Calling => "calling",
+            QsoPhase::Working => "working",
+            QsoPhase::Done => "done",
+        }
+    }
+}
+
+/// The QSO part of the status: what the operator needs to see to trust (or stop) the transmitter.
+pub struct QsoStatus<'a> {
+    pub role: QsoRole,
+    pub phase: QsoPhase,
+    /// The call being worked, or "".
+    pub partner: &'a str,
+    /// The text decided for the next own slot, or "" (cut to [`MSG_MAX`] characters when written).
+    pub next_tx: &'a str,
+    /// Contacts logged in this activation, by either machine.
+    pub logged: u16,
+    /// Stop after this many; 0 = never.
+    pub target: u16,
+    /// Transmissions left before the board disarms itself; 0 = dry.
+    pub armed_left: u16,
+}
+
+impl QsoStatus<'static> {
+    /// No machine running, nothing armed.
+    pub const OFF: QsoStatus<'static> = QsoStatus {
+        role: QsoRole::Off,
+        phase: QsoPhase::Idle,
+        partner: "",
+        next_tx: "",
+        logged: 0,
+        target: 0,
+        armed_left: 0,
+    };
+}
+
 /// What the page shows besides the rows.
 pub struct Status<'a> {
     pub utc_s: u32,
@@ -141,6 +216,7 @@ pub struct Status<'a> {
     pub dropped: u32,
     pub heap_kb: u32,
     pub armed: bool,
+    pub qso: QsoStatus<'a>,
 }
 
 /// What a request asks for.
@@ -148,6 +224,11 @@ pub struct Status<'a> {
 pub enum Request<'a> {
     Index,
     State,
+    /// `GET /events[?since=N]`: the rows newer than sequence number `N` (all of them without it), then every change, as they happen. A server that cannot hold a
+    /// connection (the Pico's one socket) answers 404 and the client falls back to [`Request::State`].
+    Events {
+        since: u32,
+    },
     /// `POST /cmd`: one line for `config.rs`'s parser (trailing CR / LF removed).
     Command(&'a str),
     NotFound,
@@ -164,6 +245,24 @@ fn find(h: &[u8], n: &[u8]) -> Option<usize> {
 
 fn starts_ci(h: &[u8], n: &[u8]) -> bool {
     h.len() >= n.len() && h[..n.len()].eq_ignore_ascii_case(n)
+}
+
+/// `since=N` in a query: `Some(0)` without one, `None` when `since` is not a `u32`. Other parameters are ignored.
+fn since_of(query: Option<&[u8]>) -> Option<u32> {
+    let Some(q) = query else { return Some(0) };
+    for kv in q.split(|&b| b == b'&') {
+        if let Some(v) = kv.strip_prefix(b"since=") {
+            if v.is_empty() || v.len() > 10 || !v.iter().all(u8::is_ascii_digit) {
+                return None;
+            }
+            let mut n: u64 = 0;
+            for &c in v {
+                n = n * 10 + (c - b'0') as u64;
+            }
+            return u32::try_from(n).ok();
+        }
+    }
+    Some(0)
 }
 
 /// Parses what a connection has read so far. No allocation; the returned command borrows `buf`.
@@ -187,11 +286,17 @@ pub fn parse(buf: &[u8]) -> Request<'_> {
     if !ver.starts_with(b"HTTP/1.") {
         return Request::BadRequest;
     }
-    // the query string is ignored
-    let path = path.split(|&b| b == b'?').next().unwrap_or(path);
+    // the query string is ignored, except `/events`'s `since`
+    let mut pq = path.splitn(2, |&b| b == b'?');
+    let path = pq.next().unwrap_or(path);
+    let query = pq.next();
     match (method, path) {
         (b"GET", b"/") => Request::Index,
         (b"GET", b"/state.json") => Request::State,
+        (b"GET", b"/events") => match since_of(query) {
+            Some(since) => Request::Events { since },
+            None => Request::BadRequest,
+        },
         (b"POST", b"/cmd") => {
             let mut len: Option<usize> = None;
             let mut rest = &head[(line_end + 2).min(head.len())..];
@@ -239,13 +344,60 @@ pub fn parse(buf: &[u8]) -> Request<'_> {
     }
 }
 
-/// A command that keys the transmitter or arms it (`call`, `cq`, `arm`: `rp2350-wifi/src/qso.rs`'s commands). The firmware lets these through on the web
-/// only with [`credentials_match`].
+/// One command line's first word, and what the web does with it.
+pub struct Command {
+    pub name: &'static str,
+    /// Keys the transmitter or arms it.
+    pub keying: bool,
+    /// Only reads: let through without the account.
+    pub reads: bool,
+}
+
+const fn cmd(name: &'static str, keying: bool, reads: bool) -> Command {
+    Command {
+        name,
+        keying,
+        reads,
+    }
+}
+
+/// **Every command line a board accepts**, in one table: the QSO machines' (`session.rs`) and the settings' (`rp2350-wifi/src/config.rs`). [`is_keying`] and
+/// [`needs_account`] read it, so a new command is classified where it is named; a host test fails when a word the parsers accept is not here.
+pub const COMMANDS: &[Command] = &[
+    cmd("show", false, true),
+    cmd("status", false, true),
+    // the QSO machines
+    cmd("me", false, false),
+    cmd("cq", true, false),
+    cmd("call", true, false),
+    cmd("stop", false, false),
+    cmd("arm", true, false),
+    cmd("disarm", false, false),
+    cmd("txdf", false, false),
+    cmd("sim", false, false),
+    // the settings
+    cmd("dial", false, false),
+    cmd("mode", false, false),
+    cmd("source", false, false),
+    cmd("icom", false, false),
+    cmd("spy", false, false),
+    cmd("ft4cand", false, false),
+    cmd("proto", false, false),
+    cmd("qso", false, false),
+    cmd("parity", false, false),
+    cmd("blind", false, false),
+    cmd("dump", false, false),
+];
+
+fn command_of(line: &str) -> Option<&'static Command> {
+    let w = line.split_ascii_whitespace().next()?;
+    COMMANDS.iter().find(|c| c.name == w)
+}
+
+/// A command that keys the transmitter or arms it (`call`, `cq`, `arm`). The web lets these through only with [`credentials_match`]. A word not in
+/// [`COMMANDS`] is not keying (no parser accepts it).
 pub fn is_keying(line: &str) -> bool {
-    matches!(
-        line.split_ascii_whitespace().next(),
-        Some("call" | "cq" | "arm")
-    )
+    command_of(line).is_some_and(|c| c.keying)
 }
 
 /// The text of an `Authorization: Basic <base64>` header in the request head (not decoded), or `None`: absent, another scheme, or the head is not complete.
@@ -333,14 +485,14 @@ pub fn credentials_match(b64: &[u8], user: &str, pass: &str) -> bool {
     diff == 0
 }
 
-/// Whether a command line needs the account on the web: **every command except the two that only read** (`show`, `status`; a blank line is `show`).
-/// [`is_keying`] is narrower (what keys the transmitter); the others still change what the board does: `dial` and `mode` move the radio, `icom` and `source` point the
-/// board elsewhere, `me` is the callsign a later `cq` transmits.
+/// Whether a command line needs the account on the web: **every command except the two that only read** (`show`, `status`; a blank line is `show`), and a word
+/// that is in no table too. [`is_keying`] is narrower (what keys the transmitter); the others still change what the board does: `dial` and `mode` move the radio,
+/// `icom` and `source` point the board elsewhere, `me` is the callsign a later `cq` transmits, `stop` and `disarm` end a transmission.
 pub fn needs_account(line: &str) -> bool {
-    !matches!(
-        line.split_ascii_whitespace().next(),
-        None | Some("show" | "status")
-    )
+    if line.split_ascii_whitespace().next().is_none() {
+        return false;
+    }
+    !command_of(line).is_some_and(|c| c.reads)
 }
 
 /// The status line and headers. The body is closed by the connection (`Connection: close`, no length), so a JSON body is streamed with no buffer.
@@ -391,7 +543,24 @@ fn json_str<W: Write>(out: &mut W, s: &str) -> fmt::Result {
 /// room): a firmware's staging buffer of this size never overflows. Pinned by a host test.
 pub const PIECE_MAX: usize = 256;
 
-/// `GET /state.json`, first piece: the status and the opening of the rows array. `total` is [`Ring::total`] at the moment the rows were counted.
+/// The keys of `state.json`'s top level and of its `qso` object, in the order written. Pinned by a host test against the rendered JSON.
+pub const STATE_FIELDS: &[&str] = &[
+    "utc", "dial", "source", "proto", "slots", "dropped", "heap_kb", "armed", "total", "qso",
+    "rows",
+];
+/// The keys of the `qso` object.
+pub const QSO_FIELDS: &[&str] = &[
+    "role",
+    "phase",
+    "partner",
+    "logged",
+    "target",
+    "armed_left",
+    "next",
+];
+
+/// `GET /state.json`, first piece: the status, up to `total` (which is [`Ring::total`] at the moment the rows were counted). The object stays open:
+/// [`state_qso`], [`state_qso_next`] and [`state_rows_open`] follow.
 pub fn state_head<W: Write>(out: &mut W, st: &Status<'_>, total: u32) -> fmt::Result {
     write!(
         out,
@@ -403,9 +572,44 @@ pub fn state_head<W: Write>(out: &mut W, st: &Status<'_>, total: u32) -> fmt::Re
     json_str(out, st.proto)?;
     write!(
         out,
-        ",\"slots\":{},\"dropped\":{},\"heap_kb\":{},\"armed\":{},\"total\":{},\"rows\":[",
+        ",\"slots\":{},\"dropped\":{},\"heap_kb\":{},\"armed\":{},\"total\":{}",
         st.slots, st.dropped, st.heap_kb, st.armed, total
     )
+}
+
+/// Second piece: the `qso` object's opening, up to `armed_left` (the partner's call is at most 13 characters, cut here).
+pub fn state_qso<W: Write>(out: &mut W, q: &QsoStatus<'_>) -> fmt::Result {
+    write!(
+        out,
+        ",\"qso\":{{\"role\":\"{}\",\"phase\":\"{}\",\"partner\":",
+        q.role.as_str(),
+        q.phase.as_str()
+    )?;
+    json_str(out, cut(q.partner, 13))?;
+    write!(
+        out,
+        ",\"logged\":{},\"target\":{},\"armed_left\":{}",
+        q.logged, q.target, q.armed_left
+    )
+}
+
+/// Third piece: the text decided for the next own slot (at most [`MSG_MAX`] characters), the last key of the `qso` object, which it leaves open.
+pub fn state_qso_next<W: Write>(out: &mut W, q: &QsoStatus<'_>) -> fmt::Result {
+    out.write_str(",\"next\":")?;
+    json_str(out, cut(q.next_tx, MSG_MAX))
+}
+
+/// Fourth piece: closes the `qso` object and opens the rows array.
+pub fn state_rows_open<W: Write>(out: &mut W) -> fmt::Result {
+    out.write_str("},\"rows\":[")
+}
+
+/// `s` cut to at most `n` characters, on a character boundary.
+fn cut(s: &str, n: usize) -> &str {
+    match s.char_indices().nth(n) {
+        Some((i, _)) => &s[..i],
+        None => s,
+    }
 }
 
 /// One row of the array; `first` is true for the first row written (no comma before it).
@@ -431,6 +635,9 @@ pub fn state_tail<W: Write>(out: &mut W) -> fmt::Result {
 /// answer writes the pieces itself, one at a time, taking each row from the ring by [`Ring::by_seq`].
 pub fn render_state<W: Write>(out: &mut W, st: &Status<'_>, ring: &Ring) -> fmt::Result {
     state_head(out, st, ring.total())?;
+    state_qso(out, &st.qso)?;
+    state_qso_next(out, &st.qso)?;
+    state_rows_open(out)?;
     for (i, r) in ring.newest_first().enumerate() {
         state_row(out, r, i == 0)?;
     }

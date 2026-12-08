@@ -11,6 +11,7 @@ fn st<'a>() -> Status<'a> {
         dropped: 1,
         heap_kb: 340,
         armed: false,
+        qso: QsoStatus::OFF,
     }
 }
 
@@ -371,6 +372,9 @@ fn pieces(ring: &Ring, st: &Status) -> (String, usize) {
     };
     let total = ring.total();
     one(&|p| state_head(p, st, total));
+    one(&|p| state_qso(p, &st.qso));
+    one(&|p| state_qso_next(p, &st.qso));
+    one(&|p| state_rows_open(p));
     // the way a firmware does it: by sequence number, from the total it saw
     let mut first = true;
     for age in 0..total.min(ROWS as u32) {
@@ -429,6 +433,16 @@ fn no_piece_is_longer_than_the_staging_buffer() {
         dropped: u32::MAX,
         heap_kb: u32::MAX,
         armed: true,
+        qso: QsoStatus {
+            role: QsoRole::Call,
+            phase: QsoPhase::Working,
+            // every character an escape, and longer than a call or a message can be: both are cut
+            partner: &"\"\\".repeat(10),
+            next_tx: &"\"\\".repeat(MSG_MAX),
+            logged: u16::MAX,
+            target: u16::MAX,
+            armed_left: u16::MAX,
+        },
     };
     let (_, longest) = pieces(&ring, &big);
     assert!(longest <= PIECE_MAX, "{longest} > {PIECE_MAX}");
@@ -470,4 +484,127 @@ fn a_decode_during_the_answer_cannot_repeat_a_row() {
     assert_eq!(small.by_seq(2).map(|r| r.utc_s), Some(2));
     assert!(small.by_seq(ROWS as u32 + 2).is_none(), "not pushed yet");
     assert!(Ring::new().by_seq(0).is_none());
+}
+
+// ---- the contract: the keys, the events request, the command table ----
+
+/// The object's keys, sorted (serde_json's map does not keep the order written).
+fn keys(v: &serde_json::Value) -> Vec<String> {
+    let mut k: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
+    k.sort();
+    k
+}
+
+fn sorted(t: &[&str]) -> Vec<String> {
+    let mut k: Vec<String> = t.iter().map(|s| s.to_string()).collect();
+    k.sort();
+    k
+}
+
+/// `STATE_FIELDS` and `QSO_FIELDS` are what `state.json` carries, no more and no fewer, in the order written (a client written from the table sees the same keys).
+#[test]
+fn state_json_keys_match_the_table() {
+    let q = QsoStatus {
+        role: QsoRole::Cq,
+        phase: QsoPhase::Working,
+        partner: "W1AW",
+        next_tx: "W1AW JL1NIE/P -07",
+        logged: 2,
+        target: 10,
+        armed_left: 5,
+    };
+    let s = Status { qso: q, ..st() };
+    let text = render(&Ring::new(), &s);
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(keys(&v), sorted(STATE_FIELDS));
+    assert_eq!(keys(&v["qso"]), sorted(QSO_FIELDS));
+    // and written in the table's order
+    for table in [STATE_FIELDS, QSO_FIELDS] {
+        let at: Vec<usize> = table
+            .iter()
+            .map(|k| text.find(&format!("\"{k}\":")).unwrap())
+            .collect();
+        assert!(at.windows(2).all(|w| w[0] < w[1]), "{table:?} at {at:?}");
+    }
+    assert_eq!(v["qso"]["role"], "cq");
+    assert_eq!(v["qso"]["phase"], "working");
+    assert_eq!(v["qso"]["partner"], "W1AW");
+    assert_eq!(v["qso"]["next"], "W1AW JL1NIE/P -07");
+    assert_eq!(v["qso"]["logged"], 2);
+    assert_eq!(v["qso"]["target"], 10);
+    assert_eq!(v["qso"]["armed_left"], 5);
+}
+
+/// A call or a message longer than its field is cut, never overflowing a piece.
+#[test]
+fn the_qso_texts_are_cut_to_their_fields() {
+    let q = QsoStatus {
+        partner: "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+        next_tx: &"X".repeat(100),
+        ..QsoStatus::OFF
+    };
+    let s = Status { qso: q, ..st() };
+    let v: serde_json::Value = serde_json::from_str(&render(&Ring::new(), &s)).unwrap();
+    assert_eq!(v["qso"]["partner"].as_str().unwrap().len(), 13);
+    assert_eq!(v["qso"]["next"].as_str().unwrap().len(), MSG_MAX);
+}
+
+fn get(path: &str) -> Vec<u8> {
+    format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").into_bytes()
+}
+
+#[test]
+fn the_events_request_reads_since() {
+    assert_eq!(parse(&get("/events")), Request::Events { since: 0 });
+    assert_eq!(parse(&get("/events?since=0")), Request::Events { since: 0 });
+    assert_eq!(
+        parse(&get("/events?since=41")),
+        Request::Events { since: 41 }
+    );
+    assert_eq!(
+        parse(&get("/events?x=1&since=7")),
+        Request::Events { since: 7 }
+    );
+    assert_eq!(
+        parse(&get("/events?since=4294967295")),
+        Request::Events { since: u32::MAX }
+    );
+    // not a number, nothing, or past a u32: refused, not read as 0 (which would replay the whole ring)
+    for bad in [
+        "/events?since=",
+        "/events?since=-1",
+        "/events?since=abc",
+        "/events?since=4294967296",
+        "/events?since=99999999999999999999",
+        "/events?since=1x",
+    ] {
+        assert_eq!(parse(&get(bad)), Request::BadRequest, "{bad}");
+    }
+    // the state page still ignores a query
+    assert_eq!(parse(&get("/state.json?since=5")), Request::State);
+}
+
+/// The table is shaped as the gates assume: unique words, the two reads, and exactly `cq` / `call` / `arm` keying.
+#[test]
+fn the_command_table_is_shaped_as_the_gates_assume() {
+    let mut names: Vec<_> = COMMANDS.iter().map(|c| c.name).collect();
+    names.sort();
+    let n = names.len();
+    names.dedup();
+    assert_eq!(names.len(), n, "a word is in the table twice");
+    let mut reads: Vec<_> = COMMANDS
+        .iter()
+        .filter(|c| c.reads)
+        .map(|c| c.name)
+        .collect();
+    reads.sort();
+    assert_eq!(reads, ["show", "status"]);
+    let mut keying: Vec<_> = COMMANDS
+        .iter()
+        .filter(|c| c.keying)
+        .map(|c| c.name)
+        .collect();
+    keying.sort();
+    assert_eq!(keying, ["arm", "call", "cq"]);
+    assert!(COMMANDS.iter().all(|c| !(c.keying && c.reads)));
 }

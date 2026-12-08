@@ -147,6 +147,8 @@ fn status<'a>() -> Status<'a> {
         dropped: DROPPED.load(Ordering::Relaxed),
         heap_kb: crate::ft8::heap_kb() as u32,
         armed: crate::qso::armed(),
+        // the QSO machines' own state arrives with `session.rs` (the next commit); until then the page shows no machine
+        qso: web_ui::QsoStatus::OFF,
     }
 }
 
@@ -175,13 +177,23 @@ async fn serve(s: &mut TcpSocket<'_>, req: &mut [u8], out: &mut [u8]) {
             if write_all(s, &out[..n]).await.is_err() {
                 return;
             }
-            let mut w = BufW { b: &mut out[..], n: 0 };
-            if web_ui::state_head(&mut w, &status(), total).is_err() {
-                return;
-            }
-            let n = w.n;
-            if write_all(s, &out[..n]).await.is_err() {
-                return;
+            // the status is read once: the pieces that carry it are one snapshot
+            let st = status();
+            let pieces: [&dyn Fn(&mut BufW) -> fmt::Result; 4] = [
+                &|w| web_ui::state_head(w, &st, total),
+                &|w| web_ui::state_qso(w, &st.qso),
+                &|w| web_ui::state_qso_next(w, &st.qso),
+                &|w| web_ui::state_rows_open(w),
+            ];
+            for piece in pieces {
+                let mut w = BufW { b: &mut out[..], n: 0 };
+                if piece(&mut w).is_err() {
+                    return;
+                }
+                let n = w.n;
+                if write_all(s, &out[..n]).await.is_err() {
+                    return;
+                }
             }
             let mut first = true;
             for age in 0..total.min(web_ui::ROWS as u32) {
@@ -216,7 +228,8 @@ async fn serve(s: &mut TcpSocket<'_>, req: &mut [u8], out: &mut [u8]) {
                 }
             }
         }
-        Request::NotFound => send(s, out, 404, "text/plain", b"not found").await,
+        // `/events` holds a connection open; this board has one socket, so it answers 404 and the client falls back to `/state.json` (`ZERO2W_WEB_UI.md` 4b)
+        Request::NotFound | Request::Events { .. } => send(s, out, 404, "text/plain", b"not found").await,
         Request::TooLarge => send(s, out, 413, "text/plain", b"too large").await,
         Request::BadRequest | Request::Incomplete => send(s, out, 400, "text/plain", b"bad request").await,
     }
