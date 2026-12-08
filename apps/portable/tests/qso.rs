@@ -24,7 +24,7 @@ fn engine(far: Far, snr: f64) -> Engine {
 
 fn run(e: &mut Engine, from: i64, slots: usize) {
     for i in 0..slots as i64 {
-        e.step_slot(from + 15 * i);
+        e.step_slot((from + 15 * i) * 1000);
     }
 }
 
@@ -157,7 +157,7 @@ fn noise_after_a_call_logs_nothing() {
     // the hunter gives up after its retries and the context goes with it: watch every slot, not the last
     let mut engaged = 0;
     for i in 0..20 {
-        e.step_slot(START + 15 * i);
+        e.step_slot((START + 15 * i) * 1000);
         engaged += e.ap_active() as usize;
     }
     assert!(
@@ -183,7 +183,7 @@ fn ap_is_not_engaged_for_a_compound_call() {
     send(&mut e, "arm 40");
     let mut engaged = false;
     for i in 0..8 {
-        e.step_slot(START + 15 * i);
+        e.step_slot((START + 15 * i) * 1000);
         engaged |= e.ap_active();
     }
     assert!(!e.logged.is_empty(), "the contact itself runs without it");
@@ -211,7 +211,7 @@ fn the_ap_context_finds_more_at_minus_20_db() {
             send(&mut e, "cq 1");
             send(&mut e, "arm 40");
             for i in 0..14 {
-                e.step_slot(START + 15 * i);
+                e.step_slot((START + 15 * i) * 1000);
                 engaged |= e.ap_active();
             }
             n += e.decodes.len();
@@ -376,4 +376,108 @@ fn a_p_call_completes_fewer_qsos_at_minus_20_5_db() {
         std > portable,
         "{std} with a standard call, {portable} with /P"
     );
+}
+
+/// FT4: the same QSO through FT4's 7.5 s slots, its own cells flow (emit at 5.9 s, SIC at 6.0 s) and its own encoder, at -10 dB. Our frames are in the odd slots (7.5 s + 15 s k),
+/// the contact is logged once, and the files say FT4.
+#[test]
+fn an_ft4_cq_is_answered_and_logged() {
+    let d = std::env::temp_dir().join(format!("mfskp-{}-ft4", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let mut e = Engine::new(
+        Box::new(VirtualClock::new(START * 1_000_000_000)),
+        Box::new(SimAir::new(
+            1,
+            -10.0,
+            Far::hunter("W1AW", "FN31", 0, 1_000.0),
+        )),
+    )
+    .with_logbook(mfsk_portable::logbook::Logbook::open(&d));
+    send(&mut e, "proto ft4");
+    assert_eq!(e.proto(), mfsk_portable::air::Proto::Ft4);
+    send(&mut e, "me JL1NIE/P PM95");
+    send(&mut e, "cq 1");
+    send(&mut e, "arm 40");
+    for i in 0..16 {
+        e.step_slot(START * 1000 + i * 7_500);
+    }
+    let t = texts(&e);
+    assert_eq!(t[0], "CQ JL1NIE/P PM95");
+    assert!(t[1].starts_with("W1AW JL1NIE/P -"), "{t:?}");
+    assert_eq!(t[2], "W1AW JL1NIE/P RR73", "{t:?}");
+    assert_eq!(e.logged.len(), 1, "{t:?}");
+    assert!(e.logged[0].sent);
+    // our slots: the odd ones of the 7.5 s grid, so 15 s apart
+    for x in &e.tx_log {
+        assert_eq!((x.slot_ms - START * 1000) % 15_000, 7_500, "{x:?}");
+    }
+    let adi = mfsk_portable::logbook::list_files(&d)
+        .into_iter()
+        .find(|f| f.0.ends_with(".adi"))
+        .expect("an ADIF file")
+        .0;
+    let a = std::fs::read_to_string(d.join(&adi)).unwrap();
+    assert!(
+        a.contains("<mode:4>MFSK") && a.contains("<submode:3>FT4"),
+        "{a}"
+    );
+    let all = std::fs::read_to_string(d.join("ALL-20261208.TXT")).unwrap();
+    assert!(
+        all.lines().any(|l| l.contains(" Rx FT4 ")) && all.lines().any(|l| l.contains(" Tx FT4 ")),
+        "{all}"
+    );
+    assert!(!all.contains(" FT8 "), "{all}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// The precision guard for FT4 (principle 5): its SIC passes are the phantom-prone part. Our CQ on a noise floor, nobody answering, 40 slots (five minutes... of 7.5 s): nothing decoded, nothing logged.
+#[test]
+fn ft4_noise_only_logs_nothing() {
+    let mut e = engine(Far::silent(), -10.0);
+    send(&mut e, "proto ft4");
+    send(&mut e, "me JL1NIE PM95");
+    send(&mut e, "cq 1");
+    send(&mut e, "arm 40");
+    for i in 0..40 {
+        e.step_slot(START * 1000 + i * 7_500);
+    }
+    assert!(e.decodes.is_empty(), "phantom decodes: {:?}", e.decodes);
+    assert!(e.logged.is_empty());
+    assert!(
+        !e.tx_log.is_empty() && e.tx_log.iter().all(|t| t.text == "CQ JL1NIE PM95"),
+        "{:?}",
+        texts(&e)
+    );
+}
+
+/// `proto` changes the protocol only with the machines off (a half-way QSO of one mode means nothing in the other), switches both ways, and a source with only FT8 slots refuses FT4.
+#[test]
+fn proto_is_switched_only_when_nothing_runs_and_only_where_the_source_has_it() {
+    let mut e = engine(Far::silent(), -10.0);
+    send(&mut e, "me JL1NIE/P PM95");
+    send(&mut e, "cq 1");
+    assert!(
+        e.command("proto ft4").unwrap_err().contains("stop"),
+        "while a CQ runs"
+    );
+    assert_eq!(e.proto(), mfsk_portable::air::Proto::Ft8);
+    send(&mut e, "stop");
+    send(&mut e, "proto ft4");
+    assert_eq!(e.session.timing(), mfsk_app_shared_hosttest::tx_plan::FT4);
+    send(&mut e, "proto ft8");
+    assert_eq!(e.session.timing(), mfsk_app_shared_hosttest::tx_plan::FT8);
+    assert!(e.command("proto ft5").is_err());
+    let mut w = Engine::new(
+        Box::new(VirtualClock::new(START * 1_000_000_000)),
+        Box::new(mfsk_portable::air::WavAir::from_slots(vec![vec![
+            0;
+            120_000
+        ]])),
+    );
+    assert!(
+        w.command("proto ft4")
+            .unwrap_err()
+            .contains("FT8 slots only")
+    );
+    assert_eq!(w.proto(), mfsk_portable::air::Proto::Ft8);
 }

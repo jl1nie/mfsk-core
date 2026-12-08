@@ -109,7 +109,7 @@ pub fn keyed_slot(b_s: i64) -> bool {
 /// A decode of slot `slot_s` (its text, SNR, frequency, DT): the station remembered, and with `to_pool` a message addressed to this station kept for the
 /// next decision. Core 1, at the emit (the emit's decodes, their SNR from the store's baseline) and at the tail (all of the slot's, `to_pool` for the tail's own).
 pub fn decoded(slot_s: i64, text: &str, snr: f32, freq: f32, dt: f32, to_pool: bool) {
-    with(|st| st.decoded(slot_s, text, snr, freq, dt, to_pool));
+    with(|st| st.decoded(slot_s * 1000, text, snr, freq, dt, to_pool));
 }
 
 /// Whether `text` is addressed to this station (core 1 corrects such a decode's SNR at the emit).
@@ -120,17 +120,19 @@ pub fn to_me(text: &str) -> bool {
 /// Slot `slot_s`'s decodes are in (`tail`: its tail's too): the decision for the next slot, if it is ours and not decided yet. Core 1.
 pub fn slot_done(slot_s: i64, tail: bool) {
     let now = crate::ft8::utc_now_ns();
-    let o = match with(|st| st.slot_done(slot_s, now, crate::tx::BUFFER_NS, 8_000)) {
+    let o = match with(|st| st.slot_done(slot_s * 1000, now, crate::tx::BUFFER_NS, 8_000)) {
         Slot::None => return,
         // past the frame's start: no decision for this slot (the heard ones wait for the next)
         Slot::TooLate(t) => {
-            let (h, m, s) = hms(t);
+            let (h, m, s) = hms(t / 1000);
             info!("qso: the decision for {:02}{:02}{:02} came too late ({}): nothing sent", h, m, s, if tail { "tail" } else { "emit" });
             return;
         }
         Slot::Decided(o) => o,
     };
-    let (h, m, s) = hms(o.tx_slot);
+    // the session names a slot by its start in ms (FT4's are not whole seconds); this board is FT8's: whole seconds
+    let tx_slot = o.tx_slot / 1000;
+    let (h, m, s) = hms(tx_slot);
     let txdf = with(|st| st.txdf());
     // the label the old code printed: "call" for any active hunter (its phase is Working as well as Calling), "cq" for the activator
     let calling = with(|st| st.snapshot().role) == QsoRole::Call;
@@ -144,8 +146,8 @@ pub fn slot_done(slot_s: i64, tail: bool) {
             let text = msg.text(cfg);
             let armed = o.armed_left.is_some();
             if armed && let Some(tones) = tones_of(msg, cfg) {
-                TX_SLOT.store(o.tx_slot, Ordering::Release);
-                FRAME.lock(|f| *f.borrow_mut() = Some(Frame { slot_s: o.tx_slot, tones, f0: txdf, text: text.clone() }));
+                TX_SLOT.store(tx_slot, Ordering::Release);
+                FRAME.lock(|f| *f.borrow_mut() = Some(Frame { slot_s: tx_slot, tones, f0: txdf, text: text.clone() }));
             }
             info!(
                 "tx {:02}{:02}{:02} {:4.0} Hz {} ({}{}; decided at the {} {:+.0} ms)",
@@ -157,7 +159,7 @@ pub fn slot_done(slot_s: i64, tail: bool) {
                 if armed { "armed, " } else { "dry" },
                 o.armed_left.map_or(AString::new(), |n| alloc::format!("{} left", n)),
                 if tail { "tail" } else { "emit" },
-                (now - o.tx_slot * 1_000_000_000) as f32 / 1e6
+                (now - tx_slot * 1_000_000_000) as f32 / 1e6
             );
             if o.armed_left == Some(0) {
                 info!("qso: the armed transmissions are used up: dry from now (arm again to transmit)");
@@ -246,7 +248,7 @@ fn packs(call: &str, grid: &str) -> bool {
 /// decode of TEXT in the slot now, for a test), `status`, `target N` (stop the CQ side after N contacts in all, 0: never), `reset` (the count to 0).
 pub fn command(line: &str) -> Option<Result<(), &'static str>> {
     let now_s = crate::ft8::utc_now_ns().div_euclid(1_000_000_000);
-    let r = with(|st| st.command(line, now_s, packs))?;
+    let r = with(|st| st.command(line, now_s * 1000, packs))?;
     let r = r.map(|effect| {
         match effect {
             Effect::None => {}

@@ -11,6 +11,11 @@ const RATE: u32 = 8_000;
 /// UTC seconds, slot-aligned (parity 0): 15000 / 15 = 1000, even.
 const T0: i64 = 15_000;
 
+/// The tests keep their times in seconds; the session names a slot by its start in ms.
+fn ms(s: i64) -> i64 {
+    s * 1000
+}
+
 fn packs(_: &str, _: &str) -> bool {
     true
 }
@@ -18,23 +23,24 @@ fn packs(_: &str, _: &str) -> bool {
 fn ready() -> Session {
     let mut s = Session::new();
     assert!(
-        s.command("me JL1NIE/P PM95", T0 + 3, packs)
+        s.command("me JL1NIE/P PM95", ms(T0 + 3), packs)
             .unwrap()
             .is_ok()
     );
     // armed: a contact counts toward the activation only when its closing message goes out (the dry cases disarm)
-    assert!(s.command("arm 40", T0 + 3, packs).unwrap().is_ok());
+    assert!(s.command("arm 40", ms(T0 + 3), packs).unwrap().is_ok());
     s
 }
 
 fn cmd(s: &mut Session, line: &str) -> Result<Effect, &'static str> {
-    s.command(line, T0 + 3, packs).expect("a session command")
+    s.command(line, ms(T0 + 3), packs)
+        .expect("a session command")
 }
 
 /// The decision after slot `slot_s`, taken just before the next boundary (on time).
 fn decide(s: &mut Session, slot_s: i64) -> Slot {
     s.slot_done(
-        slot_s,
+        ms(slot_s),
         (slot_s + 15) * 1_000_000_000 - 500_000_000,
         BUFFER_NS,
         RATE,
@@ -55,11 +61,25 @@ fn text(o: &Outcome) -> String {
 
 /// Our CQ is out, then `call` answers in the other parity: report, R-report, RR73. Returns the slot the next decision starts after.
 fn cq_contact(s: &mut Session, ps: i64, call: &str) -> (Outcome, i64) {
-    s.decoded(ps, &format!("{ME} {call} FN31"), -8.0, 1_000.0, 0.1, true);
+    s.decoded(
+        ms(ps),
+        &format!("{ME} {call} FN31"),
+        -8.0,
+        1_000.0,
+        0.1,
+        true,
+    );
     let a = decided(decide(s, ps));
     assert_eq!(text(&a), format!("{call} {ME} -08"), "the report");
     let ps = ps + 30;
-    s.decoded(ps, &format!("{ME} {call} R-12"), -8.0, 1_000.0, 0.1, true);
+    s.decoded(
+        ms(ps),
+        &format!("{ME} {call} R-12"),
+        -8.0,
+        1_000.0,
+        0.1,
+        true,
+    );
     let b = decided(decide(s, ps));
     assert_eq!(text(&b), format!("{call} {ME} RR73"));
     (b, ps + 30)
@@ -72,7 +92,7 @@ fn a_cq_is_answered_through_to_the_log() {
     assert_eq!(s.snapshot().role, QsoRole::Cq);
     // the first decision, after slot T0 (parity 0): our slots are the other parity, 15015
     let o = decided(decide(&mut s, T0));
-    assert_eq!(o.tx_slot, T0 + 15);
+    assert_eq!(o.tx_slot, ms(T0 + 15));
     assert_eq!(text(&o), "CQ JL1NIE/P PM95");
     assert_eq!(o.phase, QsoPhase::Cq);
     assert!(o.logged.is_none());
@@ -209,7 +229,7 @@ fn no_machine_no_decision() {
     let mut s = ready();
     assert!(matches!(decide(&mut s, T0), Slot::None));
     // and a decode is remembered but pooled for nobody
-    s.decoded(T0, &format!("{ME} W1AW FN31"), -5.0, 1_000.0, 0.0, true);
+    s.decoded(ms(T0), &format!("{ME} W1AW FN31"), -5.0, 1_000.0, 0.0, true);
     cmd(&mut s, "cq").unwrap();
     let o = decided(decide(&mut s, T0));
     assert_eq!(
@@ -226,13 +246,13 @@ fn a_late_decision_sends_nothing_and_keeps_what_was_heard() {
     cmd(&mut s, "cq").unwrap();
     decided(decide(&mut s, T0));
     let ps = T0 + 30;
-    s.decoded(ps, &format!("{ME} W1AW FN31"), -8.0, 1_000.0, 0.1, true);
+    s.decoded(ms(ps), &format!("{ME} W1AW FN31"), -8.0, 1_000.0, 0.1, true);
     let t = ps + 15;
     let late = mfsk_app_shared_hosttest::tx_plan::send_start_ns(t, BUFFER_NS)
         + mfsk_app_shared_hosttest::tx_plan::MAX_CUT_NS
         + 1;
-    match s.slot_done(ps, late, BUFFER_NS, RATE) {
-        Slot::TooLate(x) => assert_eq!(x, t),
+    match s.slot_done(ms(ps), late, BUFFER_NS, RATE) {
+        Slot::TooLate(x) => assert_eq!(x, ms(t)),
         other => panic!("{other:?}"),
     }
     // not decided: the same slot can still be decided on time, with the caller still in the pool
@@ -282,12 +302,12 @@ fn halt_mid_contact_sends_nothing_more() {
     cmd(&mut s, "arm").unwrap();
     decided(decide(&mut s, T0));
     let ps = T0 + 30;
-    s.decoded(ps, &format!("{ME} W1AW FN31"), -8.0, 1_000.0, 0.1, true);
+    s.decoded(ms(ps), &format!("{ME} W1AW FN31"), -8.0, 1_000.0, 0.1, true);
     let o = decided(decide(&mut s, ps));
     assert_eq!(o.armed_left, Some(8));
     cmd(&mut s, "stop").unwrap();
     s.decoded(
-        ps + 30,
+        ms(ps + 30),
         &format!("{ME} W1AW R-12"),
         -8.0,
         1_000.0,
@@ -304,7 +324,7 @@ fn the_commands_refuse_what_they_cannot_do() {
     assert!(cmd(&mut s, "call W1AW").is_err());
     assert!(cmd(&mut s, "me JL1NIE").is_err(), "no grid");
     assert!(
-        s.command("me JL1NIE PM95", T0, |_, _| false)
+        s.command("me JL1NIE PM95", ms(T0), |_, _| false)
             .unwrap()
             .is_err(),
         "does not pack"
@@ -321,20 +341,27 @@ fn the_commands_refuse_what_they_cannot_do() {
         "two digits are not a CQ number"
     );
     assert!(
-        s.command("dial 7074000", T0, packs).is_none(),
+        s.command("dial 7074000", ms(T0), packs).is_none(),
         "a settings line is not the session's"
     );
 }
 
 /// The caller's side: a station heard calling CQ is called, answers, and the contact is logged by the caller's machine.
 fn hunt_contact(s: &mut Session, hs: i64, call: &str) -> Outcome {
-    s.decoded(hs, &format!("CQ {call} FN31"), -5.0, 1_200.0, 0.2, false);
+    s.decoded(
+        ms(hs),
+        &format!("CQ {call} FN31"),
+        -5.0,
+        1_200.0,
+        0.2,
+        false,
+    );
     cmd(s, &format!("call {call}")).unwrap();
     let a = decided(decide(s, hs));
-    assert_eq!(a.tx_slot, hs + 15);
+    assert_eq!(a.tx_slot, ms(hs + 15));
     assert_eq!(text(&a), format!("{call} {ME} PM95"), "Tx1");
     s.decoded(
-        hs + 30,
+        ms(hs + 30),
         &format!("{ME} {call} -10"),
         -9.0,
         1_200.0,
@@ -344,7 +371,7 @@ fn hunt_contact(s: &mut Session, hs: i64, call: &str) -> Outcome {
     let b = decided(decide(s, hs + 30));
     assert_eq!(text(&b), format!("{call} {ME} R-09"), "Tx3");
     s.decoded(
-        hs + 60,
+        ms(hs + 60),
         &format!("{ME} {call} RR73"),
         -9.0,
         1_200.0,
@@ -371,13 +398,13 @@ fn calling_replaces_cq_and_no_decision_carries_both() {
     let mut s = ready();
     cmd(&mut s, "cq").unwrap();
     decided(decide(&mut s, T0));
-    s.decoded(T0 + 30, "CQ K1ABC FN31", -5.0, 1_200.0, 0.2, false);
+    s.decoded(ms(T0 + 30), "CQ K1ABC FN31", -5.0, 1_200.0, 0.2, false);
     cmd(&mut s, "call K1ABC").unwrap();
     assert_eq!(s.snapshot().role, QsoRole::Call);
     assert_eq!(s.snapshot().phase, QsoPhase::Calling);
     // a caller to our CQ now is not answered by a CQ machine (there is none)
     s.decoded(
-        T0 + 30,
+        ms(T0 + 30),
         &format!("{ME} W1AW FN31"),
         -8.0,
         1_000.0,
@@ -455,7 +482,7 @@ fn the_snapshot_names_the_partner_and_the_next_message() {
     decided(decide(&mut s, T0));
     assert_eq!(s.snapshot().next_tx, "CQ JL1NIE/P PM95");
     s.decoded(
-        T0 + 30,
+        ms(T0 + 30),
         &format!("{ME} W1AW FN31"),
         -8.0,
         1_000.0,
@@ -478,7 +505,7 @@ fn stations_heard_are_remembered_and_the_oldest_goes() {
     let mut s = ready();
     for i in 0..(STATIONS as i64 + 3) {
         s.decoded(
-            T0 + i * 15,
+            ms(T0 + i * 15),
             &format!("CQ K{i}AB FN31"),
             -5.0,
             1_000.0,
@@ -574,9 +601,12 @@ fn the_session_claims_its_words_and_no_others() {
     let mut s = ready();
     for w in &words {
         // `Some` whatever the result (a bad argument is an error, not "not mine")
-        assert!(s.command(w, T0, packs).is_some(), "{w}");
+        assert!(s.command(w, ms(T0), packs).is_some(), "{w}");
     }
     for w in arm_words(CONFIG_RS, "pub fn apply(") {
-        assert!(s.command(&w, T0, packs).is_none(), "{w} is the settings'");
+        assert!(
+            s.command(&w, ms(T0), packs).is_none(),
+            "{w} is the settings'"
+        );
     }
 }

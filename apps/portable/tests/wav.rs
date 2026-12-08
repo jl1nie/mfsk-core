@@ -49,7 +49,7 @@ fn a_recorded_slot_decodes_into_the_ring() {
         );
         let (_t, rx) = std::sync::mpsc::sync_channel(1);
         e.attach(rx, events);
-        e.step_slot(START);
+        e.step_slot((START) * 1000);
         let got: Vec<String> = e.decodes.iter().map(|(_, t)| t.clone()).collect();
 
         // precision: nothing the faithful decoder does not also decode (a phantom would be a non-message here)

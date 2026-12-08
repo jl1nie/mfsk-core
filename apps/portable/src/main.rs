@@ -96,25 +96,32 @@ fn main() {
             log_dir.clone(),
         )
     });
+    // `--proto ft4`: the protocol is set before anything else, while the machines are off
+    if let Some(p) = arg(&args, "--proto") {
+        println!("> proto {p}: {:?}", engine.command(&format!("proto {p}")));
+    }
     for l in &script {
         println!("> {l}: {:?}", engine.command(l));
     }
     let calling = arg(&args, "--sim").as_deref() == Some("call");
     let n = slots.unwrap_or(40);
-    let mut s = start_s;
+    let period_ms = engine.proto().timing().period_ms;
+    // the far station's CQ must be in the decodes first: 60 s in, as the FT8 slot 4 is
+    let call_at = 60_000 / period_ms;
+    let mut s = start_s * 1000;
     for i in 0..n {
         let before = engine.decodes.len();
         engine.step_slot(s);
         for (slot, t) in &engine.decodes[before..] {
-            println!("{slot} RX {t}");
+            println!("{:.1} RX {t}", *slot as f64 / 1000.0);
         }
-        if calling && i == 4 {
+        if calling && i as i64 == call_at {
             println!("> call W1AW: {:?}", engine.command("call W1AW"));
         }
-        s += 15;
+        s += period_ms;
     }
     for t in &engine.tx_log {
-        println!("{} TX {}", t.slot_s, t.text);
+        println!("{:.1} TX {}", t.slot_ms as f64 / 1000.0, t.text);
     }
     for l in &engine.logged {
         println!(

@@ -24,7 +24,7 @@ use crate::activator::{
     Activator, Call, Config, CqModifier, Heard, PartnerStage, Phase, QsoRecord, TxMsg,
 };
 use crate::hunter::{HuntPhase, Hunter};
-use crate::tx_plan;
+use crate::tx_plan::{self, Timing};
 use crate::web_ui::{QsoPhase, QsoRole, QsoStatus};
 
 /// Our audio frequency unless `txdf` says otherwise.
@@ -43,7 +43,7 @@ struct Station {
     snr: i8,
     freq: f32,
     dt: f32,
-    slot_s: i64,
+    slot_ms: i64,
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -134,6 +134,8 @@ pub struct Session {
     decided: Option<i64>,
     stations: Vec<Station, STATIONS>,
     activation: Activation,
+    /// The slot grid (FT8's by default): slots are named by their start in UTC milliseconds.
+    timing: Timing,
     /// The award reference of this activation (`ref SOTA JA/TK-001`): written to each ADIF record.
     reference: Option<Reference>,
     phase: QsoPhase,
@@ -187,6 +189,7 @@ impl Session {
                 logged: 0,
                 target: 0,
             },
+            timing: tx_plan::FT8,
             reference: None,
             phase: QsoPhase::Idle,
             next_tx: String::new(),
@@ -229,6 +232,19 @@ impl Session {
             .map(|r| (if r.pota { "POTA" } else { "SOTA" }, r.id.as_str()))
     }
 
+    /// The slot grid in use.
+    pub fn timing(&self) -> Timing {
+        self.timing
+    }
+
+    /// Change the slot grid (FT8 <-> FT4). The caller does it with the machines off: a half-way QSO of one mode means nothing in the other, and the slots of the old grid are not
+    /// the new one's.
+    pub fn set_timing(&mut self, t: Timing) {
+        self.timing = t;
+        self.decided = None;
+        self.heard.clear();
+    }
+
     pub fn activation(&self) -> Activation {
         self.activation
     }
@@ -261,11 +277,11 @@ impl Session {
         }
     }
 
-    /// A decode of slot `slot_s` (its text, SNR, frequency, DT): the station remembered, and with `to_pool` a message addressed to this station kept for the next
+    /// A decode of slot `slot_ms` (its text, SNR, frequency, DT): the station remembered, and with `to_pool` a message addressed to this station kept for the next
     /// decision. Ported as it was in `qso.rs`.
     pub fn decoded(
         &mut self,
-        slot_s: i64,
+        slot_ms: i64,
         text: &str,
         snr: f32,
         freq: f32,
@@ -319,7 +335,7 @@ impl Session {
             snr,
             freq,
             dt,
-            slot_s,
+            slot_ms,
         };
         match self.stations.iter().position(|x| x.call.as_str() == from) {
             Some(i) => self.stations[i] = s,
@@ -330,7 +346,7 @@ impl Session {
                         .stations
                         .iter()
                         .enumerate()
-                        .min_by_key(|(_, x)| x.slot_s)
+                        .min_by_key(|(_, x)| x.slot_ms)
                         .map_or(0, |(i, _)| i);
                     self.stations.swap_remove(i);
                 }
@@ -368,23 +384,27 @@ impl Session {
                 .is_some_and(|c| crate::activator::same_base(strip_hash(c), me))
     }
 
-    /// Slot `slot_s`'s decodes are in: the decision for the next slot, if it is ours and not decided yet. `now_ns` is UTC; `buffer_ns` the transmitter's play-out
+    /// Slot `slot_ms`'s decodes are in: the decision for the next slot, if it is ours and not decided yet. `now_ns` is UTC; `buffer_ns` the transmitter's play-out
     /// delay (`tx_plan::send_start_ns`); `rate_hz` the rate the frame is sent at (`cut_samples`).
-    pub fn slot_done(&mut self, slot_s: i64, now_ns: i64, buffer_ns: i64, rate_hz: u32) -> Slot {
+    pub fn slot_done(&mut self, slot_ms: i64, now_ns: i64, buffer_ns: i64, rate_hz: u32) -> Slot {
         if matches!(self.role, Role::Off) {
             return Slot::None;
         }
-        let Some(t) = tx_plan::decision_for(slot_s, self.tx_parity) else {
+        let Some(t) = self.timing.decision_for(slot_ms, self.tx_parity) else {
             return Slot::None;
         };
         if self.decided == Some(t) {
             return Slot::None;
         }
-        if tx_plan::cut_samples(t, buffer_ns, now_ns, rate_hz).is_none() {
+        if self
+            .timing
+            .cut_samples(t, buffer_ns, now_ns, rate_hz)
+            .is_none()
+        {
             return Slot::TooLate(t);
         }
         self.decided = Some(t);
-        let period = tx_plan::own_period(t);
+        let period = self.timing.own_period(t);
         let heard = core::mem::take(&mut self.heard);
         // the settings the running machine was made with: `cq TOKEN` / `cq NNN` live in the CQ machine's config, not in a fresh one made from `me`
         // (`qso.rs` built it fresh, so its `cq POTA` was transmitted as a plain CQ: found by the first closed-loop run on the host, never seen on a board)
@@ -469,21 +489,21 @@ impl Session {
         })
     }
 
-    /// A line for the QSO machines; `None` when the command is not theirs (it goes to the settings' parser). `now_s` is UTC seconds; `packs` says whether a call and
+    /// A line for the QSO machines; `None` when the command is not theirs (it goes to the settings' parser). `now_ms` is UTC milliseconds; `packs` says whether a call and
     /// grid pack. Ported from `qso.rs`'s `command`, plus `target N` and `reset` (the activation's count, see the module's note).
     ///
     /// `me CALL GRID`, `cq [0|1] [TOKEN|NNN]`, `call CALL`, `stop`, `arm [N]`, `disarm`, `txdf HZ`, `sim TEXT`, `status`, `target N`, `reset`.
     pub fn command(
         &mut self,
         line: &str,
-        now_s: i64,
+        now_ms: i64,
         packs: Packs,
     ) -> Option<Result<Effect, &'static str>> {
         let line = line.trim();
         let (cmd, arg) = line
             .split_once(' ')
             .map_or((line, ""), |(c, a)| (c, a.trim()));
-        let slot_now = now_s - now_s.rem_euclid(15);
+        let slot_now = now_ms - now_ms.rem_euclid(self.timing.period_ms);
         let r: Result<Effect, &'static str> = match cmd {
             "me" => (|| {
                 let mut w = arg.split_whitespace();
@@ -514,7 +534,7 @@ impl Session {
                 let Some(mut cfg) = self.cfg() else {
                     return Err("cq: me CALL GRID first");
                 };
-                let mut parity = 1 - tx_plan::parity(slot_now);
+                let mut parity = 1 - self.timing.parity(slot_now);
                 for a in arg.split_whitespace() {
                     match a {
                         "0" | "1" => parity = a.parse().unwrap_or(0),
@@ -567,7 +587,7 @@ impl Session {
                 }
                 self.role = Role::Hunt(h);
                 self.phase = QsoPhase::Calling;
-                self.tx_parity = 1 - tx_plan::parity(s.slot_s);
+                self.tx_parity = 1 - self.timing.parity(s.slot_ms);
                 self.decided = None;
                 self.heard.clear();
                 self.next_tx.clear();

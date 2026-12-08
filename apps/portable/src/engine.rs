@@ -20,7 +20,7 @@ use mfsk_app_shared_hosttest::{adif, all_txt};
 use mfsk_core::ft8::decode_block::{ApContext, ApStage};
 use mfsk_serve::{EMIT_ROWS, Step, Stream};
 
-use crate::air::{Air, RATE};
+use crate::air::{Air, Proto, RATE};
 use crate::clock::Clock;
 use crate::logbook::Logbook;
 
@@ -29,6 +29,9 @@ const CHUNK: usize = RATE as usize / 10;
 const CHUNK_NS: i64 = 100_000_000;
 /// The SIC starts this long into the slot (`PROFILES.md` section 0: 14.0 s on the Zero 2 W).
 const SIC_AT_NS: i64 = 14_000_000_000;
+/// FT4's early emit and SIC, from the slot's start.
+const FT4_EMIT_AT_NS: i64 = 5_900_000_000;
+const FT4_SIC_AT_NS: i64 = 6_000_000_000;
 /// The transmitter's play-out delay the frame is sent ahead by (`tx_plan::send_start_ns`); the IC-705's network remote asks for 150 ms.
 const BUFFER_NS: i64 = 150_000_000;
 
@@ -110,7 +113,7 @@ impl StatusOwned {
 /// A frame the transmitter was given.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TxRecord {
-    pub slot_s: i64,
+    pub slot_ms: i64,
     pub text: String,
     /// Dropped on the air by a `stop` / `disarm` during its slot.
     pub aborted: bool,
@@ -119,7 +122,7 @@ pub struct TxRecord {
 /// A decision, keyed or dry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Decision {
-    pub slot_s: i64,
+    pub slot_ms: i64,
     pub text: String,
     pub keyed: bool,
 }
@@ -148,6 +151,8 @@ pub struct Engine {
     dial_hz: u32,
     /// The log on disk, if a directory was given.
     log: Option<Logbook>,
+    /// FT8 or FT4: the slot's length, the decoder's flow, the messages' encoder.
+    proto: Proto,
 }
 
 fn packs(call: &str, grid: &str) -> bool {
@@ -175,7 +180,12 @@ impl Engine {
             dropped: 0,
             dial_hz: 0,
             log: None,
+            proto: Proto::Ft8,
         }
+    }
+
+    pub fn proto(&self) -> Proto {
+        self.proto
     }
 
     /// Keep the log in this logbook: contacts (ADIF, one file per activation) and every decode and transmission (`ALL.TXT`, one file per day).
@@ -225,7 +235,7 @@ impl Engine {
             utc_s: (self.clock.now_ns() / 1_000_000_000).rem_euclid(86_400) as u32,
             dial_hz: self.dial_hz,
             source: self.air.name(),
-            proto: "ft8",
+            proto: self.proto.name(),
             slots: self.slots,
             dropped: self.dropped,
             armed: self.session.armed() > 0,
@@ -246,14 +256,15 @@ impl Engine {
 
     /// A line from the operator: the session's, or a setting.
     pub fn command(&mut self, line: &str) -> Result<String, String> {
-        let now_s = self.clock.now_ns().div_euclid(1_000_000_000);
-        let r = match self.session.command(line, now_s, packs) {
+        let now_ms = self.clock.now_ns().div_euclid(1_000_000);
+        let period_ms = self.proto.timing().period_ms;
+        let r = match self.session.command(line, now_ms, packs) {
             Some(Ok(effect)) => {
                 if matches!(effect, Effect::Abort | Effect::Stop) {
                     // no frame waits, and the one on the air (if any) is dropped
                     self.frame = None;
                     if let Some(t) = self.tx_log.last_mut()
-                        && t.slot_s == now_s - now_s.rem_euclid(15)
+                        && t.slot_ms == now_ms - now_ms.rem_euclid(period_ms)
                     {
                         t.aborted = true;
                     }
@@ -276,7 +287,7 @@ impl Engine {
         r
     }
 
-    /// The settings lines this build has: `show`, `dial`, `proto ft8`. The rest are the Pico's (`rp2350-wifi/src/config.rs`): a radio's address, a SpyServer, the AP's blind rung.
+    /// The settings lines this build has: `show`, `dial`, `proto ft8|ft4`. The rest are the Pico's (`rp2350-wifi/src/config.rs`): a radio's address, a SpyServer, the AP's blind rung.
     fn setting(&mut self, line: &str) -> Result<String, String> {
         let (cmd, arg) = line
             .trim()
@@ -290,8 +301,22 @@ impl Engine {
                     .map_err(|_| "dial: Hz, e.g. dial 7041000".to_string())?;
                 Ok("ok".into())
             }
-            "proto" if arg == "ft8" => Ok("ok".into()),
-            "proto" => Err("proto: this build runs FT8 only".into()),
+            "proto" => {
+                let p = Proto::parse(arg).ok_or("proto: ft8 or ft4")?;
+                if p == self.proto {
+                    return Ok("ok".into());
+                }
+                // a half-way QSO of one mode means nothing in the other, and the slots of the old grid are not the new one's
+                if !matches!(self.session.snapshot().role, QsoRole::Off) {
+                    return Err("proto: stop the CQ or the call first".into());
+                }
+                self.air.set_proto(p)?;
+                self.proto = p;
+                self.session.set_timing(p.timing());
+                self.frame = None;
+                self.ap = None;
+                Ok("ok".into())
+            }
             _ => Err(format!("{cmd}: not on this build")),
         }
     }
@@ -304,16 +329,18 @@ impl Engine {
     }
 
     /// Rows from a step: remembered, handed to the session, shown.
-    fn rows(&mut self, slot_s: i64, step: &Step, to_pool: bool) {
+    fn rows(&mut self, slot_ms: i64, step: &Step, to_pool: bool) {
+        let label = self.proto.label();
         for r in &step.rows {
             let dial = self.dial();
             if let Some(log) = self.log.as_mut() {
+                let unix = slot_ms.div_euclid(1000);
                 log.all_txt(
-                    slot_s,
+                    unix,
                     &all_txt::rx_line(
-                        slot_s,
+                        unix,
                         dial,
-                        "FT8",
+                        label,
                         r.snr_db.round() as i32,
                         r.dt_sec,
                         r.freq_hz.round() as i32,
@@ -322,10 +349,10 @@ impl Engine {
                 );
             }
             self.session
-                .decoded(slot_s, &r.text, r.snr_db, r.freq_hz, r.dt_sec, to_pool);
-            self.decodes.push((slot_s, r.text.clone()));
+                .decoded(slot_ms, &r.text, r.snr_db, r.freq_hz, r.dt_sec, to_pool);
+            self.decodes.push((slot_ms, r.text.clone()));
             let row = web_ui::Row::new(
-                slot_s.rem_euclid(86_400) as u32,
+                slot_ms.div_euclid(1000).rem_euclid(86_400) as u32,
                 r.snr_db.round().clamp(-50.0, 49.0) as i8,
                 (r.dt_sec * 100.0).round().clamp(-32_768.0, 32_767.0) as i16,
                 r.freq_hz.round().clamp(0.0, 65_535.0) as u16,
@@ -346,18 +373,20 @@ impl Engine {
             );
             return;
         }
+        let t = self.proto.timing();
         let par = self.session.tx_parity() as i64;
-        let unix = |p: u32| p as i64 * 30 + par * 15;
+        // an own period is two slots: the own slot of period `p` starts at 2p slots (+ 1 for the odd parity); ms, then whole seconds
+        let start_ms = |p: u32| p as i64 * 2 * t.period_ms + par * t.period_ms;
         let reference = self.session.reference();
         let hz = (self.dial_hz != 0).then_some(self.dial_hz as u64);
         log.contact(&adif::Qso {
             call: l.rec.call.as_str(),
             grid: l.rec.grid.as_str(),
-            mode: "FT8",
+            mode: self.proto.label(),
             rst_sent: l.rec.rst_sent,
             rst_rcvd: l.rec.rst_rcvd,
-            on_unix: unix(l.rec.on_period),
-            off_unix: unix(l.rec.off_period) + 15,
+            on_unix: start_ms(l.rec.on_period).div_euclid(1000),
+            off_unix: (start_ms(l.rec.off_period) + t.period_ms).div_euclid(1000),
             dial_hz: hz,
             my_call: l.cfg.my_call.as_str(),
             my_grid: l.cfg.my_grid.as_str(),
@@ -366,11 +395,11 @@ impl Engine {
         });
     }
 
-    /// The decisions for the slot after `slot_s`, if it is ours.
-    fn decide(&mut self, slot_s: i64) {
+    /// The decisions for the slot after `slot_ms`, if it is ours.
+    fn decide(&mut self, slot_ms: i64) {
         match self
             .session
-            .slot_done(slot_s, self.clock.now_ns(), BUFFER_NS, RATE)
+            .slot_done(slot_ms, self.clock.now_ns(), BUFFER_NS, RATE)
         {
             Slot::None => {}
             Slot::TooLate(t) => {
@@ -386,7 +415,7 @@ impl Engine {
             let text = msg.text(cfg).to_string();
             let keyed = o.armed_left.is_some();
             self.decisions.push(Decision {
-                slot_s: o.tx_slot,
+                slot_ms: o.tx_slot,
                 text: text.clone(),
                 keyed,
             });
@@ -420,22 +449,23 @@ impl Engine {
     }
 
     /// One slot, from its boundary to its end.
-    pub fn step_slot(&mut self, slot_s: i64) {
-        let t0 = slot_s * 1_000_000_000;
+    pub fn step_slot(&mut self, slot_ms: i64) {
+        let t0 = slot_ms * 1_000_000;
         self.clock.wait_until(t0);
         self.drain_commands();
-        if let Some((_, text)) = self.frame.take_if(|(s, _)| *s == slot_s) {
+        if let Some((_, text)) = self.frame.take_if(|(s, _)| *s == slot_ms) {
             // our transmission: the slot's audio is our own, nothing is decoded. Time passes in chunks so a Halt is seen.
             self.tx_log.push(TxRecord {
-                slot_s,
+                slot_ms,
                 text: text.clone(),
                 aborted: false,
             });
             let (dial, df) = (self.dial(), self.session.txdf().round() as i32);
+            let (unix, label) = (slot_ms.div_euclid(1000), self.proto.label());
             if let Some(log) = self.log.as_mut() {
-                log.all_txt(slot_s, &all_txt::tx_line(slot_s, dial, "FT8", df, &text));
+                log.all_txt(unix, &all_txt::tx_line(unix, dial, label, df, &text));
             }
-            for i in 1..=(15 * 10) {
+            for i in 1..=(self.proto.timing().period_ms / 100) {
                 self.clock.wait_until(t0 + i * CHUNK_NS);
                 self.drain_commands();
             }
@@ -443,30 +473,35 @@ impl Engine {
             if self
                 .tx_log
                 .last()
-                .is_some_and(|t| t.slot_s == slot_s && !t.aborted)
+                .is_some_and(|t| t.slot_ms == slot_ms && !t.aborted)
             {
-                self.air.transmitted(slot_s, &text);
+                self.air.transmitted(slot_ms, &text);
             }
         } else {
-            self.receive(slot_s);
+            self.receive(slot_ms);
         }
-        self.air.slot_over(slot_s);
+        self.air.slot_over(slot_ms);
         self.slots += 1;
         self.publish_status();
     }
 
-    fn receive(&mut self, slot_s: i64) {
-        let t0 = slot_s * 1_000_000_000;
-        let audio = self.air.slot(slot_s);
+    fn receive(&mut self, slot_ms: i64) {
+        let t0 = slot_ms * 1_000_000;
+        let audio = self.air.slot(slot_ms);
         let peak = audio.iter().map(|&s| (s as i32).abs()).max().unwrap_or(0);
         let qso = self
             .ap
             .as_ref()
             .filter(|_| self.ap_enabled)
-            .filter(|(_, par)| *par == (slot_s.div_euclid(15).rem_euclid(2)) as u8)
+            .filter(|(_, par)| *par == self.proto.timing().parity(slot_ms))
             .map(|(c, _)| *c);
-        if let Err(e) = self.stream.open(peak, false, false, qso) {
-            eprintln!("slot {slot_s}: open: {e}");
+        let ft4 = self.proto == Proto::Ft4;
+        // FT4's flow has no QSO context (`slot_open`: qso is FT8's only)
+        if let Err(e) = self
+            .stream
+            .open(peak, ft4, false, if ft4 { None } else { qso })
+        {
+            eprintln!("slot {slot_ms}: open: {e}");
             return;
         }
         let (mut emitted, mut sicced) = (false, false);
@@ -477,31 +512,37 @@ impl Engine {
             let st = match self.stream.feed(chunk.to_vec()) {
                 Ok(st) => st,
                 Err(e) => {
-                    eprintln!("slot {slot_s}: feed: {e}");
+                    eprintln!("slot {slot_ms}: feed: {e}");
                     return;
                 }
             };
-            if !emitted && st.filled_rows >= EMIT_ROWS {
+            // FT8: the early emit when the store has its rows. FT4: at 5.9 s, the SIC at 6.0 s (`apps/serve/tests/serve.rs`, the FT4 SIC test: the figures FT4's flow was measured with)
+            let ready = if ft4 {
+                t - t0 >= FT4_EMIT_AT_NS
+            } else {
+                st.filled_rows >= EMIT_ROWS
+            };
+            if !emitted && ready {
                 emitted = true;
                 match self.stream.emit() {
-                    Ok(step) => self.rows(slot_s, &step, true),
-                    Err(e) => eprintln!("slot {slot_s}: emit: {e}"),
+                    Ok(step) => self.rows(slot_ms, &step, true),
+                    Err(e) => eprintln!("slot {slot_ms}: emit: {e}"),
                 }
-                self.decide(slot_s);
+                self.decide(slot_ms);
             }
-            if emitted && !sicced && t - t0 >= SIC_AT_NS {
+            if emitted && !sicced && t - t0 >= if ft4 { FT4_SIC_AT_NS } else { SIC_AT_NS } {
                 sicced = true;
                 match self.stream.sic(true) {
-                    Ok(step) => self.rows(slot_s, &step, true),
-                    Err(e) => eprintln!("slot {slot_s}: sic: {e}"),
+                    Ok(step) => self.rows(slot_ms, &step, true),
+                    Err(e) => eprintln!("slot {slot_ms}: sic: {e}"),
                 }
             }
         }
         match self.stream.finish() {
-            Ok(step) => self.rows(slot_s, &step, true),
-            Err(e) => eprintln!("slot {slot_s}: finish: {e}"),
+            Ok(step) => self.rows(slot_ms, &step, true),
+            Err(e) => eprintln!("slot {slot_ms}: finish: {e}"),
         }
-        self.decide(slot_s);
+        self.decide(slot_ms);
     }
 
     /// `n` slots from `first_slot` (UTC seconds of a boundary), or until the stop flag when `n` is `None`.
@@ -510,7 +551,7 @@ impl Engine {
         let mut done = 0;
         while !self.stop.load(Ordering::Relaxed) && n.is_none_or(|n| done < n) {
             self.step_slot(s);
-            s += 15;
+            s += self.proto.timing().period_ms;
             done += 1;
         }
     }

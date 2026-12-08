@@ -12,7 +12,7 @@ use std::path::Path;
 
 use mfsk_app_shared_hosttest::activator::{Activator, Config, Heard, QsoRecord, TxMsg};
 use mfsk_app_shared_hosttest::hunter::Hunter;
-use mfsk_app_shared_hosttest::tx_plan;
+use mfsk_app_shared_hosttest::tx_plan::{self, Timing};
 use mfsk_core::encoder::{TxAudio, encode};
 use mfsk_core::engine::dsp::resample::Polyphase12To8k;
 use mfsk_core::registry::Mode;
@@ -21,16 +21,77 @@ use mfsk_core::registry::Mode;
 pub const RATE: u32 = 8_000;
 /// One FT8 slot of audio.
 pub const SLOT_SAMPLES: usize = 15 * RATE as usize;
+
+/// The protocol the engine receives and sends: FT8 (15 s slots) or FT4 (7.5 s).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Proto {
+    Ft8,
+    Ft4,
+}
+
+impl Proto {
+    /// `ft8` / `ft4`: the words of `proto` and the status.
+    pub fn name(self) -> &'static str {
+        match self {
+            Proto::Ft8 => "ft8",
+            Proto::Ft4 => "ft4",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "ft8" => Some(Proto::Ft8),
+            "ft4" => Some(Proto::Ft4),
+            _ => None,
+        }
+    }
+
+    /// The library's mode (the encoder's, the registry's).
+    pub fn mode(self) -> Mode {
+        match self {
+            Proto::Ft8 => Mode::Ft8,
+            Proto::Ft4 => Mode::Ft4,
+        }
+    }
+
+    /// The name in ADIF / `ALL.TXT`: `FT8`, `FT4`.
+    pub fn label(self) -> &'static str {
+        match self {
+            Proto::Ft8 => "FT8",
+            Proto::Ft4 => "FT4",
+        }
+    }
+
+    pub fn timing(self) -> Timing {
+        match self {
+            Proto::Ft8 => tx_plan::FT8,
+            Proto::Ft4 => tx_plan::FT4,
+        }
+    }
+
+    /// The samples of one slot at the cells flow's rate.
+    pub fn slot_samples(self) -> usize {
+        (self.timing().period_ms as usize) * RATE as usize / 1000
+    }
+}
 /// Where a frame starts in its slot (WSJT-X's own transmitter: boundary + 0.5 s).
 const FRAME_START: usize = RATE as usize / 2;
 
 pub trait Air: Send {
     /// The slot's 8 kHz audio, from the slot's boundary.
-    fn slot(&mut self, slot_s: i64) -> Vec<i16>;
-    /// We transmitted `text` in slot `slot_s` (what the air hears of us).
-    fn transmitted(&mut self, _slot_s: i64, _text: &str) {}
-    /// Slot `slot_s` is over: whoever is on the air decides what to send next.
-    fn slot_over(&mut self, _slot_s: i64) {}
+    fn slot(&mut self, slot_ms: i64) -> Vec<i16>;
+    /// We transmitted `text` in slot `slot_ms` (what the air hears of us).
+    fn transmitted(&mut self, _slot_ms: i64, _text: &str) {}
+    /// Slot `slot_ms` is over: whoever is on the air decides what to send next.
+    fn slot_over(&mut self, _slot_ms: i64) {}
+    /// Change the protocol (the slots' length, what the far station sends). A source that only has FT8's slots refuses FT4.
+    fn set_proto(&mut self, p: Proto) -> Result<(), String> {
+        if p == Proto::Ft8 {
+            Ok(())
+        } else {
+            Err(format!("{}: this source has FT8 slots only", self.name()))
+        }
+    }
     /// A short name for the status (`source`).
     fn name(&self) -> &'static str;
 }
@@ -93,6 +154,8 @@ pub struct Far {
     /// The parity of the slots it transmits in.
     pub parity: u8,
     pub hz: f32,
+    /// The slot grid it keeps (set with the protocol).
+    timing: Timing,
     pending: Option<(i64, String)>,
     heard: Vec<Heard>,
     decided: Option<i64>,
@@ -111,6 +174,7 @@ impl Far {
             cfg,
             parity,
             hz,
+            timing: tx_plan::FT8,
             pending: None,
             heard: Vec::new(),
             decided: None,
@@ -136,6 +200,7 @@ impl Far {
             cfg,
             parity,
             hz,
+            timing: tx_plan::FT8,
             pending: None,
             heard: Vec::new(),
             decided: None,
@@ -182,14 +247,14 @@ impl Far {
         }
     }
 
-    /// Slot `slot_s` is over: if the next slot is its own, decide what it sends there.
-    fn slot_over(&mut self, slot_s: i64) {
-        let next = slot_s + 15;
-        if tx_plan::parity(next) != self.parity || self.decided == Some(next) {
+    /// Slot `slot_ms` is over: if the next slot is its own, decide what it sends there.
+    fn slot_over(&mut self, slot_ms: i64) {
+        let next = slot_ms + self.timing.period_ms;
+        if self.timing.parity(next) != self.parity || self.decided == Some(next) {
             return;
         }
         self.decided = Some(next);
-        let period = tx_plan::own_period(next);
+        let period = self.timing.own_period(next);
         let heard = std::mem::take(&mut self.heard);
         let (tx, logged): (Option<TxMsg>, _) = match &mut self.machine {
             FarMachine::Hunt(h) => {
@@ -215,6 +280,7 @@ pub struct SimAir {
     /// The far station's signal against the noise, dB in 2 500 Hz.
     pub snr_db: f64,
     pub far: Far,
+    proto: Proto,
 }
 
 impl SimAir {
@@ -224,17 +290,23 @@ impl SimAir {
             sigma: 1_000.0,
             snr_db,
             far,
+            proto: Proto::Ft8,
         }
     }
 }
 
 impl Air for SimAir {
-    fn slot(&mut self, slot_s: i64) -> Vec<i16> {
-        let mut rng = Rng::new(self.seed ^ (slot_s as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
-        let mut a = noise(&mut rng, SLOT_SAMPLES, self.sigma);
-        if let Some((s, text)) = self.far.pending.take_if(|(s, _)| *s == slot_s) {
+    fn slot(&mut self, slot_ms: i64) -> Vec<i16> {
+        // FT8's noise is keyed by the slot's whole seconds, as it was before FT4 (so the runs measured then repeat); FT4's slots are not whole seconds, so by the millisecond
+        let key = match self.proto {
+            Proto::Ft8 => slot_ms / 1000,
+            Proto::Ft4 => slot_ms,
+        };
+        let mut rng = Rng::new(self.seed ^ (key as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let mut a = noise(&mut rng, self.proto.slot_samples(), self.sigma);
+        if let Some((s, text)) = self.far.pending.take_if(|(s, _)| *s == slot_ms) {
             let _ = s;
-            match encode(Mode::Ft8, &text) {
+            match encode(self.proto.mode(), &text) {
                 Ok(e) => {
                     let amp = amplitude_for_snr(self.snr_db, self.sigma).min(32_000.0) as i16;
                     let w = e.synthesize_i16(&TxAudio::new(RATE, self.far.hz), amp);
@@ -252,13 +324,23 @@ impl Air for SimAir {
         a
     }
 
-    fn transmitted(&mut self, _slot_s: i64, text: &str) {
+    fn transmitted(&mut self, _slot_ms: i64, text: &str) {
         self.far
             .hear(text, self.snr_db.round().clamp(-50.0, 49.0) as i8);
     }
 
-    fn slot_over(&mut self, slot_s: i64) {
-        self.far.slot_over(slot_s);
+    fn slot_over(&mut self, slot_ms: i64) {
+        self.far.slot_over(slot_ms);
+    }
+
+    fn set_proto(&mut self, p: Proto) -> Result<(), String> {
+        self.proto = p;
+        self.far.timing = p.timing();
+        // what the far station had decided for the old grid means nothing in the new
+        self.far.pending = None;
+        self.far.decided = None;
+        self.far.heard.clear();
+        Ok(())
     }
 
     fn name(&self) -> &'static str {
@@ -307,7 +389,7 @@ impl WavAir {
 }
 
 impl Air for WavAir {
-    fn slot(&mut self, _slot_s: i64) -> Vec<i16> {
+    fn slot(&mut self, _slot_ms: i64) -> Vec<i16> {
         let mut a = self.slots[self.next % self.slots.len()].clone();
         self.next += 1;
         a.resize(SLOT_SAMPLES, 0);

@@ -37,7 +37,7 @@ fn send(e: &mut Engine, line: &str) {
 
 fn run(e: &mut Engine, from: i64, slots: i64) {
     for i in 0..slots {
-        e.step_slot(from + 15 * i);
+        e.step_slot((from + 15 * i) * 1000);
     }
 }
 
