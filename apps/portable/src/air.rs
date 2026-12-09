@@ -30,6 +30,15 @@ pub enum Proto {
 }
 
 impl Proto {
+    /// The DT the decoder reports for a frame placed exactly where the protocol puts it (0.5 s into the slot), seconds: not zero, so the median of the band's DTs is judged against
+    /// it. Measured 2026-12-09 by `mockradio`'s `an_exactly_placed_frame_decodes_at_the_mocks_zero_dt` (FT8 -0.025, FT4 +0.048).
+    pub fn dt_bias(self) -> f32 {
+        match self {
+            Proto::Ft8 => -0.025,
+            Proto::Ft4 => 0.048,
+        }
+    }
+
     /// `ft8` / `ft4`: the words of `proto` and the status.
     pub fn name(self) -> &'static str {
         match self {

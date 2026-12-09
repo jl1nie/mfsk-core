@@ -47,6 +47,52 @@ pub fn gps_offset(reads: &[(i64, i64)]) -> Option<(i64, bool)> {
     Some((s * 1_000_000_000 + 500_000_000 - raw, false))
 }
 
+/// The residual of the machine's clock from what the decodes say. Every decoded station reports its DT against our slot grid; the stations' own errors scatter around zero, ours
+/// moves all of them together, so the **median DT** is our error (`time_sync.rs`'s argument, for the Pico). This takes the DTs (already without the decoder's own bias for an
+/// exactly placed frame), and once it has [`DtTrim::MIN`] of them says how many seconds the grid is late: positive when our clock is ahead of the stations'. Not a GPS
+/// replacement: it removes what the GPS path leaves (its latency, a radio without GPS) from the band's own signals, slowly (a part of the median per round, never a step over
+/// [`DtTrim::MAX_STEP`]), and holds still inside [`DtTrim::DEADBAND`].
+#[derive(Default)]
+pub struct DtTrim {
+    dts: Vec<f32>,
+}
+
+impl DtTrim {
+    pub const MIN: usize = 3;
+    pub const WINDOW: usize = 12;
+    pub const DEADBAND: f32 = 0.03;
+    pub const MAX_STEP: f32 = 0.5;
+    /// The part of the median that is applied per round (the stations' own scatter is not ours to chase).
+    pub const GAIN: f32 = 0.7;
+
+    pub fn push(&mut self, dt: f32) {
+        if dt.is_finite() {
+            if self.dts.len() == Self::WINDOW {
+                self.dts.remove(0);
+            }
+            self.dts.push(dt);
+        }
+    }
+
+    /// The correction in seconds (to subtract from the clock's offset: `offset_ns -= c * 1e9`), if the window has enough and the median is outside the dead band. The window is
+    /// emptied when a correction is taken: the old DTs were against the old clock.
+    pub fn take(&mut self) -> Option<f32> {
+        if self.dts.len() < Self::MIN {
+            return None;
+        }
+        let mut v = self.dts.clone();
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let med = v[v.len() / 2];
+        if med.abs() < Self::DEADBAND {
+            // inside the band: keep a rolling window, do not hold stale DTs for ever
+            self.dts.clear();
+            return None;
+        }
+        self.dts.clear();
+        Some((med * Self::GAIN).clamp(-Self::MAX_STEP, Self::MAX_STEP))
+    }
+}
+
 /// What a GPS sync found.
 #[derive(Clone, Copy, Debug)]
 pub struct GpsSync {
@@ -147,5 +193,73 @@ impl Clock for PacedClock {
         if dt > 0 {
             std::thread::sleep(Duration::from_nanos((dt as f64 / self.speed) as u64));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_median_dt_is_the_correction_and_scatter_is_not() {
+        let mut t = DtTrim::default();
+        // two stations is not enough
+        t.push(0.4);
+        t.push(0.42);
+        assert_eq!(t.take(), None);
+        // the grid is 0.4 s late for everyone, one station is far off: the median, a part of it
+        for d in [0.40, 0.42, -0.8, 0.38, 0.41] {
+            t.push(d);
+        }
+        let c = t.take().unwrap();
+        assert!((c - 0.4 * DtTrim::GAIN).abs() < 0.03, "{c}");
+        // taking empties the window: the old DTs were against the old clock
+        assert_eq!(t.take(), None);
+        // scatter around zero: nothing
+        for d in [0.02, -0.01, 0.0, 0.05, -0.04] {
+            t.push(d);
+        }
+        assert_eq!(t.take(), None);
+        // a huge error is a step of at most MAX_STEP
+        for d in [1.9, 1.8, 1.95] {
+            t.push(d);
+        }
+        assert_eq!(t.take(), Some(DtTrim::MAX_STEP));
+    }
+
+    /// A clock that is `e` s ahead is brought to 0 by repeated rounds, not past it (a gain below 1 converges).
+    #[test]
+    fn rounds_converge_on_the_error() {
+        let mut err = 0.45f32;
+        let mut t = DtTrim::default();
+        for _ in 0..8 {
+            for _ in 0..3 {
+                t.push(err);
+            }
+            if let Some(c) = t.take() {
+                err -= c;
+            }
+        }
+        assert!(err.abs() < DtTrim::DEADBAND, "{err}");
+    }
+
+    #[test]
+    fn gps_offset_takes_the_edge_and_falls_back_to_mid_second() {
+        // raw clock = true - 2 s; the radio's second ticks over between the reads at raw 10.40 s and 10.46 s
+        let ns = |s: f64| (s * 1e9) as i64;
+        let reads = [
+            (ns(10.34), 100),
+            (ns(10.40), 100),
+            (ns(10.46), 101),
+            (ns(10.52), 101),
+        ];
+        let (off, sharp) = gps_offset(&reads).unwrap();
+        // the edge is at raw 10.43 and is the start of second 101: offset 101 - 10.43
+        assert!(sharp);
+        assert!((off as f64 / 1e9 - (101.0 - 10.43)).abs() < 1e-6);
+        let (off, sharp) = gps_offset(&reads[..2]).unwrap();
+        assert!(!sharp);
+        assert!((off as f64 / 1e9 - (100.5 - 10.40)).abs() < 1e-6);
+        assert!(gps_offset(&[]).is_none());
     }
 }

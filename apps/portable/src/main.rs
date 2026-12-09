@@ -206,6 +206,8 @@ fn main() {
     };
 
     let mut engine = Engine::new(clock, air);
+    // a radio's clock is trimmed by the DTs of what it decodes (`clock::DtTrim`), unless `--no-trim`
+    engine.dt_trim = radio.is_some() && !args.iter().any(|a| a == "--no-trim");
     if let Some(d) = &log_dir {
         engine = engine.with_logbook(Logbook::open(d));
     }

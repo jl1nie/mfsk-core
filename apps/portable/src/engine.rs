@@ -152,6 +152,9 @@ pub struct Engine {
     pub decodes: Vec<(i64, String)>,
     /// The DT (s) of each of `decodes`, in step.
     pub decode_dt: Vec<f32>,
+    /// Trim the clock's offset from the median DT of a live source's decodes (`clock::DtTrim`).
+    pub dt_trim: bool,
+    trim: crate::clock::DtTrim,
     slots: u32,
     dropped: u32,
     dial_hz: u32,
@@ -185,6 +188,8 @@ impl Engine {
             logged: Vec::new(),
             decodes: Vec::new(),
             decode_dt: Vec::new(),
+            dt_trim: false,
+            trim: Default::default(),
             slots: 0,
             dropped: 0,
             dial_hz: 0,
@@ -366,6 +371,9 @@ impl Engine {
                 .decoded(slot_ms, &r.text, r.snr_db, r.freq_hz, r.dt_sec, to_pool);
             self.decodes.push((slot_ms, r.text.clone()));
             self.decode_dt.push(r.dt_sec);
+            if self.dt_trim && self.air.live() {
+                self.trim.push(r.dt_sec - self.proto.dt_bias());
+            }
             let row = web_ui::Row::new(
                 slot_ms.div_euclid(1000).rem_euclid(86_400) as u32,
                 r.snr_db.round().clamp(-50.0, 49.0) as i8,
@@ -596,7 +604,20 @@ impl Engine {
         if live && seen_peak > 0 {
             self.live_peak[par] = seen_peak;
         }
+        self.apply_dt_trim();
         self.decide(slot_ms);
+    }
+
+    /// The clock's offset moved by what the slot's decodes say of it (`clock::DtTrim`). A signal at DT +d in our grid means our clock is d ahead of the stations': the offset goes down by d.
+    fn apply_dt_trim(&mut self) {
+        if let Some(c) = self.trim.take() {
+            let off = crate::clock::offset_ns() - (c as f64 * 1e9) as i64;
+            crate::clock::set_offset_ns(off);
+            eprintln!(
+                "clock: the band's median DT says {c:+.3} s; offset now {:+.3} s",
+                off as f64 / 1e9
+            );
+        }
     }
 
     /// `n` slots from `first_slot` (UTC seconds of a boundary), or until the stop flag when `n` is `None`.
