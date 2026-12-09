@@ -1779,6 +1779,15 @@ fn main() {
             2 => pack77(t[0], t[1], ""),
             _ => None,
         }
+        // a message with a hashed call (`<JA1ABC/2> W1AW FN31`, `JA1ABC/2 <W1AW> RR73`) is not a `pack77` one: the general packer
+        .or_else(|| {
+            mfsk_core::msg::wsjt77::pack77_message(
+                &msg,
+                &mfsk_core::msg::wsjt77::Pack77Options::new(),
+            )
+            .ok()
+            .map(|p| p.bits)
+        })
         .expect("pack77");
         let tones = mfsk_core::engine::tx::message_to_tones::<Ft8>(&bits);
         let w = mfsk_core::engine::tx::synthesize_i16::<Ft8>(&tones, rate, f0, amp);
