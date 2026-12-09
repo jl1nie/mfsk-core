@@ -1063,7 +1063,7 @@ C では、デコーダを持つ全モードが `MFSK_CAP_BUDGET` を公開し�
 | フィールド | 型 | 既定 | 効果 |
 |---|---|---|---|
 | `tuning` | `Tuning<S>` | 全て `None` | ライブラリ独自の探索設定。`Depth` が決めたものを、**設定したときだけ**上書きする: `sync_min`、`max_cand`、`osd`、`strictness`（`DecodeStrictness`、[§6](#6-engine-プリミティブ)）、`strategy`。組込み（候補 15、1 パス）と tier-C スイープが使う |
-| `ap_hint` | `Option<ApHint>` | なし | 本家の QSO 文脈 AP とは別の、自由形式の a-priori ヒント: skimmer の「DX を 1 局狙う」場合で、本家は QSO 文脈でしか表現できない。設定すると導出されたヒントを置き換える。両コールサインを固定する仮説は `rx_freq_hz` の 50 Hz 以内の候補にだけ走る（`ft4_decode.f90` / `ft8b.f90` は常に `nfqso` を持つ） |
+| `ap_hint` | `Option<ApHint>` | なし | 本家の QSO 文脈 AP とは別の、自由形式の a-priori ヒント: skimmer の「DX を 1 局狙う」場合で、本家は QSO 文脈でしか表現できない。設定すると導出されたヒントを置き換える。両コールサインを固定する仮説は `rx_freq_hz` の 50 Hz 以内の候補にだけ走る（`ft4_decode.f90` / `ft8b.f90` は常に `nfqso` を持つ）。`ApHint::with_message("JA1ABC/1 <K1ABC> RR73")`（FT8 のみ、pass 13）は期待するメッセージ全体を固定するので、`call1` / `call2` では届かない `/P`・`/1`・`<ハッシュ>` のコールにも使える（`???` は 3 語のメッセージ中の未知の語）。ハッシュのコールは、`Decoder::learn_callsign` で教えた後は行に `<CALL>` と出て、教える前は `<...>`。本家の標準デコーダは非標準の MyCall で AP を飛ばすので、そこからの divergence |
 | `eq` | `EqMode` | `Off` | `Off` / `Local`。探索ではなく**入力音声**の性質である |
 | `filter` | `MessageFilter` | `Default` | メッセージの受理、[§2.6](#26-メッセージの受理) |
 

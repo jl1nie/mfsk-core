@@ -1127,7 +1127,7 @@ may change between periods.
 | field | type | default | effect |
 |---|---|---|---|
 | `tuning` | `Tuning<S>` | all `None` | the library's own search settings, overriding what `Depth` sets **only when set**: `sync_min`, `max_cand`, `osd`, `strictness` (`DecodeStrictness`, [§6](#6-engine-primitives)) and `strategy`. Embedded (15 candidates, one pass) and the tier-C sweeps use it |
-| `ap_hint` | `Option<ApHint>` | none | a free-form a-priori hint beside upstream's QSO-context AP: the skimmer's "hunt one DX" case, which upstream expresses only through the QSO context. When set it replaces the derived hint. Hypotheses that lock both callsigns run only for a candidate within 50 Hz of `rx_freq_hz` (`ft4_decode.f90` / `ft8b.f90` always have an `nfqso`) |
+| `ap_hint` | `Option<ApHint>` | none | a free-form a-priori hint beside upstream's QSO-context AP: the skimmer's "hunt one DX" case, which upstream expresses only through the QSO context. When set it replaces the derived hint. Hypotheses that lock both callsigns run only for a candidate within 50 Hz of `rx_freq_hz` (`ft4_decode.f90` / `ft8b.f90` always have an `nfqso`). `ApHint::with_message("JA1ABC/1 <K1ABC> RR73")` (FT8 only, pass 13) locks a whole expected message, so it reaches what `call1` / `call2` cannot: a `/P`, `/1` or `<hashed>` call (`???` stands for a word not known, in a three-word message). A hashed call reads `<CALL>` in the row once `Decoder::learn_callsign` has been told it, `<...>` before. A divergence from WSJT-X's standard decoder, which skips AP for a non-standard MyCall |
 | `eq` | `EqMode` | `Off` | `Off` / `Local`. A property of the **input audio**, not the search |
 | `filter` | `MessageFilter` | `Default` | message acceptance, [§2.6](#26-message-acceptance) |
 

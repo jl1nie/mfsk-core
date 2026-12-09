@@ -10,7 +10,7 @@ the code is the authority.
 |---|---|---|---|
 | FT8 | 0, 3, 1, 2, 4 (tried in this order) | BP on `llra`, `llrd`, `llrb` (nsym 2), `llrc` (nsym 3), `llre` | `Bp` |
 | FT8 | 14..=18, 19..=23 | OSD on `zsave(:,1)`, `zsave(:,2)` (BP sum after 1, 2 iterations) for variants a..e (`osd_strategy.rs`: `PASS_ID_OSD_ZSAVE1_A` + variant, `..ZSAVE2_A` + variant) | `Osd` |
-| FT8 | 5, 6..=11, 12 | a-priori: 5 the call alone, 6..=11 `msg::pipeline_ap::ap_passes` (6 the hint as supplied, 7 `CQ` + the second call, 8 both calls, 9 `... RRR`, 10 `... RR73`, 11 `... 73`), 12 the blind CQ | `Ap { iaptype }` (below) |
+| FT8 | 5, 6..=11, 12, 13 | a-priori: 5 the call alone, 6..=11 `msg::pipeline_ap::ap_passes` (6 the hint as supplied, 7 `CQ` + the second call, 8 both calls, 9 `... RRR`, 10 `... RR73`, 11 `... 73`), 12 the blind CQ, 13 one whole expected message (`ApHint::with_message`, one pass per message; `iaptype` is `None`) | `Ap { iaptype }` (below) |
 | FT8 | 30, 31 | a7, a8 list decode (`ft8::list_decode::PASS_ID_A7`, `PASS_ID_A8`); the sync fields are `None` | `ListA7`, `ListA8` |
 | FT4, FST4 | 0, 1, 6, 2, 3 (tried in this order) | BP on `llra`, `llrb`, `llre` (nsym 4, FST4 only), `llrc` (nsym `LLR_NSYM_MAX`), `llrd` (not on FT4) | `Bp` |
 | FT4, FST4 | 4, 5 | OSD at depth 2, depth 3 (`engine/pipeline.rs`) | `Osd` |
