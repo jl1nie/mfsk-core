@@ -2162,6 +2162,22 @@ fn lite_accepted(msg77: &[u8], pass: PassCtx) -> Option<Fields77Lite> {
         .then_some(m)
 }
 
+/// The AP validator's last check: the locked callsigns come back out of the callsign fields, and for a
+/// whole-message hypothesis (pass 13) every locked bit as locked. BP holds the locked LLRs and OSD skips
+/// a pattern that flips a locked bit, so for pass 13 this is a backstop; the filters that do the work
+/// are the CRC, `ap_max_errors` and the plausibility check before it.
+#[cfg(feature = "fft-rustfft")]
+fn ap_holds<'a, I: Iterator<Item = &'a str>>(
+    msg77: &[u8],
+    calls: impl Fn() -> I,
+    ap_cfg: &crate::msg::ap::ApHint,
+) -> bool {
+    match &ap_cfg.locked {
+        Some(l) => l.holds(msg77),
+        None => holds_calls(calls, ap_cfg),
+    }
+}
+
 /// Whether the hypothesis' locked callsigns come back out of the callsign fields (the AP validator).
 #[cfg(feature = "fft-rustfft")]
 fn holds_calls<'a, I: Iterator<Item = &'a str>>(
@@ -2737,11 +2753,18 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
             && ap.has_info()
         {
             ap_passes = crate::msg::pipeline_ap::ap_passes(ap);
-            if let Some(ref c1) = ap.call1
+            if let Some(first) = ap.first_call_pass()
                 && ap.allow.allows(5)
             {
-                ap_passes.push((ApHint::new().with_call1(c1), 5));
+                ap_passes.push((first, 5));
             }
+        }
+        // Pass 13: each whole message the hint expects (`ApHint::with_message`), FT8 only (FT4 and
+        // FST4 build their list in `msg::decode_request::wsjt_ap_list`, which does not read them).
+        if let Some(ap) = ap_hint
+            && ap.allow.allows(13)
+        {
+            ap_passes.extend(ap.message_passes().map(|h| (h, 13u8)));
         }
         // Pass 12: blind-CQ (WSJT-X iaptype 1) — tried regardless of
         // `ap_hint` (see the module comment above), on every candidate
@@ -2775,7 +2798,17 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
             // all 77) is tried near the QSO frequency only; with no `freq_hint` there is
             // no QSO frequency, so never (#456, `ap_hypothesis_allowed`). This crate has no
             // TX frequency (`nftx`) to add.
-            if !crate::engine::pipeline::ap_hypothesis_allowed(locked_bits, qso) {
+            // Pass 13 (a whole message): a lock of more than 32 bits (one call and the type, the
+            // `<MyCall> ??? ???` form) only near the QSO frequency, so the 48-bit tail form
+            // (`??? DxCall RR73`, ft8var iaptype 35/36) is gated as ft8var gates it (`loutapwid`).
+            // The generic rule alone would let anything under 55 bits run band-wide. A divergence
+            // from `ft8b.f90`, which has no such hypothesis.
+            let allowed = if *pass_id == 13 {
+                locked_bits <= 32 || qso == crate::engine::pipeline::QsoFreq::Near
+            } else {
+                crate::engine::pipeline::ap_hypothesis_allowed(locked_bits, qso)
+            };
+            if !allowed {
                 continue;
             }
             let max_errors: u32 = strictness.ap_max_errors(locked_bits);
@@ -2807,7 +2840,7 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
                     }
                     if !Pol::CAN_REJECT {
                         return lite_accepted(&msg77, pass)
-                            .is_some_and(|m| holds_calls(|| m.callsigns(), ap_cfg));
+                            .is_some_and(|m| ap_holds(&msg77, || m.callsigns(), ap_cfg));
                     }
                     let Some(message) = unpack77_fields(&msg77, &CallsignHashTable::new()) else {
                         return false;
@@ -2820,7 +2853,7 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
                     // *callsign fields*. This used to be a substring
                     // test over the whole rendered message, which a
                     // grid or an exchange could satisfy by accident.
-                    holds_calls(|| message.callsigns(), ap_cfg)
+                    ap_holds(&msg77, || message.callsigns(), ap_cfg)
                 };
 
                 // AP + BP
@@ -3097,14 +3130,14 @@ fn ap_rung_cells<Pol: MessagePolicy>(
 
 /// How an FT8 ladder row with this pass id was decoded: the ids the ladder above assigns, which
 /// do not collide inside FT8 (FT4 and FST4 reuse some for other things and set their own method).
-/// 0..=4 are BP on `llra`, `llrd`, `llrb`, `llrc` and `llre`; 5..=12 the a-priori passes (5 is
-/// the call alone, 6..=11 `msg::pipeline_ap::ap_passes`, 12 the blind CQ); 14..=23 the OSD
+/// 0..=4 are BP on `llra`, `llrd`, `llrb`, `llrc` and `llre`; 5..=13 the a-priori passes (5 is
+/// the call alone, 6..=11 `msg::pipeline_ap::ap_passes`, 12 the blind CQ, 13 a whole expected message); 14..=23 the OSD
 /// staircase (`osd_strategy::PASS_ID_OSD_ZSAVE1_A` + variant, `..ZSAVE2_A` + variant). The list
 /// decoders (30, 31) build their rows in `list_decode`. Anything else is `None`.
 fn method_of_pass(pass: u8) -> Option<DecodeMethod> {
     match pass {
         0..=4 => Some(DecodeMethod::Bp),
-        5..=12 => Some(DecodeMethod::ap_from_pass(pass)),
+        5..=13 => Some(DecodeMethod::ap_from_pass(pass)),
         14..=23 => Some(DecodeMethod::Osd),
         _ => None,
     }

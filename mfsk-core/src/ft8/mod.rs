@@ -48,6 +48,8 @@
 // FFT backend.
 #[cfg(any(feature = "fft-rustfft", feature = "fft-extern"))]
 pub mod acquire;
+#[cfg(all(test, feature = "fft-rustfft"))]
+mod ap_message_tests;
 #[cfg(any(feature = "fft-rustfft", feature = "fft-extern"))]
 pub mod baseline;
 #[cfg(any(feature = "fft-rustfft", feature = "fft-extern"))]

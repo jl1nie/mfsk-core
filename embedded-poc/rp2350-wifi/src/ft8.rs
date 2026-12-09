@@ -392,6 +392,7 @@ pub fn core1_loop() {
     // the hashed callsigns learned from the decodes, as the CoreS3 renders: 64 entries (1.8 KB; the library's 256 are 7.2 KB, which left the heap's peak 8 KB short of
     // 380 with Wi-Fi, 2026-12-06). About the last 10 minutes of stations (the CoreS3 saw 100 in 15 minutes on 40 m): a QSO partner was heard just before
     let mut calls = CallsignHashTable::with_capacity22(64);
+    let mut my_call_seen = 0u32;
     loop {
         // the emit or, if none came, the tail
         while EMIT.load(Ordering::Acquire).is_null() && JOB.load(Ordering::Acquire).is_null() {
@@ -399,6 +400,10 @@ pub fn core1_loop() {
                 return;
             }
             cortex_m::asm::wfe();
+        }
+        // the operator's own call, for a reply that holds it as a hash (`/digit` partners)
+        if let Some(c) = crate::config::take_my_call(&mut my_call_seen) {
+            calls.insert(c.as_str());
         }
         let slot_s = JOB_SLOT_S.load(Ordering::Relaxed);
         let (h, m, sec) = hms(slot_s);

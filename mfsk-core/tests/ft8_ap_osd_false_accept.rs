@@ -167,9 +167,27 @@ fn ap_measure() {
     }
 }
 
+/// `ApHint::with_message` for a non-standard MyCall: the shapes of `ft8apset.f90`'s iaptype 40, 41 and
+/// 42..=44 (`<MyCall> ??? ???`, `<MyCall> DxCall ???`, `MyCall <DxCall> RRR / 73 / RR73`) and 36 (`??? DxCall RR73`),
+/// 32, 61, 77 and 48 bits locked: what pass 13 adds to the AP rung.
+fn message_hint() -> mfsk_core::msg::ap::ApHint {
+    let mut h = mfsk_core::msg::ap::ApHint::new();
+    for text in [
+        "<JA1ABC/1> ??? ???",
+        "<JA1ABC/1> K1ABC ???",
+        "JA1ABC/1 <K1ABC> RRR",
+        "JA1ABC/1 <K1ABC> 73",
+        "JA1ABC/1 <K1ABC> RR73",
+        "??? K1ABC RR73",
+    ] {
+        h = mfsk_core::__internal::ap::with_message(h, text).unwrap();
+    }
+    h
+}
+
 /// Whole-pipeline phantoms for FT8: slots of white noise and nothing else, so every
-/// decode is a false one, under the three a-priori conditions the sweeps use: no
-/// hint (only the blind-CQ pass), `CQ,JL1NIE` (a heavy lock) and `K1ABC,W9XYZ`. The
+/// decode is a false one, under the a-priori conditions the sweeps use: no
+/// hint (only the blind-CQ pass), `CQ,JL1NIE` (a heavy lock), `K1ABC,W9XYZ` and `messages` (`message_hint`). The
 /// request is the sweep's, `(sync_min 0.8, 50)`. `--ignored --nocapture`.
 #[test]
 #[ignore = "measurement, prints; run with --release --ignored --nocapture"]
@@ -190,7 +208,28 @@ fn ft8_ap_noise_slots_measure() {
             "K1ABC,W9XYZ",
             Some(ApHint::new().with_call1("K1ABC").with_call2("W9XYZ")),
         ),
+        ("messages", Some(message_hint())),
+        ("messages at the QSO frequency", Some(message_hint())),
+        (
+            "messages, SIC early, at the QSO frequency",
+            Some(message_hint()),
+        ),
+        // The QSO context's own hints for a `/P` and a `/1` MyCall (#793; the CI guard has 24 slots a label).
+        (
+            "JA1ABC/P,K1ABC at the QSO frequency",
+            Some(ApHint::new().with_call1("JA1ABC/P").with_call2("K1ABC")),
+        ),
+        (
+            "JA1ABC/1,K1ABC at the QSO frequency",
+            Some(ApHint::new().with_call1("JA1ABC/1").with_call2("K1ABC")),
+        ),
     ] {
+        // `FT8_NOISE_ONLY=<substring>` runs the labels that contain it.
+        if let Ok(f) = std::env::var("FT8_NOISE_ONLY")
+            && !label.contains(&f)
+        {
+            continue;
+        }
         let per_thread = SLOTS / 12;
         let hint = &hint;
         let msgs: Vec<String> = std::thread::scope(|sc| {
@@ -206,6 +245,14 @@ fn ft8_ap_noise_slots_measure() {
                             let mut req = DecodeRequest::<Ft8>::new(&audio, 100.0, 3000.0, 0.8, 50);
                             if let Some(h) = hint.as_ref() {
                                 req = req.ap_hint(h);
+                            }
+                            // The locks of 55 bits and more run only near the QSO frequency
+                            // (`ap_hypothesis_allowed`): without one they do not run at all.
+                            if label.contains("QSO frequency") {
+                                req = req.freq_hint(1500.0);
+                            }
+                            if label.contains("SIC early") {
+                                req = req.sic_early();
                             }
                             for d in req.decode().results {
                                 out.push(format!(
@@ -252,6 +299,22 @@ fn ft8_noise_slots_decode_nothing() {
             "CQ,JL1NIE",
             Some(ApHint::new().with_call1("CQ").with_call2("JL1NIE")),
         ),
+        ("messages", Some(message_hint())),
+        ("messages at the QSO frequency", Some(message_hint())),
+        (
+            "messages, SIC early, at the QSO frequency",
+            Some(message_hint()),
+        ),
+        // The calls the QSO-context AP now hands over by default (#793): a `/P` MyCall (type 2 locks, passes 5, 8..=11)
+        // and a `/1` MyCall (the hashed passes 5, 8, 9..=11), both with a DxCall.
+        (
+            "JA1ABC/P,K1ABC at the QSO frequency",
+            Some(ApHint::new().with_call1("JA1ABC/P").with_call2("K1ABC")),
+        ),
+        (
+            "JA1ABC/1,K1ABC at the QSO frequency",
+            Some(ApHint::new().with_call1("JA1ABC/1").with_call2("K1ABC")),
+        ),
     ] {
         let hint = &hint;
         let msgs: Vec<String> = std::thread::scope(|sc| {
@@ -267,6 +330,14 @@ fn ft8_noise_slots_decode_nothing() {
                             let mut req = DecodeRequest::<Ft8>::new(&audio, 100.0, 3000.0, 0.8, 50);
                             if let Some(h) = hint.as_ref() {
                                 req = req.ap_hint(h);
+                            }
+                            // The locks of 55 bits and more run only near the QSO frequency
+                            // (`ap_hypothesis_allowed`): without one they do not run at all.
+                            if label.contains("QSO frequency") {
+                                req = req.freq_hint(1500.0);
+                            }
+                            if label.contains("SIC early") {
+                                req = req.sic_early();
                             }
                             for d in req.decode().results {
                                 out.push(format!(

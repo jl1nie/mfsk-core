@@ -121,6 +121,7 @@ function drawTop(){
   $('phase').textContent=(q.role==='off'?'OFF':PH[q.phase]||q.phase.toUpperCase())+(q.partner?' · '+q.partner:'');
   $('logged').textContent=q.logged; $('target').textContent=q.target||'–';
   $('next').textContent=q.next?('next TX: '+q.next+(q.armed_left!=null?'  ('+q.armed_left+' armed)':'')):(st.armed?'armed':'not armed: nothing will be sent');
+  if(q.ap==='off')$('next').textContent+='  [no a-priori rung for this partner: weak replies decode without it]';
   $('clock').textContent='UTC '+hms(st.utc)+' · '+st.proto.toUpperCase()+' · '+(st.dial?(st.dial/1e6).toFixed(3)+' MHz':'dial –');
   const on=q.role!=='off';
   $('cq').textContent=on&&q.role==='cq'?'CQ RUNNING':'START CQ';

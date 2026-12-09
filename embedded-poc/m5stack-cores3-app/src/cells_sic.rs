@@ -37,7 +37,16 @@ static CALLS: Mutex<Option<CallsignHashTable>> = Mutex::new(None);
 /// The rendered text of a decode's 77 bits, learning its callsigns.
 pub fn render(bits: &[u8; 77]) -> Option<String> {
     let mut g = CALLS.lock().ok()?;
-    let table = g.get_or_insert_with(CallsignHashTable::new);
+    let table = g.get_or_insert_with(|| {
+        let mut t = CallsignHashTable::new();
+        // a station whose call goes out as a hash (`/digit`) is addressed `<MYCALL>` by a station whose call does too (#792 step 3.1): the table resolves it only if it knows the call
+        // (an entry in the table already allocated: no heap)
+        let my = crate::qso_activator::MY_CALL;
+        if mfsk_app_shared::activator::needs_hash(my) {
+            t.insert(my);
+        }
+        t
+    });
     mfsk_core::msg::wsjt77::unpack77_learn(bits, table)
 }
 
