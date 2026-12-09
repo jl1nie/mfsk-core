@@ -17,26 +17,9 @@
 //!
 //! The lock bits are *derived* from `msg::ap::ApHint::build_bits` by test, not shared with it: that function allocates (`Vec`), this one is `Copy` and fixed-size for a board.
 
-use crate::msg::wsjt77::{has_rp_suffix, pack28};
-
-/// A trailing `/R` or `/P` on a call: in a type 1 (`/R`) or type 2 (`/P`) message it is the flag bit after the call's 28 bits and the message type, not part of the 28 bits
-/// (`pack77`'s `stdcall_suffix`; `msg::ap::ApHint::build_bits` locks it the same way).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Suffix {
-    None,
-    R,
-    P,
-}
-
-/// `call` without its `/R` or `/P` (one, on a call longer than 3 characters: [`has_rp_suffix`]), and which it was.
-fn split_suffix(call: &str) -> (&str, Suffix) {
-    let c = call.trim();
-    if has_rp_suffix(c) {
-        let (base, tail) = c.split_at(c.len() - 2);
-        return (base, if tail == "/R" { Suffix::R } else { Suffix::P });
-    }
-    (c, Suffix::None)
-}
+use crate::msg::ap::ApCall;
+#[cfg(test)]
+use crate::msg::wsjt77::pack28;
 
 /// Codeword length (`Ldpc174_91Params::N`).
 const N: usize = 174;
@@ -106,13 +89,10 @@ impl core::str::FromStr for ApStage {
 /// The two callsigns of a QSO, the stage it is in and where the partner is: the cells flow's AP rung runs the stage's passes on the candidates near that frequency.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ApContext {
-    /// `pack28` of the operator's call.
-    my: u32,
-    /// `pack28` of the partner's call.
-    his: u32,
-    /// The `/R` or `/P` of each call (operator's, partner's): the flag bit after its 28 bits and the message type.
-    my_sfx: Suffix,
-    his_sfx: Suffix,
+    /// The operator's call: `pack28` of it and its `/R` or `/P` (the flag bit after the 28 bits, and the message type).
+    my: ApCall,
+    /// The partner's call, the same way.
+    his: ApCall,
     stage: ApStage,
     /// The partner's frequency, Hz, as `f32::to_bits` (so the context is `Eq`).
     freq_bits: u32,
@@ -183,18 +163,11 @@ impl ApContext {
         if is_token(my_call) || is_token(his_call) {
             return None;
         }
-        let ((my, my_sfx), (his, his_sfx)) = (split_suffix(my_call), split_suffix(his_call));
-        if matches!(
-            (my_sfx, his_sfx),
-            (Suffix::R, Suffix::P) | (Suffix::P, Suffix::R)
-        ) {
-            return None;
-        }
+        let (my, his) = (ApCall::parse(my_call)?, ApCall::parse(his_call)?);
+        ApCall::message_type(Some(my), Some(his))?;
         Some(Self {
-            my: pack28(my)?,
-            his: pack28(his)?,
-            my_sfx,
-            his_sfx,
+            my,
+            his,
             stage,
             freq_bits: freq_hz.to_bits(),
             dt_bits: dt_sec.to_bits(),
@@ -252,29 +225,28 @@ impl ApContext {
     pub fn lock(&self, pass: u8) -> Option<ApLock> {
         let mut mask = [false; N];
         let mut value = [false; N];
-        let call =
-            |mask: &mut [bool; N], value: &mut [bool; N], n28: u32, sfx: Suffix, start: usize| {
-                for i in 0..28 {
-                    mask[start + i] = true;
-                    value[start + i] = (n28 >> (27 - i)) & 1 == 1;
-                }
-                // the flag bit after the call (`ipa` / `ipb`): 1 for a `/R` or `/P`, 0 for a call without one
-                mask[start + 28] = true;
-                value[start + 28] = sfx != Suffix::None;
-            };
-        // the message type is that of the calls the pass locks: type 2 if one is `/P` (`new` refuses `/R` beside `/P`)
-        let type2 = match pass {
+        // a call's 28 bits and the flag bit after them (`ipa` / `ipb`: 1 for a `/R` or `/P`)
+        let call = |mask: &mut [bool; N], value: &mut [bool; N], c: ApCall, start: usize| {
+            let b = c.bits29();
+            for i in 0..29 {
+                mask[start + i] = true;
+                value[start + i] = (b >> (28 - i)) & 1 == 1;
+            }
+        };
+        // the message type is that of the calls the pass locks (`new` refuses `/R` beside `/P`)
+        let i3 = match pass {
             5 => {
-                call(&mut mask, &mut value, self.my, self.my_sfx, 0);
-                self.my_sfx == Suffix::P
+                call(&mut mask, &mut value, self.my, 0);
+                ApCall::message_type(Some(self.my), None)
             }
             8..=11 => {
-                call(&mut mask, &mut value, self.my, self.my_sfx, 0);
-                call(&mut mask, &mut value, self.his, self.his_sfx, 29);
-                self.my_sfx == Suffix::P || self.his_sfx == Suffix::P
+                call(&mut mask, &mut value, self.my, 0);
+                call(&mut mask, &mut value, self.his, 29);
+                ApCall::message_type(Some(self.my), Some(self.his))
             }
             _ => return None,
-        };
+        }?;
+        let type2 = i3 == 2;
         if (9..=11).contains(&pass) {
             // RRR, RR73, 73 are `MAXGRID4 + 2`, `+ 3`, `+ 4`, with the `ir` flag (bit 58) 0
             let igrid: u32 = 32_400 + u32::from(pass - 7);

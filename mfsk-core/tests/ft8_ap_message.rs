@@ -1,4 +1,4 @@
-//! `ApHint::with_message` through the public decoder: a message that carries a hashed call decodes,
+//! `ApHint::with_message` (crate-internal: `__internal::ap::with_message`) through the public decoder: a message that carries a hashed call decodes,
 //! and its `<CALL>` reads as the call once the decoder has been told the call (`learn_callsign`),
 //! `<...>` before.
 //!
@@ -89,7 +89,7 @@ const CASES: [(&str, &str, &str, &str, &str); 2] = [
 #[test]
 fn a_hashed_call_decodes_and_resolves_once_learned() {
     for (sent, expect, call, before, after) in CASES {
-        let hint = ApHint::new().with_message(expect).unwrap();
+        let hint = mfsk_core::__internal::ap::with_message(ApHint::new(), expect).unwrap();
         let (mut blind, mut unknown, mut known) = (0, 0, 0);
         let mut seen = Vec::new();
         for seed in 1..=8u64 {

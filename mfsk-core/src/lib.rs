@@ -456,6 +456,18 @@ pub mod __internal {
             FineMode, LowMem, decode_block_low_mem,
         };
     }
+    /// `ApHint::with_message` (an expected whole message, FT8 pass 13): crate-internal in this release, the public way to
+    /// name a `/P`, `/R` or hashed call being `ApHint::call1` / `call2` (#793 review). The crate's tests and measurements
+    /// reach it here. No semver.
+    pub mod ap {
+        /// `hint` with `text` expected as a whole message (`???` for an unknown word in a three-word message).
+        pub fn with_message(
+            hint: crate::msg::ap::ApHint,
+            text: &str,
+        ) -> Result<crate::msg::ap::ApHint, crate::msg::wsjt77::Pack77Error> {
+            hint.with_message(text)
+        }
+    }
     /// `engine::protocol` items reopened for the same tests.
     pub mod protocol {
         pub use crate::engine::protocol::bp_pooled::BpPooledFec;

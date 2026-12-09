@@ -180,7 +180,7 @@ fn message_hint() -> mfsk_core::msg::ap::ApHint {
         "JA1ABC/1 <K1ABC> RR73",
         "??? K1ABC RR73",
     ] {
-        h = h.with_message(text).unwrap();
+        h = mfsk_core::__internal::ap::with_message(h, text).unwrap();
     }
     h
 }
@@ -289,6 +289,16 @@ fn ft8_noise_slots_decode_nothing() {
         (
             "messages, SIC early, at the QSO frequency",
             Some(message_hint()),
+        ),
+        // The calls the QSO-context AP now hands over by default (#793): a `/P` MyCall (type 2 locks, passes 5, 8..=11)
+        // and a `/1` MyCall (the hashed passes 5, 8, 9..=11), both with a DxCall.
+        (
+            "JA1ABC/P,K1ABC at the QSO frequency",
+            Some(ApHint::new().with_call1("JA1ABC/P").with_call2("K1ABC")),
+        ),
+        (
+            "JA1ABC/1,K1ABC at the QSO frequency",
+            Some(ApHint::new().with_call1("JA1ABC/1").with_call2("K1ABC")),
         ),
     ] {
         let hint = &hint;

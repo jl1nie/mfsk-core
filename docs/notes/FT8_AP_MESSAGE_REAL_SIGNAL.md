@@ -1,5 +1,7 @@
 # `ApHint::with_message` against signals WSJT-X itself made (2026-12-09)
 
+`with_message` is crate-internal since the #793 review (`__internal::ap::with_message`); `call1` / `call2` are the public way to name a `/P`, `/R` or hashed call.
+
 Why: the tests of pass 13 (`ft8::ap_message_tests`, `tests/ft8_ap_message.rs`) pack the transmitted message with this
 crate's `pack77_message` and also lock it with the same function, so they cannot show that the **hash bits** (22 and 12
 bits of a non-standard call) are the ones WSJT-X sends. `tests/fixtures/pack77_rc1.tsv` checks `pack77_message` against

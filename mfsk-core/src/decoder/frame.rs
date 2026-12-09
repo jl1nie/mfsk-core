@@ -499,6 +499,14 @@ fn qso_hint(params: &DecodeParams, table: ApTable, enabled: bool) -> ApHint {
     // the messages a station with such a call is sent (`ApHint::hashed_passes`).
     let my_usable = ApHint::first_call_usable;
     let (mycall, hiscall) = (&params.station.call, &params.qso.his_call);
+    // DxCall only beside a MyCall it can share a message with: `/R` beside `/P` is in no message
+    // (`ApCall::message_type`), and a hint with both would lock no call at all.
+    let his_usable = standard(hiscall)
+        && crate::msg::ap::ApCall::message_type(
+            crate::msg::ap::ApCall::parse(mycall),
+            crate::msg::ap::ApCall::parse(hiscall),
+        )
+        .is_some();
     let types: &[u8] = if params.ap == ApMode::CqOnly {
         &[1]
     } else {
@@ -508,7 +516,7 @@ fn qso_hint(params: &DecodeParams, table: ApTable, enabled: bool) -> ApHint {
         .iter()
         .copied()
         .filter(|&t| t < 2 || my_usable(mycall))
-        .filter(|&t| t < 3 || standard(hiscall))
+        .filter(|&t| t < 3 || his_usable)
         .map(pass_of)
         .collect();
     let mut hint = ApHint::new().with_allow(ApPassMask::only(&ids));
@@ -517,7 +525,7 @@ fn qso_hint(params: &DecodeParams, table: ApTable, enabled: bool) -> ApHint {
     }
     if my_usable(mycall) {
         hint = hint.with_call1(mycall);
-        if standard(hiscall) {
+        if his_usable {
             hint = hint.with_call2(hiscall);
         }
     }

@@ -96,51 +96,148 @@ pub struct ApHint {
     pub his_grid: Option<String>,
     /// Known first callsign (e.g. "CQ", "JA1ABC", "JA1ABC/P"). Locks message bits 0–28; a trailing `/P`
     /// (type 2) or `/R` (type 1) is the flag bit and the message type, not part of the 28 bits. A call
-    /// that has no 28 bits (`/1`, a hashed call) is not locked: use [`with_message`](Self::with_message).
+    /// that has no 28 bits (`/1`, a compound call) gets the messages such a station is sent, as hashes
+    /// (FT8 passes 5, 8, 9..=11). Prefer [`try_with_call1`](Self::try_with_call1), which refuses a call
+    /// that locks nothing.
     pub call1: Option<String>,
     /// Known second callsign (e.g. "3Y0Z", "K1ABC/P"). Locks message bits 29–57, as `call1` does. One
-    /// suffix kind per message: `/R` on one call and `/P` on the other locks neither.
+    /// suffix kind per message: `/R` on one call and `/P` on the other locks neither. A call with no 28
+    /// bits locks nothing here. Prefer [`try_with_call2`](Self::try_with_call2).
     pub call2: Option<String>,
     /// Known grid locator (e.g. "PM95"). Locks bits 58–73.
     pub grid: Option<String>,
-    /// Known response token: "RRR", "RR73", or "73". Locks bits 58–73.
+    /// Known response token: "RRR", "RR73", or "73". Locks bits 58–73; anything else (a numeric report)
+    /// locks nothing. Prefer [`try_with_report`](Self::try_with_report).
     pub report: Option<String>,
-    /// Whole expected messages, one pass each (pass 13), added by
-    /// [`with_message`](Self::with_message). FT8 only: FT4 and FST4 do not read them.
+    /// Whole expected messages, one pass each (pass 13), added by `with_message` (crate-internal in
+    /// this release; the crate's tests reach it through `__internal::ap`). FT8 only.
     pub(crate) messages: Vec<Locked77>,
     /// The single message this hint's `build_bits` locks, set on the per-pass copy
     /// `msg::pipeline_ap::ap_passes` makes of a [`messages`](Self::messages) entry.
     pub(crate) locked: Option<Locked77>,
 }
 
-/// The suffix of a call that a type 1 (`/R`) or type 2 (`/P`) message carries as a flag, not in its 28 bits.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Suffix {
-    None,
-    R,
-    P,
+/// The suffix of a call that a type 1 (`/R`) or type 2 (`/P`) message carries as the flag bit after its
+/// 28 bits (`ipa` / `ipb`), not in them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ApSuffix {
+    /// No suffix: the flag bit is 0.
+    None = 0,
+    /// `/R`: the flag bit is 1, and the message is a type 1 one.
+    R = 1,
+    /// `/P`: the flag bit is 1, and the message is a type 2 one.
+    P = 2,
 }
 
 /// `call` without its trailing `/R` or `/P` (one, on a call longer than 3 characters: the test of
 /// `stdcall_suffix`, [`has_rp_suffix`]), and which it was.
-fn split_suffix(call: &str) -> (&str, Suffix) {
+fn split_suffix(call: &str) -> (&str, ApSuffix) {
     let c = call.trim();
     if has_rp_suffix(c) {
         let (base, tail) = c.split_at(c.len() - 2);
-        return (base, if tail == "/R" { Suffix::R } else { Suffix::P });
+        return (
+            base,
+            if tail == "/R" {
+                ApSuffix::R
+            } else {
+                ApSuffix::P
+            },
+        );
     }
-    (c, Suffix::None)
+    (c, ApSuffix::None)
 }
 
-/// Whether `build_bits` can lock `call`: a standard call, with or without one `/R` or `/P`, or `CQ`, `DE`,
-/// `QRZ`, a directed CQ. What the QSO context asks before it hands a call to the hint.
+/// A call an a-priori lock can hold in its 28 bits: a standard call, with or without one `/R` or `/P`,
+/// or a token `pack28` packs (`CQ`, `DE`, `QRZ`, a directed CQ). Parsed once, `Copy`, 4 bytes, so the
+/// boards' fixed-size QSO context (`ft8::decode_block::ApContext`) and the host's [`ApHint`] lock it
+/// from the same value. A call with no 28 bits (`/1`, compound, `<hashed>`) is not one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ApCall(u32);
+
+impl ApCall {
+    /// `call` as a lockable call, or `None` (empty, or no 28 bits).
+    pub fn parse(call: &str) -> Option<Self> {
+        let (base, suffix) = split_suffix(call);
+        if base.is_empty() {
+            return None;
+        }
+        Some(Self(pack28(base)? | (suffix as u32) << 28))
+    }
+
+    /// `pack28` of the call without its suffix.
+    pub const fn n28(self) -> u32 {
+        self.0 & 0x0FFF_FFFF
+    }
+
+    /// The call's `/R` or `/P`.
+    pub const fn suffix(self) -> ApSuffix {
+        match self.0 >> 28 {
+            1 => ApSuffix::R,
+            2 => ApSuffix::P,
+            _ => ApSuffix::None,
+        }
+    }
+
+    /// The call's 29 bits in message order, the 28 bits and then the flag: bit `28 - i` of the result
+    /// is message bit `start + i`.
+    pub const fn bits29(self) -> u32 {
+        self.n28() << 1 | (self.suffix() as u32 != 0) as u32
+    }
+
+    /// The `i3` of a message that holds these calls: 2 if one is `/P`, else 1; `None` for `/R` beside
+    /// `/P` (no type 1 or 2 message holds both).
+    pub const fn message_type(a: Option<ApCall>, b: Option<ApCall>) -> Option<u8> {
+        let sa = match a {
+            Some(c) => c.suffix() as u8,
+            None => 0,
+        };
+        let sb = match b {
+            Some(c) => c.suffix() as u8,
+            None => 0,
+        };
+        match (sa, sb) {
+            (1, 2) | (2, 1) => None,
+            (2, _) | (_, 2) => Some(2),
+            _ => Some(1),
+        }
+    }
+}
+
+/// Whether `build_bits` can lock `call` ([`ApCall::parse`]). What the QSO context asks before it hands a
+/// call to the hint.
 #[cfg_attr(not(feature = "fft-rustfft"), allow(dead_code))]
 pub(crate) fn lockable_call(call: &str) -> bool {
-    !call.trim().is_empty() && pack28(split_suffix(call).0).is_some()
+    ApCall::parse(call).is_some()
 }
 
+/// Why a fallible [`ApHint`] builder refused its argument.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ApHintError {
+    /// The call locks nothing: empty, or with no 28 bits where only 28 bits can be locked (a second
+    /// call), or not even hashable (a first call).
+    Call,
+    /// `/R` on one call and `/P` on the other: no message holds both, so neither would be locked.
+    Suffixes,
+    /// Not `RRR`, `RR73` or `73`: the only tails a hint locks (a numeric report is not known ahead).
+    Report,
+}
+
+impl core::fmt::Display for ApHintError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            ApHintError::Call => "the call cannot be locked",
+            ApHintError::Suffixes => "a /R call and a /P call are in no one message",
+            ApHintError::Report => "the report is none of RRR, RR73, 73",
+        })
+    }
+}
+
+impl core::error::Error for ApHintError {}
+
 /// An expected message as the bits it locks: `mask[i] == 1` where bit `i` of the 77 is known,
-/// `values[i]` its value. Built once by [`ApHint::with_message`], so the decoder does not pack
+/// `values[i]` its value. Built once by `ApHint::with_message`, so the decoder does not pack
 /// the text again for every candidate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Locked77 {
@@ -189,6 +286,49 @@ impl ApHint {
         self
     }
 
+    /// [`with_call1`](Self::with_call1), refusing a call that would lock nothing: one with neither 28
+    /// bits ([`ApCall::parse`]) nor a hash a message can carry, or one whose `/R` / `/P` contradicts
+    /// the second call's.
+    ///
+    /// # Errors
+    /// [`ApHintError::Call`] or [`ApHintError::Suffixes`]; the hint is dropped.
+    pub fn try_with_call1(self, call: &str) -> Result<Self, ApHintError> {
+        let c = ApCall::parse(call);
+        if c.is_none() && !Self::first_call_usable(call) {
+            return Err(ApHintError::Call);
+        }
+        let other = self.call2.as_deref().and_then(ApCall::parse);
+        if ApCall::message_type(c, other).is_none() {
+            return Err(ApHintError::Suffixes);
+        }
+        Ok(self.with_call1(call))
+    }
+
+    /// [`with_call2`](Self::with_call2), refusing a call with no 28 bits ([`ApCall::parse`]: a `/1` or
+    /// compound second call locks nothing) or one whose `/R` / `/P` contradicts the first call's.
+    ///
+    /// # Errors
+    /// [`ApHintError::Call`] or [`ApHintError::Suffixes`]; the hint is dropped.
+    pub fn try_with_call2(self, call: &str) -> Result<Self, ApHintError> {
+        let c = ApCall::parse(call).ok_or(ApHintError::Call)?;
+        let other = self.call1.as_deref().and_then(ApCall::parse);
+        if ApCall::message_type(other, Some(c)).is_none() {
+            return Err(ApHintError::Suffixes);
+        }
+        Ok(self.with_call2(call))
+    }
+
+    /// [`with_report`](Self::with_report), refusing anything but `RRR`, `RR73` and `73`.
+    ///
+    /// # Errors
+    /// [`ApHintError::Report`]; the hint is dropped.
+    pub fn try_with_report(self, rpt: &str) -> Result<Self, ApHintError> {
+        match rpt.trim() {
+            r @ ("RRR" | "RR73" | "73") => Ok(self.with_report(r)),
+            _ => Err(ApHintError::Report),
+        }
+    }
+
     /// Expect this whole message, in the text a transmitter would send. It is tried as pass 13 and
     /// locks every bit the text fixes, so it reaches what `call1` / `call2` cannot: a `/P`, `/1` or
     /// other non-standard call, and a `<hashed>` call (`"JA1ABC/1 <K1ABC> RR73"`).
@@ -211,7 +351,11 @@ impl ApHint {
     /// [`Pack77Error::NotEncoded`] when the text does not pack to a structured message, falls to free
     /// text, has a `???` that cannot be filled in (anything but a type 1 or 2 message), or leaves fewer
     /// than 32 bits locked (`??? ??? ???`, `??? ??? RR73`: not even one whole call).
-    pub fn with_message(mut self, text: &str) -> Result<Self, Pack77Error> {
+    ///
+    /// Crate-internal in this release: the public way to name such a call is `call1` / `call2` (#793
+    /// review). The crate's tests reach it through `__internal::ap::with_message`.
+    #[cfg_attr(not(any(test, feature = "internal-testing")), allow(dead_code))]
+    pub(crate) fn with_message(mut self, text: &str) -> Result<Self, Pack77Error> {
         self.messages.push(locked_of_message(text)?);
         Ok(self)
     }
@@ -233,12 +377,19 @@ impl ApHint {
         Some(ApHint::new().with_call1(token))
     }
 
-    /// True if any AP field is populated.
+    /// True if the hint locks a call: `call1` or `call2` has 28 bits ([`ApCall::parse`]), or `call1` is a
+    /// call such a hint carries as a hash; and not `/R` beside `/P`. A hint whose calls lock nothing is
+    /// not "information": its passes would lock the 3 type bits alone, band-wide.
     ///
-    /// Whole messages ([`with_message`](Self::with_message)) are not counted: only FT8's pass 13 reads
-    /// them, and every other reader of this (FT4, FST4, Q65) must see the hint it always did.
+    /// Whole messages (pass 13) are not counted: only FT8's pass 13 reads them, and every other reader
+    /// of this (FT4, FST4, Q65) must see the hint it always did.
     pub fn has_info(&self) -> bool {
-        self.call1.is_some() || self.call2.is_some()
+        let c1 = self.call1.as_deref().and_then(ApCall::parse);
+        let c2 = self.call2.as_deref().and_then(ApCall::parse);
+        if c1.is_some() && c2.is_some() {
+            return ApCall::message_type(c1, c2).is_some();
+        }
+        c1.is_some() || c2.is_some() || self.hashed_first_call().is_some()
     }
 
     /// Build the `(mask, bit_values)` bit vectors of length `n_codeword` for
@@ -263,36 +414,27 @@ impl ApHint {
         // it is is the message type: one kind per message. Two different kinds name no message, so
         // neither call is locked then (`stdcall_suffix` and `ft8apset` treat a call with a suffix as
         // standard in the lists; here the suffix is what `pack77` sends).
-        let (s1, s2) = (
-            self.call1.as_deref().map(split_suffix),
-            self.call2.as_deref().map(split_suffix),
+        let (c1, c2) = (
+            self.call1.as_deref().and_then(ApCall::parse),
+            self.call2.as_deref().and_then(ApCall::parse),
         );
-        let kind = match (s1.map(|c| c.1), s2.map(|c| c.1)) {
-            (Some(Suffix::R), Some(Suffix::P)) | (Some(Suffix::P), Some(Suffix::R)) => None,
-            (Some(Suffix::P), _) | (_, Some(Suffix::P)) => Some(Suffix::P),
-            (Some(Suffix::R), _) | (_, Some(Suffix::R)) => Some(Suffix::R),
-            _ => Some(Suffix::None),
-        };
+        let i3 = ApCall::message_type(c1, c2);
 
-        // Write the 28-bit packed base call and its 1-bit suffix flag starting at `start`.
-        let mut set_call_bits = |call: Option<(&str, Suffix)>, start: usize| {
-            if let Some((base, suffix)) = call
-                && let Some(n28) = pack28(base)
-            {
-                for i in 0..28 {
-                    let bit = ((n28 >> (27 - i)) & 1) as u8;
+        // Write a call's 28 bits and its suffix flag (`ipa` / `ipb`) starting at `start`.
+        let mut set_call_bits = |call: Option<ApCall>, start: usize| {
+            if let Some(c) = call {
+                let b = c.bits29();
+                for i in 0..29 {
                     mask[start + i] = 1;
-                    values[start + i] = bit;
+                    values[start + i] = ((b >> (28 - i)) & 1) as u8;
                 }
-                // Flag bit (ipa/ipb): 1 for `/R` or `/P`, 0 for a call without one.
-                mask[start + 28] = 1;
-                values[start + 28] = (suffix != Suffix::None) as u8;
             }
         };
 
-        if kind.is_some() {
-            set_call_bits(s1, 0);
-            set_call_bits(s2, 29);
+        let locks_a_call = i3.is_some() && (c1.is_some() || c2.is_some());
+        if locks_a_call {
+            set_call_bits(c1, 0);
+            set_call_bits(c2, 29);
         }
 
         // Bits 58–73: grid or response field (15-bit value + 1-bit ir flag).
@@ -335,15 +477,15 @@ impl ApHint {
 
         // Lock the message type when any call is known: i3 = 001 (type 1) or, for a `/P` call, 010
         // (type 2).
-        if let Some(kind) = kind
-            && self.has_info()
+        if let Some(i3) = i3
+            && locks_a_call
         {
             mask[74] = 1;
             mask[75] = 1;
             mask[76] = 1;
             values[74] = 0;
-            values[75] = (kind == Suffix::P) as u8;
-            values[76] = (kind != Suffix::P) as u8;
+            values[75] = (i3 == 2) as u8;
+            values[76] = (i3 == 1) as u8;
         }
 
         (mask, values)
@@ -632,6 +774,103 @@ mod message_tests {
             .with_call1("JA1ABC/R")
             .with_call2("K1ABC/P")
             .build_bits(174);
+        assert!(mask.iter().all(|&m| m == 0));
+    }
+
+    /// `ApCall`: the 28 bits of the base call and the suffix, as `pack77` sends them; `message_type` the i3.
+    ///
+    /// **Fails if** `bits29` puts the flag elsewhere than after the 28 bits, or `/R` beside `/P` gets a type.
+    #[test]
+    fn an_ap_call_is_the_28_bits_and_the_flag() {
+        let p = ApCall::parse("JA1ABC/P").unwrap();
+        assert_eq!(p.n28(), pack28("JA1ABC").unwrap());
+        assert_eq!(p.suffix(), ApSuffix::P);
+        let sent = bits("JA1ABC/P K1ABC -10");
+        for i in 0..29 {
+            assert_eq!(((p.bits29() >> (28 - i)) & 1) as u8, sent[i], "bit {i}");
+        }
+        assert_eq!(ApCall::parse(" K1ABC ").unwrap().suffix(), ApSuffix::None);
+        assert!(ApCall::parse("").is_none() && ApCall::parse("JA1ABC/1").is_none());
+        let (r, p, s) = (
+            ApCall::parse("W9XYZ/R"),
+            ApCall::parse("K1ABC/P"),
+            ApCall::parse("K1ABC"),
+        );
+        assert_eq!(ApCall::message_type(r, p), None);
+        assert_eq!(ApCall::message_type(p, s), Some(2));
+        assert_eq!(ApCall::message_type(r, s), Some(1));
+        assert_eq!(ApCall::message_type(None, None), Some(1));
+    }
+
+    /// The fallible builders refuse what would lock nothing, and `has_info` is false for a hint whose calls
+    /// lock nothing (#793 review: `skimmer --dx JA1ABC/1` ran passes 6 / 7 on the 3 type bits alone, band-wide).
+    ///
+    /// **Fails if** a call with no 28 bits (as a second call), a `/R` beside a `/P` or a numeric report is
+    /// accepted, or such a hint still counts as information.
+    #[test]
+    fn a_hint_that_locks_nothing_is_refused_or_not_information() {
+        assert!(
+            ApHint::new().try_with_call1("JA1ABC/1").is_ok(),
+            "hashable first call"
+        );
+        assert_eq!(
+            ApHint::new().try_with_call2("JA1ABC/1").err(),
+            Some(ApHintError::Call)
+        );
+        assert_eq!(
+            ApHint::new().try_with_call1("").err(),
+            Some(ApHintError::Call)
+        );
+        assert_eq!(
+            ApHint::new()
+                .try_with_call1("JA1ABC/R")
+                .unwrap()
+                .try_with_call2("K1ABC/P")
+                .err(),
+            Some(ApHintError::Suffixes)
+        );
+        assert_eq!(
+            ApHint::new()
+                .try_with_call2("K1ABC/P")
+                .unwrap()
+                .try_with_call1("JA1ABC/R")
+                .err(),
+            Some(ApHintError::Suffixes)
+        );
+        assert!(ApHint::new().try_with_report("RR73").is_ok());
+        assert_eq!(
+            ApHint::new().try_with_report("-10").err(),
+            Some(ApHintError::Report)
+        );
+
+        // the infallible builders still take them; `has_info` says the hint locks nothing
+        assert!(!ApHint::new().with_call2("JA1ABC/1").has_info());
+        let mixed = ApHint::new().with_call1("JA1ABC/R").with_call2("K1ABC/P");
+        assert!(!mixed.has_info());
+        assert!(mixed.build_bits(174).0.iter().all(|&m| m == 0));
+        assert!(
+            !ApHint::new()
+                .with_call1("JA1ABC/R")
+                .with_call2("K1ABC/P")
+                .with_report("RRR")
+                .has_info()
+        );
+        // and for what does lock
+        assert!(ApHint::new().with_call2("K1ABC").has_info());
+        assert!(
+            ApHint::new()
+                .with_call1("JA1ABC/1")
+                .with_call2("K1ABC")
+                .has_info()
+        );
+        assert!(
+            ApHint::new()
+                .with_call1("CQ")
+                .with_call2("JL1NIE")
+                .has_info()
+        );
+        // a call that does not lock contributes no type bits either
+        let (mask, _) = ApHint::new().with_call2("JA1ABC/1").build_bits(174);
         assert!(mask.iter().all(|&m| m == 0));
     }
 
