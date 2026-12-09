@@ -19,7 +19,8 @@ use mfsk_core::ft8::decode_block::{
 };
 use mfsk_core::msg::wsjt77::{pack77, unpack77};
 
-const MYCALL: &str = "K1JT";
+/// The operator's call: a standard one, and a `/P` (the flag bit and i3 = 010, #792 step 1: the same passes and the same 32 / 61 / 77 locked bits, a different pattern).
+const MYCALLS: [&str; 2] = ["K1JT", "JA1ABC/P"];
 const PARTNER: &str = "HA0DU";
 const F0: f32 = 1_500.0;
 
@@ -92,13 +93,13 @@ fn window(audio12: &[i16], ctx: Option<ApContext>) -> Vec<String> {
         .collect()
 }
 
-fn reply() -> Vec<i16> {
-    let bits = pack77(MYCALL, PARTNER, "RR73").expect("pack");
+fn reply(my: &str) -> Vec<i16> {
+    let bits = pack77(my, PARTNER, "RR73").expect("pack");
     synthesize_i16::<Ft8>(&message_to_tones::<Ft8>(&bits), 12_000, F0, 6_000)
 }
 
-fn hits(clean: &[i16], ctx: Option<ApContext>) -> u32 {
-    let msg = format!("{MYCALL} {PARTNER} RR73");
+fn hits(my: &str, clean: &[i16], ctx: Option<ApContext>) -> u32 {
+    let msg = format!("{my} {PARTNER} RR73");
     (1..=12u64)
         .map(|seed| {
             u32::from(
@@ -112,42 +113,65 @@ fn hits(clean: &[i16], ctx: Option<ApContext>) -> u32 {
 
 #[test]
 fn the_ap_rung_works_in_the_boards_build() {
-    let clean = reply();
-    let ctx = ApContext::new(MYCALL, PARTNER, ApStage::Rogers, F0 + 1.0, 0.02);
-    let (with, without) = (hits(&clean, ctx), hits(&clean, None));
-    assert!(
-        fft_shim::factory_calls() > 0,
-        "built with fft-rustfft: this ran the host driver (run `-p embedded-host-hosttest` alone)"
-    );
-    println!("board build, RR73 at -20 dB, 12 seeds: with the context {with}, without {without}");
-    assert!(with >= 9, "with the context {with} of 12");
-    assert!(without <= 2, "without {without} of 12");
-    // the partner put far from where the reply is: the rung does not run on it
-    for far in [
-        ApContext::new(MYCALL, PARTNER, ApStage::Rogers, F0 + 200.0, 0.02),
-        ApContext::new(MYCALL, PARTNER, ApStage::Rogers, F0 + 1.0, 1.5),
-    ] {
-        let n = hits(&clean, far);
-        assert!(n <= 2, "{far:?}: {n} of 12");
+    for my in MYCALLS {
+        let clean = reply(my);
+        let ctx = ApContext::new(my, PARTNER, ApStage::Rogers, F0 + 1.0, 0.02);
+        assert!(ctx.is_some(), "{my}: no context");
+        let (with, without) = (hits(my, &clean, ctx), hits(my, &clean, None));
+        assert!(
+            fft_shim::factory_calls() > 0,
+            "built with fft-rustfft: this ran the host driver (run `-p embedded-host-hosttest` alone)"
+        );
+        println!(
+            "board build, {my} RR73 at -20 dB, 12 seeds: with the context {with}, without {without}"
+        );
+        assert!(with >= 9, "{my}: with the context {with} of 12");
+        assert!(without <= 2, "{my}: without {without} of 12");
+        // the partner put far from where the reply is: the rung does not run on it
+        for far in [
+            ApContext::new(my, PARTNER, ApStage::Rogers, F0 + 200.0, 0.02),
+            ApContext::new(my, PARTNER, ApStage::Rogers, F0 + 1.0, 1.5),
+        ] {
+            let n = hits(my, &clean, far);
+            assert!(n <= 2, "{my} {far:?}: {n} of 12");
+        }
     }
+}
+
+/// Noise slots a stage: 50 as the board build's smoke; `EMBEDDED_AP_NOISE=500` for a measurement (the figure goes in the CHANGELOG, not in this test).
+fn noise_slots() -> u64 {
+    std::env::var("EMBEDDED_AP_NOISE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(50)
 }
 
 #[test]
 fn the_ap_rung_puts_no_locked_message_out_of_noise_in_the_boards_build() {
-    let mut n = 0;
-    for stage in [ApStage::Rogers, ApStage::Replying] {
-        let ctx = ApContext::new(MYCALL, PARTNER, stage, F0, 0.0);
-        for seed in 1..=50u64 {
-            for text in window(&slot(None, -20.0, 90_000 + seed), ctx) {
-                if text.contains(MYCALL) || text.contains(PARTNER) {
-                    n += 1;
-                    eprintln!("noise {stage:?} {seed}: {text}");
+    let slots = noise_slots();
+    for my in MYCALLS {
+        let mut n = 0;
+        for stage in [ApStage::Rogers, ApStage::Replying] {
+            let ctx = ApContext::new(my, PARTNER, stage, F0, 0.0);
+            assert!(ctx.is_some(), "{my}: no context");
+            for seed in 1..=slots {
+                for text in window(&slot(None, -20.0, 90_000 + seed), ctx) {
+                    if text.contains(my) || text.contains(PARTNER) {
+                        n += 1;
+                        eprintln!("noise {my} {stage:?} {seed}: {text}");
+                    }
                 }
             }
         }
+        println!(
+            "board build, {my}: {n} messages with the locked calls out of {} noise slots",
+            2 * slots
+        );
+        // 1 in 100 at the smoke's size; the same rate at a measurement's
+        assert!(
+            n <= (slots / 50).max(1),
+            "{my}: {n} messages with the locked calls out of {} noise slots",
+            2 * slots
+        );
     }
-    assert!(
-        n <= 1,
-        "{n} messages with the locked calls out of 100 noise slots"
-    );
 }
