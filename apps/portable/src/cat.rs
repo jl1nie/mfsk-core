@@ -120,12 +120,128 @@ impl<L: Read + Write + Send> Cat for Kenwood<L> {
     }
 }
 
+/// An Icom radio's CI-V on a serial line (the IC-705's USB virtual COM port: `/dev/serial/by-id/usb-Icom_Inc._IC-705_<serial>-if00` is port A, the CI-V one; `-if02` is B).
+/// The frames and opcodes are `mfsk-app-shared`'s `civ_frame` (the CoreS3's, built from hamlib's Icom backend and tried on an IC-705 over USB there); this is the std reader / writer.
+///
+/// The radio may echo our frames back (the menu's "USB Echo Back"): `civ_frame::parse` ignores frames that are not from the radio, so either setting works. Frames the radio sends
+/// on its own (the transceive announcements of the dial) are skipped while an answer is awaited. **Not run on a radio**: tested against a simulated IC-705.
+pub struct CivSerial<L: Read + Write + Send> {
+    link: L,
+    addr: u8,
+    reader: civ_frame::Reader,
+}
+
+use mfsk_app_shared_hosttest::civ_frame;
+
+impl<L: Read + Write + Send> CivSerial<L> {
+    pub fn new(link: L) -> Self {
+        CivSerial {
+            link,
+            addr: civ_frame::IC705_ADDR,
+            reader: civ_frame::Reader::new(),
+        }
+    }
+
+    /// One command (`body` after `FE FE <radio> E0`) and the radio's answer event: its own reply to that command, or `FB` / `FA`.
+    fn ask(&mut self, body: &[u8]) -> Result<civ_frame::Event, String> {
+        self.link
+            .write_all(&civ_frame::build(self.addr, body))
+            .map_err(|e| format!("CI-V write: {e}"))?;
+        let mut b = [0u8; 1];
+        // frames seen while waiting: the echo, the radio's announcements; bounded, so a chatty line is an error, not a hang
+        let mut frames = 0;
+        loop {
+            match self.link.read(&mut b) {
+                Ok(0) => return Err(format!("CI-V: no answer to {body:02x?}")),
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(format!("CI-V read: {e}")),
+            }
+            let Some(f) = self.reader.push(b[0]) else {
+                continue;
+            };
+            frames += 1;
+            if frames > 100 {
+                return Err("CI-V: too many frames and no answer".into());
+            }
+            if let Some(ev) = civ_frame::parse(&f, self.addr)
+                && (f[4] == civ_frame::OK || f[4] == civ_frame::NG || f[4] == body[0])
+            {
+                return Ok(ev);
+            }
+        }
+    }
+
+    fn ask_ok(&mut self, body: &[u8]) -> Result<(), String> {
+        match self.ask(body)? {
+            civ_frame::Event::Ok => Ok(()),
+            other => Err(format!("CI-V: the radio refused {body:02x?} ({other:?})")),
+        }
+    }
+
+    /// USB with the data flag, as a digital mode wants (`civ_frame::set_mode_usb_data`).
+    pub fn set_usb_data(&mut self) -> Result<(), String> {
+        let f = civ_frame::set_mode_usb_data(self.addr);
+        self.ask_ok(&f[4..f.len() - 1])
+    }
+}
+
+impl<L: Read + Write + Send> Cat for CivSerial<L> {
+    fn set_dial(&mut self, hz: u32) -> Result<(), String> {
+        let mut c = vec![0x05];
+        c.extend_from_slice(&civ_frame::freq_to_bcd_le(hz));
+        self.ask_ok(&c)?;
+        let got = self.dial()?;
+        if got != hz {
+            return Err(format!("CI-V: asked for {hz} Hz, the radio is at {got} Hz"));
+        }
+        Ok(())
+    }
+
+    fn dial(&mut self) -> Result<u32, String> {
+        match self.ask(&[0x03])? {
+            civ_frame::Event::Freq(hz) => Ok(hz),
+            other => Err(format!("CI-V: frequency answered {other:?}")),
+        }
+    }
+
+    fn ptt(&mut self, on: bool) -> Result<(), String> {
+        self.ask_ok(&[0x1c, 0x00, on as u8])?;
+        // `FB` says understood; the read-back says keyed
+        match self.ask(&[0x1c, 0x00])? {
+            civ_frame::Event::Ptt(p) if p == on => Ok(()),
+            other => Err(format!(
+                "CI-V: asked to {}, the radio says {other:?}",
+                if on { "key" } else { "unkey" }
+            )),
+        }
+    }
+
+    fn keepalive(&mut self) -> Result<(), String> {
+        self.ask(&[0x1c, 0x00]).map(|_| ())
+    }
+}
+
 /// Open a CAT serial device (a QDX's `/dev/serial/by-id/usb-QRP_Labs_QDX_Transceiver-if00`, a `ttyACM`) raw, no echo, a 1 s read timeout (a read that returns 0 bytes is "no answer").
 /// The line is set with `stty` (no new dependency).
 pub fn open_serial(path: &str) -> Result<std::fs::File, String> {
+    open_serial_baud(path, 9600)
+}
+
+/// [`open_serial`] at `baud` (the IC-705's "CI-V USB baud rate" menu: 115200 by default; a QDX ignores it).
+pub fn open_serial_baud(path: &str, baud: u32) -> Result<std::fs::File, String> {
     let st = std::process::Command::new("stty")
         .args([
-            "-F", path, "9600", "raw", "-echo", "-hupcl", "min", "0", "time", "10",
+            "-F",
+            path,
+            &baud.to_string(),
+            "raw",
+            "-echo",
+            "-hupcl",
+            "min",
+            "0",
+            "time",
+            "10",
         ])
         .status()
         .map_err(|e| format!("stty: {e}"))?;
@@ -302,5 +418,153 @@ mod tests {
             }
         }
         assert!(Kenwood::new(Mute).dial().unwrap_err().contains("no answer"));
+    }
+
+    /// A simulated IC-705 on a serial line: answers `03`, `05`, `1C 00`, `26`, FB for the rest; optionally echoes every frame it is sent (the menu's USB Echo Back) and
+    /// announces the dial on its own before an answer (transceive, `00`).
+    struct FakeIcom {
+        freq: u32,
+        ptt: bool,
+        echo: bool,
+        chatty: bool,
+        out: VecDeque<u8>,
+        inp: Vec<u8>,
+        sent: Vec<Vec<u8>>,
+        ignore_ptt: bool,
+    }
+    impl FakeIcom {
+        fn new(echo: bool, chatty: bool) -> Self {
+            FakeIcom {
+                freq: 7_074_000,
+                ptt: false,
+                echo,
+                chatty,
+                out: VecDeque::new(),
+                inp: vec![],
+                sent: vec![],
+                ignore_ptt: false,
+            }
+        }
+        fn reply(&mut self, body: Vec<u8>) {
+            let mut f = vec![0xfe, 0xfe, 0xe0, 0xa4];
+            f.extend(body);
+            f.push(0xfd);
+            self.out.extend(f);
+        }
+        fn handle(&mut self, f: &[u8]) {
+            if self.echo {
+                self.out.extend(f.iter().copied());
+            }
+            let cmd = &f[4..f.len() - 1];
+            self.sent.push(cmd.to_vec());
+            if self.chatty {
+                // an announcement of the dial, in the middle of the conversation
+                let mut a = vec![0x00];
+                a.extend_from_slice(&civ_frame::freq_to_bcd_le(self.freq));
+                self.reply(a);
+            }
+            match cmd {
+                [0x03] => {
+                    let mut r = vec![0x03];
+                    r.extend_from_slice(&civ_frame::freq_to_bcd_le(self.freq));
+                    self.reply(r);
+                }
+                [0x05, rest @ ..] => {
+                    self.freq = civ_frame::bcd_le_to_freq(rest).unwrap();
+                    self.reply(vec![0xfb]);
+                }
+                [0x1c, 0x00, f] => {
+                    if !self.ignore_ptt {
+                        self.ptt = *f != 0;
+                    }
+                    self.reply(vec![0xfb]);
+                }
+                [0x1c, 0x00] => {
+                    let p = self.ptt as u8;
+                    self.reply(vec![0x1c, 0x00, p]);
+                }
+                _ => self.reply(vec![0xfb]),
+            }
+        }
+    }
+    impl Write for FakeIcom {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            self.inp.extend_from_slice(b);
+            while let Some(e) = self.inp.iter().position(|&x| x == 0xfd) {
+                let f: Vec<u8> = self.inp.drain(..=e).collect();
+                self.handle(&f);
+            }
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Read for FakeIcom {
+        fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+            match self.out.pop_front() {
+                Some(x) => {
+                    b[0] = x;
+                    Ok(1)
+                }
+                None => Ok(0),
+            }
+        }
+    }
+
+    /// With the echo off or on, and the radio chattering its own announcements: the dial is set and read back, the radio is keyed and confirmed.
+    #[test]
+    fn icom_civ_serial_in_every_line_condition() {
+        for (echo, chatty) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut c = CivSerial::new(FakeIcom::new(echo, chatty));
+            assert_eq!(c.dial().unwrap(), 7_074_000, "echo {echo} chatty {chatty}");
+            c.set_dial(14_074_000).unwrap();
+            assert_eq!(c.link.freq, 14_074_000);
+            c.ptt(true).unwrap();
+            assert!(c.link.ptt);
+            c.keepalive().unwrap();
+            c.ptt(false).unwrap();
+            assert!(!c.link.ptt);
+            c.set_usb_data().unwrap();
+            assert_eq!(
+                c.link.sent.last().unwrap(),
+                &[0x26, 0x00, 0x01, 0x01, 0x01],
+                "USB, data on"
+            );
+        }
+    }
+
+    /// A radio that acknowledged the key but is not keyed (it would not) is an error: `FB` only says understood.
+    #[test]
+    fn icom_ptt_that_did_not_take_is_an_error() {
+        let mut r = FakeIcom::new(false, false);
+        r.ignore_ptt = true;
+        let e = CivSerial::new(r).ptt(true).unwrap_err();
+        assert!(e.contains("key"), "{e}");
+    }
+
+    /// Silence is an error, not a hang.
+    #[test]
+    fn icom_civ_silence_is_an_error() {
+        struct Mute;
+        impl Write for Mute {
+            fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        impl Read for Mute {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Ok(0)
+            }
+        }
+        assert!(
+            CivSerial::new(Mute)
+                .dial()
+                .unwrap_err()
+                .contains("no answer")
+        );
     }
 }

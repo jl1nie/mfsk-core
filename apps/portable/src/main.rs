@@ -39,7 +39,7 @@ fn main() {
     // 2026-12-08 12:00:00 UTC: a fixed start so a run is reproducible
     let start_s: i64 = 1_796_731_200;
 
-    // a radio: `--radio ic705 --icom-addr 192.168.1.53 --me "JL1NIE/P PM95"` (account in ICOM_USER / ICOM_PASS), or `--radio qdx --serial /dev/serial/by-id/usb-QRP_Labs_QDX_Transceiver-if00 --audio-in plughw:CARD=QDX --audio-out plughw:CARD=QDX --me "JL1NIE/P PM95" [--dial HZ] [--amp 4000]`
+    // a radio: `--radio ic705 --icom-addr 192.168.1.53 --me "JL1NIE/P PM95"` (account in ICOM_USER / ICOM_PASS), or `--radio ic705-usb --serial /dev/serial/by-id/usb-Icom_Inc._IC-705_*-if00 --audio-in plughw:CARD=CODEC --audio-out plughw:CARD=CODEC --me ...`, or `--radio qdx --serial /dev/serial/by-id/usb-QRP_Labs_QDX_Transceiver-if00 --audio-in plughw:CARD=QDX --audio-out plughw:CARD=QDX --me "JL1NIE/P PM95" [--dial HZ] [--amp 4000]`
     let radio = arg(&args, "--radio");
     let (air, script): (Box<dyn Air>, Vec<String>) = if let Some(kind) = &radio {
         let need = |n: &str| arg(&args, n).unwrap_or_else(|| panic!("--radio {kind} needs {n}"));
@@ -55,6 +55,26 @@ fn main() {
                 eprintln!("radio: dial {hz} Hz, transmitting: {tx}");
                 mfsk_portable::radio::RadioAir::from_alsa(
                     "qdx",
+                    &mfsk_portable::audio::Command::arecord(&need("--audio-in")),
+                    &mfsk_portable::audio::Command::aplay(&need("--audio-out")),
+                    Box::new(cat),
+                )
+            }
+            "ic705-usb" => {
+                // the radio's USB: port A's CI-V (`/dev/serial/by-id/usb-Icom_Inc._IC-705_*-if00`) at the menu's CI-V USB baud rate (115200 by default), and its sound card
+                let baud = arg(&args, "--baud")
+                    .and_then(|b| b.parse().ok())
+                    .unwrap_or(115_200);
+                let line = mfsk_portable::cat::open_serial_baud(&need("--serial"), baud)
+                    .unwrap_or_else(|e| panic!("{e}"));
+                let mut cat = mfsk_portable::cat::CivSerial::new(line);
+                let hz = mfsk_portable::cat::Cat::dial(&mut cat)
+                    .unwrap_or_else(|e| panic!("the radio does not answer CI-V: {e}"));
+                eprintln!("radio: dial {hz} Hz");
+                // USB with the data flag, as a digital mode wants
+                cat.set_usb_data().unwrap_or_else(|e| panic!("{e}"));
+                mfsk_portable::radio::RadioAir::from_alsa(
+                    "ic705",
                     &mfsk_portable::audio::Command::arecord(&need("--audio-in")),
                     &mfsk_portable::audio::Command::aplay(&need("--audio-out")),
                     Box::new(cat),
@@ -104,7 +124,7 @@ fn main() {
                     Box::new(cat),
                 )
             }
-            k => panic!("--radio qdx|ic705, not {k}"),
+            k => panic!("--radio qdx|ic705|ic705-usb, not {k}"),
         }
         .unwrap_or_else(|e| panic!("{e}"));
         if let Some(a) = arg(&args, "--amp").and_then(|a| a.parse().ok()) {
