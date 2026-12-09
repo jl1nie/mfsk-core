@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! `msg::wspr::unpack` and the text the WSPR decoder reports, against WSJT-X v3.3.0-beta11's own `wsprd` (its `unpk_` answers as beta6's did on the 26 046 rows of the earlier fixture)
+//! `msg::wspr::unpack` and the text the WSPR decoder reports, against WSJT-X v3.3.0-beta13's own `wsprd` (its `unpk_` answers as beta6's did on the 26 046 rows of the earlier fixture)
 //! (tier A: bit-exact parity on a vendored fixture; a missing fixture is a failure).
 //!
 //! WSJT-X's WSPR receiver is `wsprd` (C): the message text is `unpk_`'s `call_loc_pow` (`lib/wsprd/wsprd_utils.c`),
-//! printed by `wsprd.c:1535,1553`. `tests/fixtures/wsprd_unpack_beta11.tsv` is made by
-//! `scripts/wsprd/gen_cases.sh` from `scripts/wsprd/wsprd_unpack_oracle.c`, which calls beta11's `unpk_` the way
+//! printed by `wsprd.c:1535,1553`. `tests/fixtures/wsprd_unpack_beta13.tsv` is made by
+//! `scripts/wsprd/gen_cases.sh` from `scripts/wsprd/wsprd_unpack_oracle.c`, which calls beta13's `unpk_` the way
 //! `wsprd.c:1496` does, with an empty hash table or one holding the row's seed call.
 //!
 //! Each row: 50 payload bits, seed call (`-` = empty table), `unpk_`'s return (1 = `wsprd` prints nothing)
@@ -26,9 +26,9 @@ struct Row {
 fn fixture_text() -> String {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/wsprd_unpack_beta11.tsv"
+        "/tests/fixtures/wsprd_unpack_beta13.tsv"
     );
-    std::fs::read_to_string(path).expect("tests/fixtures/wsprd_unpack_beta11.tsv is vendored")
+    std::fs::read_to_string(path).expect("tests/fixtures/wsprd_unpack_beta13.tsv is vendored")
 }
 
 fn rows() -> Vec<Row> {
@@ -76,7 +76,7 @@ fn fixture_is_the_one_documented() {
     let text = fixture_text();
     let header: Vec<&str> = text.lines().take_while(|l| l.starts_with('#')).collect();
     assert!(
-        header[0].contains("v3.3.0-beta11 (d3603460ce6b92aa5e7c4968caf6ab897572f129)"),
+        header[0].contains("v3.3.0-beta13 (4f5ace673a93a90f91bd1cafe03e2eca001e1cb0)"),
         "{}",
         header[0]
     );
