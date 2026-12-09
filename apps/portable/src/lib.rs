@@ -7,6 +7,7 @@ pub mod audio;
 pub mod cat;
 pub mod clock;
 pub mod engine;
+pub mod icomnet;
 pub mod logbook;
 pub mod radio;
 pub mod server;

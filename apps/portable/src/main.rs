@@ -39,27 +39,73 @@ fn main() {
     // 2026-12-08 12:00:00 UTC: a fixed start so a run is reproducible
     let start_s: i64 = 1_796_731_200;
 
-    // a radio: `--radio qdx --serial /dev/serial/by-id/usb-QRP_Labs_QDX_Transceiver-if00 --audio-in plughw:CARD=QDX --audio-out plughw:CARD=QDX --me "JL1NIE/P PM95" [--dial HZ] [--amp 4000]`
+    // a radio: `--radio ic705 --icom-addr 192.168.1.53 --me "JL1NIE/P PM95"` (account in ICOM_USER / ICOM_PASS), or `--radio qdx --serial /dev/serial/by-id/usb-QRP_Labs_QDX_Transceiver-if00 --audio-in plughw:CARD=QDX --audio-out plughw:CARD=QDX --me "JL1NIE/P PM95" [--dial HZ] [--amp 4000]`
     let radio = arg(&args, "--radio");
     let (air, script): (Box<dyn Air>, Vec<String>) = if let Some(kind) = &radio {
-        if kind != "qdx" {
-            panic!("--radio qdx (the IC-705 is not in this build), not {kind}");
+        let need = |n: &str| arg(&args, n).unwrap_or_else(|| panic!("--radio {kind} needs {n}"));
+        let mut r = match kind.as_str() {
+            "qdx" => {
+                let line = mfsk_portable::cat::open_serial(&need("--serial"))
+                    .unwrap_or_else(|e| panic!("{e}"));
+                let mut cat = mfsk_portable::cat::Kenwood::new(line);
+                // the radio's own state first: a QDX that does not answer is found here, not in the first slot
+                let (hz, tx) = cat
+                    .info()
+                    .unwrap_or_else(|e| panic!("the radio does not answer CAT: {e}"));
+                eprintln!("radio: dial {hz} Hz, transmitting: {tx}");
+                mfsk_portable::radio::RadioAir::from_alsa(
+                    "qdx",
+                    &mfsk_portable::audio::Command::arecord(&need("--audio-in")),
+                    &mfsk_portable::audio::Command::aplay(&need("--audio-out")),
+                    Box::new(cat),
+                )
+            }
+            "ic705" => {
+                // the radio's network remote (LAN / Wi-Fi): `--icom-addr HOST[:PORT]`, the account in ICOM_USER / ICOM_PASS (not on the command line: `ps` shows it)
+                let (user, pass) = (
+                    std::env::var("ICOM_USER").unwrap_or_default(),
+                    std::env::var("ICOM_PASS").unwrap_or_default(),
+                );
+                if user.is_empty() {
+                    panic!(
+                        "--radio ic705 needs the radio's network account in ICOM_USER and ICOM_PASS"
+                    );
+                }
+                let cfg = mfsk_portable::icomnet::Config::new(&need("--icom-addr"), &user, &pass)
+                    .unwrap_or_else(|e| panic!("{e}"));
+                let parts = mfsk_portable::icomnet::connect(cfg).unwrap_or_else(|e| panic!("{e}"));
+                // up when its audio flows; a refused login or a busy radio says so
+                let t = std::time::Instant::now();
+                while !parts.health.up.load(std::sync::atomic::Ordering::Relaxed) {
+                    if t.elapsed() > std::time::Duration::from_secs(60) {
+                        panic!(
+                            "the radio did not stream in 60 s: {}",
+                            parts
+                                .health
+                                .last
+                                .lock()
+                                .map(|l| l.clone())
+                                .unwrap_or_default()
+                        );
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+                let mut cat = parts.cat;
+                // USB with the data flag, as a digital mode wants
+                cat.set_usb_data().unwrap_or_else(|e| panic!("{e}"));
+                eprintln!(
+                    "radio: connected, dial {:?}",
+                    mfsk_portable::cat::Cat::dial(&mut cat)
+                );
+                mfsk_portable::radio::RadioAir::new(
+                    "ic705",
+                    Box::new(parts.audio_in),
+                    Box::new(parts.audio_out),
+                    Box::new(cat),
+                )
+            }
+            k => panic!("--radio qdx|ic705, not {k}"),
         }
-        let need = |n: &str| arg(&args, n).unwrap_or_else(|| panic!("--radio qdx needs {n}"));
-        let line =
-            mfsk_portable::cat::open_serial(&need("--serial")).unwrap_or_else(|e| panic!("{e}"));
-        let mut cat = mfsk_portable::cat::Kenwood::new(line);
-        // the radio's own state first: a QDX that does not answer is found here, not in the first slot
-        let (hz, tx) = cat
-            .info()
-            .unwrap_or_else(|e| panic!("the radio does not answer CAT: {e}"));
-        eprintln!("radio: dial {hz} Hz, transmitting: {tx}");
-        let mut r = mfsk_portable::radio::RadioAir::new(
-            "qdx",
-            &mfsk_portable::audio::Command::arecord(&need("--audio-in")),
-            &mfsk_portable::audio::Command::aplay(&need("--audio-out")),
-            Box::new(cat),
-        )
         .unwrap_or_else(|e| panic!("{e}"));
         if let Some(a) = arg(&args, "--amp").and_then(|a| a.parse().ok()) {
             r = r.with_amplitude(a);

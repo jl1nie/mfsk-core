@@ -12,7 +12,7 @@
 //! - the amplitude 4 000 of 32 767 (the IC-705's figure: ALC about 20, the set power; a QDX's needs its own measurement, its manual's section 5 "Troubleshooting Transmit issues" says the level is judged by its LED).
 
 use crate::air::{Air, Proto, RATE};
-use crate::audio::{Capture, Command, Playback};
+use crate::audio::{AudioIn, AudioOut, Capture, Command, Playback};
 use crate::cat::Cat;
 use mfsk_core::encoder::{self, TxAudio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,8 +22,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// PTT on this long before the audio is due to play.
 const PTT_LEAD_MS: i64 = 300;
-/// Written to the card this long before it is due to play (`aplay`'s buffer).
-pub const CARD_BUFFER_MS: i64 = 150;
 /// PTT off this long after the audio ended.
 const PTT_TAIL_MS: i64 = 150;
 /// A command to the radio at least this often while keyed (QDX: the CAT timeout; its default is not in the manual's text read, the setting is `QC`).
@@ -50,7 +48,9 @@ fn sleep_until(ms: i64, abort: &AtomicBool) -> bool {
 
 pub struct RadioAir {
     name: &'static str,
-    cap: Capture,
+    cap: Box<dyn AudioIn>,
+    /// how long before a frame is due it is written (the sink's buffer)
+    lead_ms: i64,
     cat: Arc<Mutex<Box<dyn Cat>>>,
     /// frames for the writer thread; it writes silence when there is none
     frames: Sender<Vec<i16>>,
@@ -67,14 +67,28 @@ pub struct RadioAir {
 }
 
 impl RadioAir {
-    pub fn new(
+    /// A sound card through `arecord` / `aplay`.
+    pub fn from_alsa(
         name: &'static str,
         capture: &Command,
         playback: &Command,
         cat: Box<dyn Cat>,
     ) -> Result<Self, String> {
-        let cap = Capture::spawn(capture)?;
-        let play = Playback::spawn(playback)?;
+        Self::new(
+            name,
+            Box::new(Capture::spawn(capture)?),
+            Box::new(Playback::spawn(playback)?),
+            cat,
+        )
+    }
+
+    pub fn new(
+        name: &'static str,
+        cap: Box<dyn AudioIn>,
+        play: Box<dyn AudioOut>,
+        cat: Box<dyn Cat>,
+    ) -> Result<Self, String> {
+        let lead_ms = play.lead_ms();
         let (frames, rx) = channel::<Vec<i16>>();
         let alive = Arc::new(AtomicBool::new(true));
         let a = alive.clone();
@@ -100,6 +114,7 @@ impl RadioAir {
         Ok(RadioAir {
             name,
             cap,
+            lead_ms,
             cat: Arc::new(Mutex::new(cat)),
             frames,
             play_alive: alive,
@@ -125,7 +140,7 @@ impl RadioAir {
 
     /// Samples the capture dropped (a decoder that fell behind).
     pub fn dropped(&self) -> u64 {
-        self.cap.dropped.load(Ordering::Relaxed)
+        self.cap.dropped()
     }
 }
 
@@ -178,8 +193,8 @@ impl Air for RadioAir {
         let dur_ms = audio.len() as i64 * 1000 / RATE as i64;
         let (ptt_on, queue_at, ptt_off) = (
             audio_ms - PTT_LEAD_MS,
-            audio_ms - CARD_BUFFER_MS,
-            audio_ms + dur_ms + CARD_BUFFER_MS + PTT_TAIL_MS,
+            audio_ms - self.lead_ms,
+            audio_ms + dur_ms + self.lead_ms + PTT_TAIL_MS,
         );
         self.abort.store(false, Ordering::Relaxed);
         let (abort, cat, frames, err) = (
@@ -323,7 +338,7 @@ mod tests {
             fail_ptt_on: fail,
         };
         // the card in: nothing (a child that sleeps); out: a file
-        let r = RadioAir::new(
+        let r = RadioAir::from_alsa(
             "test",
             &Command::sh("sleep 60"),
             &Command::sh(&format!("cat > {}", file.display())),

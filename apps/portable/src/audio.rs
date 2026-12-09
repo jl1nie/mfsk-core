@@ -150,18 +150,115 @@ impl Command {
     }
 }
 
-/// The card's receive audio as 8 kHz mono chunks. A reader thread drains the child's pipe (a stalled decoder must not stall the card: the pipe would fill and samples be lost
-/// in the kernel unseen) into a bounded queue; when the queue is full the oldest chunk is dropped and counted, not waited for.
-pub struct Capture {
-    child: Child,
-    rx: Receiver<Vec<i16>>,
-    /// samples the queue's overflow dropped, and the reader's own count
-    pub dropped: std::sync::Arc<std::sync::atomic::AtomicU64>,
-    pending: Vec<i16>,
+/// A source of 8 kHz mono audio that arrives with the clock (a sound card, a network stream).
+pub trait AudioIn: Send {
+    /// Up to `n` samples, waiting at most `wait` for them; fewer if the source was slow (the caller pads and counts), none if it stopped.
+    fn read(&mut self, n: usize, wait: Duration) -> Vec<i16>;
+    /// Drop what is queued (a slot boundary: audio older than it is not the slot's); how many samples.
+    fn flush(&mut self) -> usize;
+    /// Samples lost so far (a queue that overflowed, packets that never came).
+    fn dropped(&self) -> u64;
 }
 
-/// Queue depth, in reads of about 20 ms: 10 s of audio.
+/// A sink for 8 kHz mono audio, played in real time: `write` blocks when the device's buffer is full (that is the pacing).
+pub trait AudioOut: Send {
+    fn write(&mut self, samples: &[i16]) -> Result<(), String>;
+    /// How long after `write` returns the first sample is heard on the air (the device's buffer): a frame is written this long before it is due.
+    fn lead_ms(&self) -> i64;
+}
+
+/// The queue between a reader thread and the engine: chunks in, `read` / `flush` out. Bounded: a full queue drops the new chunk and counts it, never waits.
+pub struct ChunkQueue {
+    rx: Receiver<Vec<i16>>,
+    pending: Vec<i16>,
+    pub dropped: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+/// The sending end, for the reader thread.
+pub struct ChunkSink {
+    tx: std::sync::mpsc::SyncSender<Vec<i16>>,
+    dropped: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl ChunkSink {
+    /// Samples that never arrived (a lost packet), counted with the dropped ones.
+    pub fn count_lost(&self, n: u64) {
+        self.dropped
+            .fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+    }
+    /// Whether the reading end is gone.
+    pub fn is_closed(&self) -> bool {
+        matches!(
+            self.tx.try_send(vec![]),
+            Err(std::sync::mpsc::TrySendError::Disconnected(_))
+        )
+    }
+    pub fn push(&self, c: Vec<i16>) {
+        let n = c.len() as u64;
+        if self.tx.try_send(c).is_err() {
+            self.dropped
+                .fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+/// Queue depth, in chunks of about 20 ms: 10 s of audio.
 const QUEUE: usize = 500;
+
+impl ChunkQueue {
+    pub fn new() -> (ChunkSink, ChunkQueue) {
+        let (tx, rx) = sync_channel::<Vec<i16>>(QUEUE);
+        let dropped = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        (
+            ChunkSink {
+                tx,
+                dropped: dropped.clone(),
+            },
+            ChunkQueue {
+                rx,
+                pending: vec![],
+                dropped,
+            },
+        )
+    }
+}
+
+impl AudioIn for ChunkQueue {
+    fn read(&mut self, n: usize, wait: Duration) -> Vec<i16> {
+        let deadline = std::time::Instant::now() + wait;
+        while self.pending.len() < n {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match self.rx.recv_timeout(left) {
+                Ok(mut c) => self.pending.append(&mut c),
+                Err(_) => break,
+            }
+        }
+        let k = n.min(self.pending.len());
+        self.pending.drain(..k).collect()
+    }
+
+    fn flush(&mut self) -> usize {
+        let mut n = self.pending.len();
+        self.pending.clear();
+        loop {
+            match self.rx.try_recv() {
+                Ok(c) => n += c.len(),
+                Err(TryRecvError::Empty | TryRecvError::Disconnected) => return n,
+            }
+        }
+    }
+
+    fn dropped(&self) -> u64 {
+        self.dropped.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// The card's receive audio as 8 kHz mono chunks. A reader thread drains the child's pipe (a stalled decoder must not stall the card: the pipe would fill and samples be lost
+/// in the kernel unseen) into a bounded queue; when the queue is full the new chunk is dropped and counted, not waited for.
+pub struct Capture {
+    child: Child,
+    q: ChunkQueue,
+}
 
 impl Capture {
     pub fn spawn(cmd: &Command) -> Result<Self, String> {
@@ -172,9 +269,7 @@ impl Capture {
             .spawn()
             .map_err(|e| format!("{}: {e}", cmd.program))?;
         let mut out: ChildStdout = child.stdout.take().ok_or("no stdout")?;
-        let (tx, rx) = sync_channel::<Vec<i16>>(QUEUE);
-        let dropped = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let d = dropped.clone();
+        let (sink, q) = ChunkQueue::new();
         std::thread::Builder::new()
             .name("capture".into())
             .spawn(move || {
@@ -201,45 +296,23 @@ impl Capture {
                     carry.drain(..frames * 4);
                     let mut o = vec![];
                     down.process(&mono, &mut o);
-                    let len = o.len() as u64;
-                    if tx.try_send(o).is_err() {
-                        d.fetch_add(len, std::sync::atomic::Ordering::Relaxed);
-                    }
+                    sink.push(o);
                 }
             })
             .map_err(|e| e.to_string())?;
-        Ok(Capture {
-            child,
-            rx,
-            dropped,
-            pending: vec![],
-        })
+        Ok(Capture { child, q })
     }
+}
 
-    /// Up to `n` samples, waiting at most `wait` for them; fewer if the card was slow (the caller pads and counts), 0 if it stopped.
-    pub fn read(&mut self, n: usize, wait: Duration) -> Vec<i16> {
-        let deadline = std::time::Instant::now() + wait;
-        while self.pending.len() < n {
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
-            match self.rx.recv_timeout(left) {
-                Ok(mut c) => self.pending.append(&mut c),
-                Err(_) => break,
-            }
-        }
-        let k = n.min(self.pending.len());
-        self.pending.drain(..k).collect()
+impl AudioIn for Capture {
+    fn read(&mut self, n: usize, wait: Duration) -> Vec<i16> {
+        self.q.read(n, wait)
     }
-
-    /// Drop what is queued (a slot boundary: audio older than it is not the slot's).
-    pub fn flush(&mut self) -> usize {
-        let mut n = self.pending.len();
-        self.pending.clear();
-        loop {
-            match self.rx.try_recv() {
-                Ok(c) => n += c.len(),
-                Err(TryRecvError::Empty | TryRecvError::Disconnected) => return n,
-            }
-        }
+    fn flush(&mut self) -> usize {
+        self.q.flush()
+    }
+    fn dropped(&self) -> u64 {
+        self.q.dropped()
     }
 }
 
@@ -286,6 +359,16 @@ impl Playback {
             .ok_or("playback finished")?
             .write_all(&bytes)
             .map_err(|e| format!("playback: {e}"))
+    }
+}
+
+impl AudioOut for Playback {
+    fn write(&mut self, samples: &[i16]) -> Result<(), String> {
+        Playback::write(self, samples)
+    }
+    /// `aplay`'s buffer, asked for as 150 ms (`radio.rs`): an assumption, not read back from the card.
+    fn lead_ms(&self) -> i64 {
+        150
     }
 }
 
@@ -381,7 +464,7 @@ mod tests {
         // left alone at 10 000 averaged with silence: amplitude 5 000
         let g = rms(&got[200..]) / (5_000.0 / 2f64.sqrt());
         assert!((0.95..1.05).contains(&g), "{g}");
-        assert_eq!(c.dropped.load(std::sync::atomic::Ordering::Relaxed), 0);
+        assert_eq!(c.dropped(), 0);
         // the child ended: what is left is what it made, then nothing, and `read` does not hang
         let rest = c.read(100_000, Duration::from_millis(300));
         assert!(rest.len() <= 1_000, "{}", rest.len());
