@@ -18,6 +18,7 @@ pub mod civ_frame;
 pub mod civil_time;
 pub mod flash_log;
 pub mod freq_presets;
+pub mod gps_edge;
 pub mod grid_fix;
 pub mod grid_state;
 pub mod heard_queue;

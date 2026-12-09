@@ -3,8 +3,9 @@
 //! Two correction sources, both feeding the same `slot_index()` /
 //! `next_slot_boundary()` API:
 //!
-//! 1. **GPS UTC offset** (CI-V `0x23 0x00`, Phase 2) — populates
-//!    `update_gps_utc()`; not implemented in this Phase 3 build.
+//! 1. **GPS UTC** (CI-V `0x23 0x00`) — placed on the radio's second by
+//!    [`crate::gps_edge`] and set into the system clock by the board
+//!    (`note_clock_from_gps`); the CoreS3's `civ_usb.rs`.
 //!
 //! 2. **Median DT estimation** across the slot's decoded messages —
 //!    `record_decode_dt()` per result + `finalize_slot()` at slot
@@ -681,9 +682,12 @@ pub enum ClockSource {
     Unset,
     /// Read out of the battery-backed RTC. Plausible, not disciplined.
     Rtc,
-    /// Disciplined by NTP. The only source worth writing back to the
-    /// RTC.
+    /// Disciplined by NTP. Worth writing back to the RTC.
     Ntp,
+    /// Set from the radio's GPS clock (CI-V `23 00`, [`crate::gps_edge`]): placed on
+    /// the radio's second to within the CI-V round trip, so as good as NTP for a
+    /// slot grid, and the only one on a summit. Also worth writing back.
+    Gps,
 }
 
 static CLOCK_SOURCE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
@@ -699,6 +703,14 @@ pub fn note_clock_from_rtc() {
         .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
         .is_ok()
     {
+        CLOCK_EPOCH.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+/// The system clock has been set from the radio's GPS clock. NTP, when it runs,
+/// is not demoted by this (and does not demote it: either is a disciplined clock).
+pub fn note_clock_from_gps() {
+    if CLOCK_SOURCE.swap(3, Ordering::AcqRel) != 3 {
         CLOCK_EPOCH.fetch_add(1, Ordering::AcqRel);
     }
 }
@@ -727,8 +739,20 @@ pub fn clock_source() -> ClockSource {
     match CLOCK_SOURCE.load(Ordering::Acquire) {
         1 => ClockSource::Rtc,
         2 => ClockSource::Ntp,
+        3 => ClockSource::Gps,
         _ => ClockSource::Unset,
     }
+}
+
+/// Whether the system clock was set from the radio's GPS ([`note_clock_from_gps`]).
+///
+/// **Not part of [`clock_is_disciplined`] on purpose.** That predicate hands the slot grid to
+/// UTC and stops the air acquisition, and labels the grid `ntp`; a GPS-set clock is placed to
+/// the CI-V round trip but has not been seen to hold a grid on a radio. Whether it may take
+/// the same role (and what the grid is then called) is the owner's decision after a run on
+/// the board; until then the air acquisition runs on top of the better starting clock.
+pub fn clock_is_from_gps() -> bool {
+    clock_source() == ClockSource::Gps
 }
 
 /// Whether the system clock is good enough to write back into the RTC.
@@ -830,6 +854,12 @@ mod clock_source_tests {
 
         note_clock_from_ntp();
         assert!(clock_is_disciplined());
+
+        // GPS sets the source but is not NTP-disciplined (see `clock_is_from_gps`).
+        CLOCK_SOURCE.store(1, Ordering::Release);
+        note_clock_from_gps();
+        assert!(clock_is_from_gps() && !clock_is_disciplined());
+        CLOCK_SOURCE.store(2, Ordering::Release);
 
         // A later RTC read (a second receiver starting, say) must not
         // pull the state back down.

@@ -28,6 +28,7 @@ use esp_idf_svc::nvs::{EspNvs, NvsDefault};
 use esp_idf_svc::sys;
 use esp_idf_svc::sys::cdc_acm as cdc;
 use mfsk_app_shared::civ_frame::{self, Event, IC705_ADDR};
+use mfsk_app_shared::gps_edge::{self, EdgeFinder};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -93,6 +94,101 @@ static PTT_SEEN: AtomicU8 = AtomicU8::new(0);
 static OK_SEQ: AtomicU32 = AtomicU32::new(0);
 /// Bumped on every PTT readback, for the same reason.
 static PTT_SEQ: AtomicU32 = AtomicU32::new(0);
+
+/// When the last `23 00` went out, µs on the monotonic clock; the reply's arrival is read in
+/// the RX callback, and the two are averaged into one reading ([`gps_edge`]).
+static GPS_SENT_US: Mutex<i64> = Mutex::new(0);
+/// The readings of the sync in progress; the RX callback feeds it.
+static GPS_FINDER: Mutex<EdgeFinder> = Mutex::new(EdgeFinder::new());
+/// Bumped by the RX callback when a sync finds the radio's tick and sets the clock.
+static GPS_SYNCS: AtomicU32 = AtomicU32::new(0);
+/// Replies to `23 00` that carried no date (no fix), this sync.
+static GPS_NO_DATE: AtomicU32 = AtomicU32::new(0);
+
+/// Re-sync the clock from the radio's GPS this often once it has; a quartz clock holds a slot
+/// grid for far longer, this only keeps a long session from drifting (tens of ppm: ~30 ms/10 min).
+const GPS_RESYNC_S: u64 = 600;
+
+fn mono_us() -> i64 {
+    // SAFETY: reads the high-resolution timer; no preconditions.
+    unsafe { sys::esp_timer_get_time() }
+}
+
+/// A reply to `23 00` that carries the radio's date, read in the RX callback: place the radio's
+/// second on the board's clock, and set the system clock when it ticked over.
+fn on_gps_reply(secs: i64) {
+    let now = mono_us();
+    let Ok(sent) = GPS_SENT_US.lock().map(|g| *g) else {
+        return;
+    };
+    let mid = (sent + now) / 2;
+    let Ok(mut f) = GPS_FINDER.lock() else {
+        return;
+    };
+    let Some(fix) = f.feed(mid, secs) else { return };
+    f.reset();
+    drop(f);
+    let utc_us = fix.utc_us_at(now);
+    // NTP, when it has run, is at least as good and is not overridden. A step that moves a clock
+    // already set from GPS by hours is refused (the radio's date is then the suspect).
+    if mfsk_app_shared::time_sync::clock_is_disciplined() {
+        return;
+    }
+    let before = mfsk_app_shared::time_sync::utc_now_us().map(|u| u as i64);
+    let had_good = mfsk_app_shared::time_sync::clock_is_from_gps();
+    if !gps_edge::step_worth_taking(before, utc_us, had_good) {
+        log::info!(
+            "cat: GPS second at {secs} (±{} us); the system clock is {} us off: not stepped",
+            fix.err_us / 2,
+            before.map(|b| utc_us - b).unwrap_or(0)
+        );
+        GPS_SYNCS.fetch_add(1, Ordering::AcqRel);
+        return;
+    }
+    let tv = sys::timeval {
+        tv_sec: (utc_us / 1_000_000) as sys::time_t,
+        tv_usec: (utc_us % 1_000_000) as _,
+    };
+    // SAFETY: `tv` is a valid `timeval` for the call; the timezone argument is unused.
+    let rc = unsafe { sys::settimeofday(&tv, core::ptr::null()) };
+    if rc != 0 {
+        log::warn!("cat: settimeofday failed (rc={rc})");
+        return;
+    }
+    mfsk_app_shared::time_sync::note_clock_from_gps();
+    log::warn!(
+        "cat: system clock set from the IC-705's GPS — {secs}, on its tick to ±{} us (was {} us off)",
+        fix.err_us / 2,
+        before.map(|b| utc_us - b).unwrap_or(0)
+    );
+    GPS_SYNCS.fetch_add(1, Ordering::AcqRel);
+}
+
+/// Ask the radio's GPS clock until its second ticks over (at most 3 s, a request every 25 ms), the
+/// RX callback doing the rest. Called by the CAT task, on connecting and every [`GPS_RESYNC_S`].
+fn gps_sync(h: cdc::cdc_acm_dev_hdl_t) {
+    if let Ok(mut f) = GPS_FINDER.lock() {
+        f.reset();
+    }
+    GPS_NO_DATE.store(0, Ordering::Release);
+    let before = GPS_SYNCS.load(Ordering::Acquire);
+    let t0 = std::time::Instant::now();
+    while t0.elapsed() < std::time::Duration::from_secs(3) && !DISCONNECTED.load(Ordering::Acquire)
+    {
+        if let Ok(mut g) = GPS_SENT_US.lock() {
+            *g = mono_us();
+        }
+        send(h, &civ_frame::gps_query(IC705_ADDR));
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        if GPS_SYNCS.load(Ordering::Acquire) != before {
+            return;
+        }
+    }
+    log::warn!(
+        "cat: no GPS tick from the IC-705 in 3 s ({} replies without a date): clock left as it is",
+        GPS_NO_DATE.load(Ordering::Acquire)
+    );
+}
 
 /// Hand over the NVS handle before the host starts; the saved dial is
 /// read from it once the radio connects.
@@ -191,6 +287,10 @@ unsafe extern "C" fn on_data(data: *const u8, len: usize, _arg: *mut core::ffi::
             }
             Some(Event::Mode { mode, data, filter }) => {
                 log::info!("cat: mode {mode:#04x} data={data:?} fil{filter}")
+            }
+            Some(Event::Gps(secs)) => on_gps_reply(secs),
+            Some(Event::Other(0x23)) => {
+                GPS_NO_DATE.fetch_add(1, Ordering::AcqRel);
             }
             _ => {}
         }
@@ -326,7 +426,13 @@ fn cat_task() {
         HDL.store(h as *mut core::ffi::c_void, Ordering::Release);
         send(h, &civ_frame::read_freq(IC705_ADDR));
         send(h, &civ_frame::read_mode(IC705_ADDR));
+        gps_sync(h);
+        let mut last_gps = std::time::Instant::now();
         while !DISCONNECTED.load(Ordering::Acquire) {
+            if last_gps.elapsed() >= std::time::Duration::from_secs(GPS_RESYNC_S) {
+                gps_sync(h);
+                last_gps = std::time::Instant::now();
+            }
             let want = PENDING_HZ.swap(0, Ordering::AcqRel);
             if want != 0 {
                 log::warn!("cat: set dial {want} Hz, USB-D FIL1");

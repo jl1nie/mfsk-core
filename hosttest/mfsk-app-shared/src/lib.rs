@@ -120,6 +120,11 @@ pub mod session;
 #[path = "../../../embedded-poc/mfsk-app-shared/src/civ_frame.rs"]
 pub mod civ_frame;
 
+/// Placing the radio's GPS second on the board's clock — pure arithmetic over readings (the CI-V
+/// `23 00` reply's date is parsed in [`civ_frame`]).
+#[path = "../../../embedded-poc/mfsk-app-shared/src/gps_edge.rs"]
+pub mod gps_edge;
+
 /// The FT8/FT4 decoded-row list. Pulled in as a `ui` module tree so
 /// the file's own `crate::ui::state::...` paths resolve unchanged.
 ///
