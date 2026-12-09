@@ -876,7 +876,7 @@ decoder, armv7a-none-eabihf, gcc 13.2, 2026-12-02), against a 76 KiB window (IC-
 | `wsjt77::unpack77` called directly (no callsign hash table), so `unpack77_with_hash` is not linked | 95 472 B |
 | the four large app buffers (13 312 B) taken from the host's heap at start | 82 240 B |
 | the BP permutation table (4 032 B) built on the heap on first use | 78 704 B |
-| only the four Lorentzian rows the 60D sweep reaches (on 0.10.1 through the patch's `lorentz_taps_with`; the same on this version is `FadingRow::with_taps`) | 75 136 B |
+| only the four Lorentzian rows the 60D sweep reached (up to WSJT-X beta11; beta13's list reaches seven, not re-measured) (on 0.10.1 through the patch's `lorentz_taps_with`; the same on this version is `FadingRow::with_taps`) | 75 136 B |
 
 What it takes:
 
@@ -887,7 +887,7 @@ What it takes:
 - **Large buffers from the host's heap, not `.bss`**: `.bss` sits in the window.
 - **Tables that can be computed** (a permutation of GF(64), 4 KB) built once on the heap.
 - **`FadingRow::with_taps` with the rows the spread sweep reaches** instead of `FadingRow::new`, which
-  links all 64 rows of the model (`.rodata` 4 144 -> 752 bytes for Q65-60D's four rows).
+  links all 64 rows of the model (`.rodata` 4 144 -> 752 bytes for Q65-60D's four rows, beta11's sweep; beta13's reaches seven, not re-measured).
 - **`wsjt77::unpack77` directly** when no callsign hash table is used: a `MessageCodec::unpack` call keeps
   the hash-table path linked.
 

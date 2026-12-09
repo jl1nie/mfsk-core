@@ -1351,7 +1351,7 @@ config struct (`new(at)` and builder methods), not a builder that ends in `.deco
 gives the same result without ever holding the audio (1.4 MB for 30 s, 14 MB for 300 s, as `f32` at 12 kHz). It reads one symbol's
 `nsps` samples at a time (as `i16 / 32768`); the plain, AP-hint and AP-list decodes keep the 63 narrow rows (16 KB), the fast-fading
 metric streams its wide rows into `fec::qra::FastFadingStream` and keeps the `63 x 64` metric (16 128 B whatever the sub-mode) in place of
-the whole wide spectrogram (48 KB for sub-mode A to 290 KB for E). What it also holds grows with the symbol: about 14 bytes a sample (the
+the whole wide spectrogram (80 KB for sub-mode A to 322 KB for E). What it also holds grows with the symbol: about 14 bytes a sample (the
 windows and the FFT buffer) plus the FFT plan, 50 KB at 30 s, 100 KB at 60 s, 580 KB at 300 s, and the intrinsics (16 KB). So the saving
 against the wide spectrogram is real for short symbols only; against the audio it is always large. A candidate that fails costs one forward sweep over the 63 data symbols; one that decodes reads once more,
 from the start, over all 85 symbols, for the SNR. The plain, hint and list decodes equal the slice decode's to the bit (message,
@@ -2114,7 +2114,7 @@ What the table makes visible:
     that loosened the `GRAY_MAP` length contract to
     `[2^BITS_PER_SYMBOL, NTONES]`.
     The fast-fading metric has two forms: `fec::qra::intrinsics_fast_fading` over the whole wide-energy spectrogram
-    (`63 x 64 x (2 + bins per tone)` floats: 48 KB for sub-mode A, 290 KB for E), and `fec::qra::FastFadingStream`,
+    (`63 x (64 x bins per tone + 2 x 128)` floats: 80 KB for sub-mode A, 322 KB for E; 48 / 290 KB before v3.3.0-beta13's 128-bin guard), and `fec::qra::FastFadingStream`,
     fed **one symbol row at a time** (`push_row`, then `finish`): it keeps only the `63 x 64` metric (16 128 B whatever
     the sub-mode) and needs no mean energy in advance. Same probabilities to float rounding (a tolerance test over every
     sub-mode, both models and spreads across the table), same `FastFadingState` to the bit; the SNR estimate

@@ -14,7 +14,10 @@ mod common;
 use common::channel::AwgnChannel;
 use mfsk_core::__internal::q65::DecodeRequest;
 use mfsk_core::q65::search::default_search_params;
-use mfsk_core::q65::{Q65a30, standard_qso_codewords, synthesize_standard};
+use mfsk_core::q65::{
+    Q65SubMode, Q65a30, Q65c60, Q65d60, Q65e60, standard_qso_codewords, synthesize_standard,
+    synthesize_standard_for,
+};
 
 const FS: u32 = 12_000;
 const RX: f32 = 1500.0;
@@ -167,3 +170,65 @@ fn q3_noise_measure() {
     }
     println!("q3 noise: {false_decodes} decodes in {n} slots");
 }
+
+/// q3 on sub-mode `P`'s own slot: the same list at the Rx frequency, a search window that holds nothing else.
+fn q3_for<P: Q65SubMode>(audio: &[f32], list: &[[i32; 63]]) -> Vec<String> {
+    let mut params = default_search_params();
+    params.freq_min_hz = 3900.0;
+    params.freq_max_hz = 3950.0;
+    DecodeRequest::<P>::new(audio, FS, FS as usize, params)
+        .ap_list(list)
+        .rx_freq(RX)
+        .decode()
+        .into_iter()
+        .map(|r| r.message)
+        .collect()
+}
+
+fn slot_for<P: Q65SubMode>(msg: Option<(&str, &str, &str)>, sigma: f32, seed: u64) -> Vec<f32> {
+    let mut a = vec![0f32; (P::T_SLOT_S * FS as f32) as usize];
+    if let Some((c1, c2, r)) = msg {
+        let sig = synthesize_standard_for::<P>(c1, c2, r, FS, RX, 1.0).unwrap();
+        a[FS as usize..FS as usize + sig.len()].copy_from_slice(&sig);
+    }
+    AwgnChannel::new(sigma, seed).apply(&mut a);
+    a
+}
+
+/// WSJT-X v3.3.0-beta13 tries q3 on the **unsmoothed** spectra first for C, D and E (`nsmo >= 8`) and on the smoothed
+/// ones after: two list decodes per candidate where there was one. Both must find the list message, and neither may
+/// accept anything in noise (`q3_finds_nothing_in_noise` runs sub-mode A, where there is no unsmoothed pass).
+macro_rules! q3_c_d_e {
+    ($found:ident, $quiet:ident, $p:ty) => {
+        #[test]
+        fn $found() {
+            let list = standard_qso_codewords("K1ABC", "JA1ABC", "PM95");
+            let a = slot_for::<$p>(Some(("K1ABC", "JA1ABC", "-15")), 1.0, 1);
+            assert_eq!(q3_for::<$p>(&a, &list), ["K1ABC JA1ABC -15"]);
+        }
+
+        #[test]
+        fn $quiet() {
+            let list = standard_qso_codewords("K1ABC", "JA1ABC", "PM95");
+            for seed in 0..5 {
+                let n = slot_for::<$p>(None, 1.0, seed);
+                assert!(q3_for::<$p>(&n, &list).is_empty(), "seed {seed}");
+            }
+        }
+    };
+}
+q3_c_d_e!(
+    q3_finds_a_list_message_60c,
+    q3_finds_nothing_in_noise_60c,
+    Q65c60
+);
+q3_c_d_e!(
+    q3_finds_a_list_message_60d,
+    q3_finds_nothing_in_noise_60d,
+    Q65d60
+);
+q3_c_d_e!(
+    q3_finds_a_list_message_60e,
+    q3_finds_nothing_in_noise_60e,
+    Q65e60
+);
