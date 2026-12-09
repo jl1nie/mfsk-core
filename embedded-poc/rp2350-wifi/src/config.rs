@@ -287,6 +287,27 @@ pub fn set_auto_qso(q: Option<(Qso, u8)>) {
     });
 }
 
+/// The operator's own call and a counter that moves when it changes (`qso::command`, at `me`): the decoders' hash tables are theirs (core 1), so they take it from here, once a slot
+/// (`take_my_call`). A reply from a station whose call goes out as a hash (`/digit`) addresses us as `<MYCALL>`, which reads `<...>` unless the table knows the call (#792 step 3.1).
+static MY_CALL: CriticalSectionMutex<Cell<(u32, Option<Call>)>> = CriticalSectionMutex::new(Cell::new((0, None)));
+
+/// `me CALL`: hand the call to the decoders.
+pub fn set_my_call(call: &str) {
+    if let Some(c) = Call::new(call) {
+        MY_CALL.lock(|v| v.set((v.get().0.wrapping_add(1), Some(c))));
+    }
+}
+
+/// The operator's call if it changed since `seen` (a decoder's last counter); updates `seen`.
+pub fn take_my_call(seen: &mut u32) -> Option<Call> {
+    let (g, c) = MY_CALL.lock(|v| v.get());
+    if g == *seen {
+        return None;
+    }
+    *seen = g;
+    c
+}
+
 /// The QSO context for a slot (`None` outside the partner's parity).
 pub fn qso_for(slot_s: i64) -> Option<Qso> {
     let c = get();

@@ -318,6 +318,7 @@ pub fn core1_loop() {
     let opts = Ft4CellsOptions::p0_for(RATE);
     let mut worker = Ft4CellsWorker::new(&opts);
     let mut calls = CallsignHashTable::with_capacity22(64);
+    let mut my_call_seen = 0u32;
     loop {
         let job = loop {
             if let Some(j) = JOB.lock(|j| j.borrow_mut().take()) {
@@ -328,6 +329,10 @@ pub fn core1_loop() {
             }
             cortex_m::asm::wfe();
         };
+        // the operator's own call, for a reply that holds it as a hash (`/digit` partners)
+        if let Some(c) = crate::config::take_my_call(&mut my_call_seen) {
+            calls.insert(c.as_str());
+        }
         let t0 = Instant::now();
         let live0 = LIVE.load(Ordering::Relaxed);
         let mut audio: &[i16] = unsafe { core::slice::from_raw_parts(job.audio, job.len) };

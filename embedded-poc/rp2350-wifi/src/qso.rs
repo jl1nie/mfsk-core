@@ -275,6 +275,9 @@ pub fn command(line: &str) -> Option<Result<(), &'static str>> {
         }
     });
     if r.is_ok() {
+        if let Some(call) = line.trim().strip_prefix("me ").and_then(|a| a.split_whitespace().next()) {
+            crate::config::set_my_call(call);
+        }
         status();
     }
     Some(r)
