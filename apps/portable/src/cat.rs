@@ -20,6 +20,79 @@ pub trait Cat: Send {
     fn ptt(&mut self, on: bool) -> Result<(), String>;
     /// Called while keyed, more often than the radio's timeout.
     fn keepalive(&mut self) -> Result<(), String>;
+    /// The radio's GPS clock: UTC as Unix seconds, `Ok(None)` when the radio has none or no fix. Only the IC-705 has one.
+    fn gps_utc(&mut self) -> Result<Option<i64>, String> {
+        Ok(None)
+    }
+}
+
+/// UTC (Unix seconds) from the radio's answer to `23 00`, "MY position data" (IC-705 CI-V reference, 2020-07-21, p. 25): after the command and sub-command, 27 bytes of
+/// BCD: latitude 5, longitude 6, altitude 4, course 2, speed 3, and the date `yyyymmddHHMMSS` 7. `None` for a frame that is not that, or a date that is not a date
+/// (a radio with no fix is not described in the reference: what it sends is to be seen on one).
+pub fn gps_utc_of(frame: &[u8]) -> Option<i64> {
+    let n = frame.len();
+    if n != 6 + 27 + 1 || frame[4] != 0x23 || frame[5] != 0x00 || frame[n - 1] != 0xfd {
+        return None;
+    }
+    let d = &frame[6 + 20..n - 1];
+    let bcd = |b: u8| (b >> 4 <= 9 && b & 15 <= 9).then(|| (b >> 4) as i64 * 10 + (b & 15) as i64);
+    let (year, mon, day) = (bcd(d[0])? * 100 + bcd(d[1])?, bcd(d[2])?, bcd(d[3])?);
+    let (h, m, sec) = (bcd(d[4])?, bcd(d[5])?, bcd(d[6])?);
+    if !(2000..=2099).contains(&year)
+        || !(1..=12).contains(&mon)
+        || !(1..=31).contains(&day)
+        || h > 23
+        || m > 59
+        || sec > 60
+    {
+        return None;
+    }
+    // days from the civil date (H. Hinnant's algorithm)
+    let y = year - (mon <= 2) as i64;
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (mon + if mon > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + h * 3600 + m * 60 + sec)
+}
+
+/// The body of the radio's answer to `23 00` for a clock at `utc` (Unix seconds; `None`: the date bytes zero, which [`gps_utc_of`] does not take for a date). For a mock radio and
+/// the tests: the position is 35°N 139°E, the rest zero. The layout is [`gps_utc_of`]'s.
+pub fn gps_body(utc: Option<i64>) -> Vec<u8> {
+    let mut b = vec![0x23, 0x00];
+    // latitude dd mm mm mm N, longitude ddd mm mm mm E (the reference gives the digits, not their packing: not read by anything here)
+    b.extend_from_slice(&[
+        0x35, 0x00, 0x00, 0x00, 0x01, 0x01, 0x39, 0x00, 0x00, 0x00, 0x01,
+    ]);
+    b.extend_from_slice(&[0; 4 + 2 + 3]);
+    match utc {
+        None => b.extend_from_slice(&[0; 7]),
+        Some(t) => {
+            let (days, rem) = (t.div_euclid(86_400), t.rem_euclid(86_400));
+            // civil date from days (H. Hinnant's algorithm)
+            let z = days + 719_468;
+            let era = z.div_euclid(146_097);
+            let doe = z - era * 146_097;
+            let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+            let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+            let mp = (5 * doy + 2) / 153;
+            let day = doy - (153 * mp + 2) / 5 + 1;
+            let mon = if mp < 10 { mp + 3 } else { mp - 9 };
+            let year = yoe + era * 400 + (mon <= 2) as i64;
+            let bcd = |v: i64| (((v / 10) << 4) | (v % 10)) as u8;
+            b.extend_from_slice(&[
+                bcd(year / 100),
+                bcd(year % 100),
+                bcd(mon),
+                bcd(day),
+                bcd(rem / 3600),
+                bcd(rem / 60 % 60),
+                bcd(rem % 60),
+            ]);
+        }
+    }
+    b
 }
 
 /// A QDX (or any Kenwood-subset radio) on a byte stream.
@@ -144,6 +217,12 @@ impl<L: Read + Write + Send> CivSerial<L> {
 
     /// One command (`body` after `FE FE <radio> E0`) and the radio's answer event: its own reply to that command, or `FB` / `FA`.
     fn ask(&mut self, body: &[u8]) -> Result<civ_frame::Event, String> {
+        let f = self.ask_frame(body)?;
+        civ_frame::parse(&f, self.addr).ok_or_else(|| "CI-V: unreadable answer".to_string())
+    }
+
+    /// [`CivSerial::ask`], the answer as the frame.
+    fn ask_frame(&mut self, body: &[u8]) -> Result<Vec<u8>, String> {
         self.link
             .write_all(&civ_frame::build(self.addr, body))
             .map_err(|e| format!("CI-V write: {e}"))?;
@@ -164,10 +243,10 @@ impl<L: Read + Write + Send> CivSerial<L> {
             if frames > 100 {
                 return Err("CI-V: too many frames and no answer".into());
             }
-            if let Some(ev) = civ_frame::parse(&f, self.addr)
+            if civ_frame::parse(&f, self.addr).is_some()
                 && (f[4] == civ_frame::OK || f[4] == civ_frame::NG || f[4] == body[0])
             {
-                return Ok(ev);
+                return Ok(f.to_vec());
             }
         }
     }
@@ -219,6 +298,11 @@ impl<L: Read + Write + Send> Cat for CivSerial<L> {
 
     fn keepalive(&mut self) -> Result<(), String> {
         self.ask(&[0x1c, 0x00]).map(|_| ())
+    }
+
+    fn gps_utc(&mut self) -> Result<Option<i64>, String> {
+        let f = self.ask_frame(&[0x23, 0x00])?;
+        Ok(gps_utc_of(&f))
     }
 }
 
@@ -431,6 +515,7 @@ mod tests {
         inp: Vec<u8>,
         sent: Vec<Vec<u8>>,
         ignore_ptt: bool,
+        gps: Option<i64>,
     }
     impl FakeIcom {
         fn new(echo: bool, chatty: bool) -> Self {
@@ -443,6 +528,7 @@ mod tests {
                 inp: vec![],
                 sent: vec![],
                 ignore_ptt: false,
+                gps: None,
             }
         }
         fn reply(&mut self, body: Vec<u8>) {
@@ -483,6 +569,7 @@ mod tests {
                     let p = self.ptt as u8;
                     self.reply(vec![0x1c, 0x00, p]);
                 }
+                [0x23, 0x00] => self.reply(gps_body(self.gps)),
                 _ => self.reply(vec![0xfb]),
             }
         }
@@ -510,6 +597,55 @@ mod tests {
                 None => Ok(0),
             }
         }
+    }
+
+    /// 2026-12-09 12:34:56 UTC is 1 796 819 696 s: the date arithmetic against a figure worked out by `date -u -d @1796819696`.
+    #[test]
+    fn the_gps_date_is_read_and_written_back() {
+        let t = 1_796_819_696i64;
+        let mut frame = vec![0xfe, 0xfe, 0xe0, 0xa4];
+        frame.extend(gps_body(Some(t)));
+        frame.push(0xfd);
+        assert_eq!(
+            &frame[frame.len() - 8..frame.len() - 1],
+            &[0x20, 0x26, 0x12, 0x09, 0x12, 0x34, 0x56]
+        );
+        assert_eq!(gps_utc_of(&frame), Some(t));
+        // a leap day, and the end of a year
+        for t in [
+            951_782_400i64 + 86_399,
+            1_709_164_800,
+            4_102_444_799 - 86_400 * 366,
+        ] {
+            let mut f = vec![0xfe, 0xfe, 0xe0, 0xa4];
+            f.extend(gps_body(Some(t)));
+            f.push(0xfd);
+            assert_eq!(gps_utc_of(&f), Some(t), "{t}");
+        }
+        // no fix (zeros), a month 13, a short frame, another command
+        let mut f = vec![0xfe, 0xfe, 0xe0, 0xa4];
+        f.extend(gps_body(None));
+        f.push(0xfd);
+        assert_eq!(gps_utc_of(&f), None);
+        let mut g = vec![0xfe, 0xfe, 0xe0, 0xa4];
+        g.extend(gps_body(Some(t)));
+        g.push(0xfd);
+        let n = g.len();
+        g[n - 6] = 0x13;
+        assert_eq!(gps_utc_of(&g), None);
+        assert_eq!(gps_utc_of(&frame[..frame.len() - 3]), None);
+        frame[4] = 0x03;
+        assert_eq!(gps_utc_of(&frame), None);
+    }
+
+    #[test]
+    fn civ_serial_reads_the_gps_clock_and_a_radio_without_a_fix() {
+        let mut r = FakeIcom::new(false, false);
+        r.gps = Some(1_796_819_696);
+        let mut c = CivSerial::new(r);
+        assert_eq!(c.gps_utc().unwrap(), Some(1_796_819_696));
+        let mut c = CivSerial::new(FakeIcom::new(true, true));
+        assert_eq!(c.gps_utc().unwrap(), None);
     }
 
     /// With the echo off or on, and the radio chattering its own announcements: the dial is set and read back, the radio is keyed and confirmed.

@@ -20,6 +20,32 @@ fn arg(args: &[String], name: &str) -> Option<String> {
         .cloned()
 }
 
+/// The IC-705's GPS clock sets this machine's UTC offset (`clock::sync_gps`), unless `--no-gps`. A radio with no fix, or no answer, leaves the machine's clock as it is, said on stderr.
+fn gps_sync(cat: &mut dyn mfsk_portable::cat::Cat, args: &[String]) {
+    if args.iter().any(|a| a == "--no-gps") {
+        return;
+    }
+    match mfsk_portable::clock::sync_gps(cat) {
+        Ok(Some(g)) => {
+            mfsk_portable::clock::set_offset_ns(g.offset_ns);
+            eprintln!(
+                "clock: the radio's GPS says this machine is {:+.3} s from UTC ({}, {} reads)",
+                -g.offset_ns as f64 / 1e9,
+                if g.sharp {
+                    "at the radio's second tick, about +-0.05 s"
+                } else {
+                    "no tick seen: +-0.5 s"
+                },
+                g.reads
+            );
+        }
+        Ok(None) => eprintln!(
+            "clock: the radio has no GPS time (no fix, or not enabled); the machine's clock is used"
+        ),
+        Err(e) => eprintln!("clock: GPS time not read: {e}; the machine's clock is used"),
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let snr: f64 = arg(&args, "--snr")
@@ -77,6 +103,7 @@ fn main() {
                 radio_hz.set(Some(hz));
                 // USB with the data flag, as a digital mode wants
                 cat.set_usb_data().unwrap_or_else(|e| panic!("{e}"));
+                gps_sync(&mut cat, &args);
                 mfsk_portable::radio::RadioAir::from_alsa(
                     "ic705",
                     &mfsk_portable::audio::Command::arecord(&need("--audio-in")),
@@ -117,6 +144,7 @@ fn main() {
                 let mut cat = parts.cat;
                 // USB with the data flag, as a digital mode wants
                 cat.set_usb_data().unwrap_or_else(|e| panic!("{e}"));
+                gps_sync(&mut cat, &args);
                 let hz = mfsk_portable::cat::Cat::dial(&mut cat);
                 eprintln!("radio: connected, dial {hz:?}");
                 radio_hz.set(hz.ok());
@@ -214,9 +242,7 @@ fn main() {
     let mut s = start_s * 1000;
     if radio.is_some() {
         // the next slot boundary at least 2 s away (the sound card's stream and the first CAT answers are up by then)
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as i64);
+        let now_ms = mfsk_portable::clock::utc_ns().div_euclid(1_000_000);
         s = (now_ms + 2_000).div_euclid(period_ms) * period_ms + period_ms;
     }
     for i in 0..n {

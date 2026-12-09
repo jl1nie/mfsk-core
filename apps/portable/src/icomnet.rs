@@ -314,7 +314,8 @@ impl AudioIn for NetIn {
         if a == 0 {
             return self.q.flush();
         }
-        let k = ((utc_ms * 1_000_000 - a) / 125_000).max(0) as u64;
+        // the anchor is on the machine's own clock; `utc_ms` is UTC (the GPS offset, when there is one, applied)
+        let k = ((utc_ms * 1_000_000 - crate::clock::offset_ns() - a) / 125_000).max(0) as u64;
         self.q.skip_to(k)
     }
     fn dropped(&self) -> u64 {
@@ -409,6 +410,10 @@ impl Cat for IcomCat {
     fn keepalive(&mut self) -> Result<(), String> {
         // the IC-705's own timeout is not known to need it; a cheap read says the link is up
         self.ask(&[0x1c, 0x00]).map(|_| ())
+    }
+    fn gps_utc(&mut self) -> Result<Option<i64>, String> {
+        let f = self.ask(&[0x23, 0x00])?;
+        Ok(crate::cat::gps_utc_of(&f))
     }
 }
 

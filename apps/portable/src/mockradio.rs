@@ -55,6 +55,10 @@ pub struct MockState {
     pub heard: Vec<TxHeard>,
     /// Slots the mock streamed to the client whole.
     pub rx_slots: Vec<i64>,
+    /// `23 00` answers with no date (a radio with no fix).
+    pub gps_no_fix: bool,
+    /// The radio's GPS clock runs this far behind true UTC (a receiver's NMEA latency), ms.
+    pub gps_lag_ms: i64,
 }
 
 /// The radio's RF side: a world and the protocol's slot length.
@@ -308,6 +312,11 @@ impl MockRadio {
                                     vec![0xfb]
                                 }
                                 [0x1c, 0x00] => vec![0x1c, 0x00, s.ptt as u8],
+                                // the GPS clock: true UTC (the mock's clock is the machine's real one) in whole seconds
+                                [0x23, 0x00] => {
+                                    let t = (now_ms() as i64 - s.gps_lag_ms).div_euclid(1000);
+                                    crate::cat::gps_body((!s.gps_no_fix).then_some(t))
+                                }
                                 _ => vec![0xfb],
                             };
                             drop(s);

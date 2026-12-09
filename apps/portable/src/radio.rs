@@ -18,7 +18,7 @@ use mfsk_core::encoder::{self, TxAudio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 /// PTT on this long before the audio is due to play.
 const PTT_LEAD_MS: i64 = 300;
@@ -28,9 +28,7 @@ const PTT_TAIL_MS: i64 = 150;
 const KEEPALIVE_MS: u64 = 1_000;
 
 fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64)
+    crate::clock::utc_ns().div_euclid(1_000_000)
 }
 
 fn sleep_until(ms: i64, abort: &AtomicBool) -> bool {
