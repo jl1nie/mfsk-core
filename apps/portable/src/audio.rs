@@ -7,7 +7,7 @@
 
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command as Proc, Stdio};
-use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
+use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::Duration;
 
 /// The card's rate and the decoder's.
@@ -154,8 +154,13 @@ impl Command {
 pub trait AudioIn: Send {
     /// Up to `n` samples, waiting at most `wait` for them; fewer if the source was slow (the caller pads and counts), none if it stopped.
     fn read(&mut self, n: usize, wait: Duration) -> Vec<i16>;
-    /// Drop what is queued (a slot boundary: audio older than it is not the slot's); how many samples.
+    /// Drop what is queued (audio older than now is not the slot's); how many samples.
     fn flush(&mut self) -> usize;
+    /// Position the stream at the UTC instant `utc_ms` (a slot's boundary): what is read next starts there. A source that knows where its samples were made drops what is
+    /// older and keeps what is newer (a packet that arrived a few ms after the boundary is the slot's first); one that does not flushes.
+    fn seek(&mut self, _utc_ms: i64) -> usize {
+        self.flush()
+    }
     /// Samples lost so far (a queue that overflowed, packets that never came).
     fn dropped(&self) -> u64;
 }
@@ -167,17 +172,24 @@ pub trait AudioOut: Send {
     fn lead_ms(&self) -> i64;
 }
 
-/// The queue between a reader thread and the engine: chunks in, `read` / `flush` out. Bounded: a full queue drops the new chunk and counts it, never waits.
+/// The queue between a reader thread and the engine: chunks in, `read` / `flush` / `seek` out. Every chunk carries the index of its first sample in the stream, so a lost chunk
+/// is a gap of zeros, not a shift. Bounded: a full queue drops the new chunk and counts it, never waits.
 pub struct ChunkQueue {
-    rx: Receiver<Vec<i16>>,
+    rx: Receiver<(u64, Vec<i16>)>,
     pending: Vec<i16>,
+    /// Stream index of `pending[0]`.
+    start_k: u64,
+    /// Samples before this index are dropped as they come.
+    skip_to: u64,
     pub dropped: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// The sending end, for the reader thread.
 pub struct ChunkSink {
-    tx: std::sync::mpsc::SyncSender<Vec<i16>>,
+    tx: std::sync::mpsc::SyncSender<(u64, Vec<i16>)>,
     dropped: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// The stream index of the next sample pushed.
+    next_k: u64,
 }
 
 impl ChunkSink {
@@ -189,13 +201,19 @@ impl ChunkSink {
     /// Whether the reading end is gone.
     pub fn is_closed(&self) -> bool {
         matches!(
-            self.tx.try_send(vec![]),
+            self.tx.try_send((0, vec![])),
             Err(std::sync::mpsc::TrySendError::Disconnected(_))
         )
     }
-    pub fn push(&self, c: Vec<i16>) {
+    /// Samples pushed so far: the stream index of the next one.
+    pub fn count(&self) -> u64 {
+        self.next_k
+    }
+    pub fn push(&mut self, c: Vec<i16>) {
         let n = c.len() as u64;
-        if self.tx.try_send(c).is_err() {
+        let k = self.next_k;
+        self.next_k += n;
+        if self.tx.try_send((k, c)).is_err() {
             self.dropped
                 .fetch_add(n, std::sync::atomic::Ordering::Relaxed);
         }
@@ -207,19 +225,77 @@ const QUEUE: usize = 500;
 
 impl ChunkQueue {
     pub fn new() -> (ChunkSink, ChunkQueue) {
-        let (tx, rx) = sync_channel::<Vec<i16>>(QUEUE);
+        let (tx, rx) = sync_channel::<(u64, Vec<i16>)>(QUEUE);
         let dropped = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         (
             ChunkSink {
                 tx,
                 dropped: dropped.clone(),
+                next_k: 0,
             },
             ChunkQueue {
                 rx,
                 pending: vec![],
+                start_k: 0,
+                skip_to: 0,
                 dropped,
             },
         )
+    }
+
+    fn end_k(&self) -> u64 {
+        self.start_k + self.pending.len() as u64
+    }
+
+    fn absorb(&mut self, mut k: u64, mut v: Vec<i16>) {
+        let end = self.end_k();
+        if k < end {
+            let d = ((end - k) as usize).min(v.len());
+            v.drain(..d);
+            k += d as u64;
+        }
+        if v.is_empty() {
+            return;
+        }
+        if k > end {
+            // a chunk the queue dropped: the timeline keeps its place
+            self.pending
+                .resize(self.pending.len() + (k - end) as usize, 0);
+        }
+        self.pending.extend(v);
+        self.apply_skip();
+    }
+
+    fn apply_skip(&mut self) {
+        if self.start_k < self.skip_to {
+            let d = ((self.skip_to - self.start_k) as usize).min(self.pending.len());
+            self.pending.drain(..d);
+            self.start_k += d as u64;
+            if self.pending.is_empty() {
+                self.start_k = self.start_k.max(self.skip_to);
+            }
+        }
+    }
+
+    /// Everything queued so far into `pending`.
+    fn take_all(&mut self) {
+        while let Ok((k, v)) = self.rx.try_recv() {
+            self.absorb(k, v);
+        }
+    }
+
+    /// The stream index of the next sample `read` would return.
+    pub fn position(&self) -> u64 {
+        self.start_k
+    }
+
+    /// Drop everything before stream index `k` (what is queued, and what comes): how many samples.
+    pub fn skip_to(&mut self, k: u64) -> usize {
+        self.take_all();
+        let before = self.pending.len();
+        self.skip_to = self.skip_to.max(k);
+        self.apply_skip();
+        before - self.pending.len()
     }
 }
 
@@ -229,23 +305,21 @@ impl AudioIn for ChunkQueue {
         while self.pending.len() < n {
             let left = deadline.saturating_duration_since(std::time::Instant::now());
             match self.rx.recv_timeout(left) {
-                Ok(mut c) => self.pending.append(&mut c),
+                Ok((k, v)) => self.absorb(k, v),
                 Err(_) => break,
             }
         }
         let k = n.min(self.pending.len());
+        self.start_k += k as u64;
         self.pending.drain(..k).collect()
     }
 
     fn flush(&mut self) -> usize {
-        let mut n = self.pending.len();
-        self.pending.clear();
-        loop {
-            match self.rx.try_recv() {
-                Ok(c) => n += c.len(),
-                Err(TryRecvError::Empty | TryRecvError::Disconnected) => return n,
-            }
-        }
+        self.take_all();
+        let n = self.pending.len();
+        self.skip_to = self.skip_to.max(self.end_k());
+        self.apply_skip();
+        n
     }
 
     fn dropped(&self) -> u64 {
@@ -269,7 +343,7 @@ impl Capture {
             .spawn()
             .map_err(|e| format!("{}: {e}", cmd.program))?;
         let mut out: ChildStdout = child.stdout.take().ok_or("no stdout")?;
-        let (sink, q) = ChunkQueue::new();
+        let (mut sink, q) = ChunkQueue::new();
         std::thread::Builder::new()
             .name("capture".into())
             .spawn(move || {

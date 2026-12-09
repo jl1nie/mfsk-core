@@ -43,6 +43,8 @@ fn main() {
     let radio = arg(&args, "--radio");
     let (air, script): (Box<dyn Air>, Vec<String>) = if let Some(kind) = &radio {
         let need = |n: &str| arg(&args, n).unwrap_or_else(|| panic!("--radio {kind} needs {n}"));
+        // the radio's own dial, read at the start: the log's frequency is what the radio is on unless `--dial` retunes it
+        let radio_hz = std::cell::Cell::new(None::<u32>);
         let mut r = match kind.as_str() {
             "qdx" => {
                 let line = mfsk_portable::cat::open_serial(&need("--serial"))
@@ -53,6 +55,7 @@ fn main() {
                     .info()
                     .unwrap_or_else(|e| panic!("the radio does not answer CAT: {e}"));
                 eprintln!("radio: dial {hz} Hz, transmitting: {tx}");
+                radio_hz.set(Some(hz));
                 mfsk_portable::radio::RadioAir::from_alsa(
                     "qdx",
                     &mfsk_portable::audio::Command::arecord(&need("--audio-in")),
@@ -71,6 +74,7 @@ fn main() {
                 let hz = mfsk_portable::cat::Cat::dial(&mut cat)
                     .unwrap_or_else(|e| panic!("the radio does not answer CI-V: {e}"));
                 eprintln!("radio: dial {hz} Hz");
+                radio_hz.set(Some(hz));
                 // USB with the data flag, as a digital mode wants
                 cat.set_usb_data().unwrap_or_else(|e| panic!("{e}"));
                 mfsk_portable::radio::RadioAir::from_alsa(
@@ -113,10 +117,9 @@ fn main() {
                 let mut cat = parts.cat;
                 // USB with the data flag, as a digital mode wants
                 cat.set_usb_data().unwrap_or_else(|e| panic!("{e}"));
-                eprintln!(
-                    "radio: connected, dial {:?}",
-                    mfsk_portable::cat::Cat::dial(&mut cat)
-                );
+                let hz = mfsk_portable::cat::Cat::dial(&mut cat);
+                eprintln!("radio: connected, dial {hz:?}");
+                radio_hz.set(hz.ok());
                 mfsk_portable::radio::RadioAir::new(
                     "ic705",
                     Box::new(parts.audio_in),
@@ -133,6 +136,8 @@ fn main() {
         let mut script = vec![format!("me {}", need("--me"))];
         if let Some(d) = arg(&args, "--dial") {
             script.push(format!("dial {d}"));
+        } else if let Some(hz) = radio_hz.get() {
+            script.push(format!("dial {hz}"));
         }
         (Box::new(r), script)
     } else if let Some(dir) = arg(&args, "--wav") {

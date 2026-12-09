@@ -157,7 +157,7 @@ impl Air for RadioAir {
     fn chunk(&mut self, slot_ms: i64, n: usize) -> Vec<i16> {
         if self.slot_started != Some(slot_ms) {
             // the engine waited for the boundary: what is queued is older than it
-            self.cap.flush();
+            self.cap.seek(slot_ms);
             self.slot_started = Some(slot_ms);
         }
         let mut v = self.cap.read(n, Duration::from_millis(500));

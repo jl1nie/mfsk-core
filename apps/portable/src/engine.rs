@@ -27,8 +27,10 @@ use crate::logbook::Logbook;
 /// The audio of 100 ms.
 const CHUNK: usize = RATE as usize / 10;
 const CHUNK_NS: i64 = 100_000_000;
-/// The gain's start for a live source before any slot of that parity has been heard: a typical SSB audio peak (an assumption; the first slot of each parity may be mis-scaled).
-const LIVE_PEAK_FIRST: i32 = 3_000;
+/// The gain's start for a live source before any slot of that parity has been heard: full scale, which never saturates. Measured through the mock IC-705 on a recording whose
+/// peak is 32 244 (`191111_110615.wav`, 2026-12-09): an assumed peak of 3 000 decoded 11 of the reference's 20 (the cells' gain shift clipped the loud slot), 12 000, 20 000 and
+/// 32 768 each 18 of 20, the same as the recording fed directly. A weak source costs resolution in its first slot of each parity, not decodes; the next slot of the parity uses the peak heard.
+const LIVE_PEAK_FIRST: i32 = 32_767;
 /// The SIC starts this long into the slot (`PROFILES.md` section 0: 14.0 s on the Zero 2 W).
 const SIC_AT_NS: i64 = 14_000_000_000;
 /// FT4's early emit and SIC, from the slot's start.
@@ -148,6 +150,8 @@ pub struct Engine {
     pub logged: Vec<Logged>,
     /// Every decode, in order: (slot, text).
     pub decodes: Vec<(i64, String)>,
+    /// The DT (s) of each of `decodes`, in step.
+    pub decode_dt: Vec<f32>,
     slots: u32,
     dropped: u32,
     dial_hz: u32,
@@ -180,6 +184,7 @@ impl Engine {
             decisions: Vec::new(),
             logged: Vec::new(),
             decodes: Vec::new(),
+            decode_dt: Vec::new(),
             slots: 0,
             dropped: 0,
             dial_hz: 0,
@@ -360,6 +365,7 @@ impl Engine {
             self.session
                 .decoded(slot_ms, &r.text, r.snr_db, r.freq_hz, r.dt_sec, to_pool);
             self.decodes.push((slot_ms, r.text.clone()));
+            self.decode_dt.push(r.dt_sec);
             let row = web_ui::Row::new(
                 slot_ms.div_euclid(1000).rem_euclid(86_400) as u32,
                 r.snr_db.round().clamp(-50.0, 49.0) as i8,

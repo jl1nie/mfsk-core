@@ -16,7 +16,7 @@ use crate::audio::{AudioIn, AudioOut, ChunkQueue, ChunkSink};
 use crate::cat::Cat;
 use mfsk_app_shared_hosttest::civ_frame;
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -58,20 +58,20 @@ const OUT_QUEUE: usize = 2;
 const FILL_MAX: u16 = 500;
 const PTT_OFF: &[u8] = &[0x1c, 0x00, 0x00];
 
-fn hdr(b: &mut [u8], len: u32, typ: u16, seq: u16, sent: u32, rcvd: u32) {
+pub(crate) fn hdr(b: &mut [u8], len: u32, typ: u16, seq: u16, sent: u32, rcvd: u32) {
     b[0..4].copy_from_slice(&len.to_le_bytes());
     b[4..6].copy_from_slice(&typ.to_le_bytes());
     b[6..8].copy_from_slice(&seq.to_le_bytes());
     b[8..12].copy_from_slice(&sent.to_le_bytes());
     b[12..16].copy_from_slice(&rcvd.to_le_bytes());
 }
-fn le16(b: &[u8], i: usize) -> u16 {
+pub(crate) fn le16(b: &[u8], i: usize) -> u16 {
     u16::from_le_bytes([b[i], b[i + 1]])
 }
-fn le32(b: &[u8], i: usize) -> u32 {
+pub(crate) fn le32(b: &[u8], i: usize) -> u32 {
     u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]])
 }
-fn be16(b: &[u8], i: usize) -> u16 {
+pub(crate) fn be16(b: &[u8], i: usize) -> u16 {
     u16::from_be_bytes([b[i], b[i + 1]])
 }
 
@@ -256,7 +256,9 @@ pub struct Parts {
 
 /// Start the session thread (it keeps trying to connect, and reconnects when the stream stops).
 pub fn connect(cfg: Config) -> Result<Parts, String> {
-    let (sink, q) = ChunkQueue::new();
+    let (mut sink, q) = ChunkQueue::new();
+    let anchor = Arc::new(AtomicI64::new(0));
+    let anchor2 = anchor.clone();
     let (out_tx, out_rx) = sync_channel::<Vec<i16>>(OUT_QUEUE);
     let (req_tx, req_rx) = channel::<CivRequest>();
     let health = Arc::new(Health::default());
@@ -265,7 +267,7 @@ pub fn connect(cfg: Config) -> Result<Parts, String> {
         .name("icom".into())
         .spawn(move || {
             loop {
-                match session(&cfg, &sink, &out_rx, &req_rx, &h) {
+                match session(&cfg, &mut sink, &anchor2, &out_rx, &req_rx, &h) {
                     Ok(()) => {}
                     Err(e) => {
                         if let Ok(mut l) = h.last.lock() {
@@ -283,7 +285,7 @@ pub fn connect(cfg: Config) -> Result<Parts, String> {
         })
         .map_err(|e| e.to_string())?;
     Ok(Parts {
-        audio_in: NetIn { q },
+        audio_in: NetIn { q, anchor },
         audio_out: NetOut { tx: out_tx },
         cat: IcomCat {
             req: req_tx,
@@ -296,6 +298,8 @@ pub fn connect(cfg: Config) -> Result<Parts, String> {
 /// The radio's audio as 8 kHz chunks.
 pub struct NetIn {
     q: ChunkQueue,
+    /// The UTC (ns) of stream sample 0, estimated from the packets' arrivals (0 until 2 s of audio are in).
+    anchor: Arc<AtomicI64>,
 }
 impl AudioIn for NetIn {
     fn read(&mut self, n: usize, wait: Duration) -> Vec<i16> {
@@ -303,6 +307,15 @@ impl AudioIn for NetIn {
     }
     fn flush(&mut self) -> usize {
         self.q.flush()
+    }
+    /// By the stream's own sample clock: the sample at `utc_ms` is stream index `(utc - anchor) * 8`, whatever time its packet arrived at.
+    fn seek(&mut self, utc_ms: i64) -> usize {
+        let a = self.anchor.load(Ordering::Relaxed);
+        if a == 0 {
+            return self.q.flush();
+        }
+        let k = ((utc_ms * 1_000_000 - a) / 125_000).max(0) as u64;
+        self.q.skip_to(k)
     }
     fn dropped(&self) -> u64 {
         self.q.dropped()
@@ -402,7 +415,8 @@ impl Cat for IcomCat {
 /// One session: log in, ask for the 8 kHz audio, run until the stream stops or a step fails. `Ok` when it ended by itself.
 fn session(
     cfg: &Config,
-    sink: &ChunkSink,
+    sink: &mut ChunkSink,
+    anchor: &AtomicI64,
     out_rx: &Receiver<Vec<i16>>,
     req_rx: &Receiver<CivRequest>,
     health: &Health,
@@ -462,6 +476,9 @@ fn session(
     let t_start = Instant::now();
     let mut logged_in = false;
     let mut last_seq: Option<u16> = None;
+    // this session's samples are a run of the sink's stream from `k_base`; the anchor estimate counts from the session's first sample
+    let k_base = sink.count();
+    let mut est = mfsk_core::slotgrid::AnchorEstimate::new(8_000, 30.0);
     let (mut first_audio, mut t_audio) = (true, Instant::now());
     let mut t_audio_start = Instant::now();
     let mut next_block = Instant::now();
@@ -667,6 +684,9 @@ fn session(
         }
         if let Some(n) = aud.recv(&mut pa) {
             idle = false;
+            let arrival_ns = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos() as i64);
             let p = &pa[..n];
             if !(aud.common(&mut a, p) || n < 0x20 || le16(p, 4) == 0x01) {
                 // the watchdog counts audio, not the radio's pings (which go on when the audio has stopped)
@@ -695,6 +715,12 @@ fn session(
                     .map(|b| i16::from_le_bytes(*b))
                     .collect();
                 sink.push(s);
+                // the stream's zero in UTC: the smallest `arrival - elapsed` of the last 30 s (the radio's first buffered 1.4 s come in a burst, and the minimum is the settled one)
+                let done = sink.count() - k_base;
+                let best = est.push_elapsed(done, done as i64 * 125_000, arrival_ns);
+                if done >= 16_000 {
+                    anchor.store(best - (k_base as i64) * 125_000, Ordering::Relaxed);
+                }
             }
         }
         if let Some(n) = civ.recv(&mut pv) {
@@ -763,194 +789,9 @@ fn civ_send(civ: &Link, v: &mut Ids, seq_b: &mut u16, radio: u8, cmd: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mockradio::MockRadio;
 
-    /// What the simulated radio saw and holds.
-    #[derive(Default)]
-    struct Radio {
-        freq: u32,
-        ptt: bool,
-        /// the TX audio packets: (sequence BE, samples)
-        tx: Vec<(u16, Vec<i16>)>,
-        /// the stream request's codec bytes and ports
-        asked: Option<(u8, u32, u32)>,
-        logins: u32,
-        civ_cmds: Vec<Vec<u8>>,
-    }
-
-    /// A radio's network remote as `icom.rs` reads the protocol: control, audio and CI-V sockets on 127.0.0.1. The same reading as the client's, so it shows the port agrees with the
-    /// Pico's client and exercises the plumbing, not that an IC-705 agrees.
-    struct Fake {
-        st: Arc<Mutex<Radio>>,
-        addr: SocketAddr,
-        audio_to: Sender<(u16, Vec<i16>)>,
-        stop: Arc<AtomicBool>,
-    }
-
-    const RADIO_ID: u32 = 0x1111;
-
-    fn pkt(len: usize, typ: u16, seq: u16) -> Vec<u8> {
-        let mut b = vec![0u8; len];
-        hdr(&mut b, len as u32, typ, seq, RADIO_ID, 0x2222);
-        b
-    }
-
-    impl Fake {
-        fn start(user: &str, pass: &str) -> Fake {
-            let sock = || {
-                let s = UdpSocket::bind("127.0.0.1:0").unwrap();
-                s.set_nonblocking(true).unwrap();
-                s
-            };
-            let (ctl, aud, civ) = (sock(), sock(), sock());
-            let addr = ctl.local_addr().unwrap();
-            let (aport, cport) = (
-                aud.local_addr().unwrap().port(),
-                civ.local_addr().unwrap().port(),
-            );
-            let st = Arc::new(Mutex::new(Radio {
-                freq: 7_074_000,
-                ..Default::default()
-            }));
-            let (audio_to, audio_rx) = channel::<(u16, Vec<i16>)>();
-            let stop = Arc::new(AtomicBool::new(false));
-            let (st2, stop2) = (st.clone(), stop.clone());
-            let (mut u, mut p) = ([0u8; 16], [0u8; 16]);
-            passcode(user, &mut u);
-            passcode(pass, &mut p);
-            std::thread::spawn(move || {
-                let mut buf = vec![0u8; 2048];
-                let mut aud_peer: Option<SocketAddr> = None;
-                let mut aud_ready = false;
-                let mut civ_seq: u16 = 0;
-                while !stop2.load(Ordering::Relaxed) {
-                    let mut idle = true;
-                    if let Ok((n, from)) = ctl.recv_from(&mut buf) {
-                        idle = false;
-                        let q = &buf[..n];
-                        let (len, typ) = (le32(q, 0), le16(q, 4));
-                        if len == 0x10 && typ == 0x03 {
-                            let _ = ctl.send_to(&pkt(0x10, 0x04, 0), from);
-                        } else if len == 0x10 && typ == 0x06 {
-                            let _ = ctl.send_to(&pkt(0x10, 0x06, 1), from);
-                        } else if n == 0x80 {
-                            st2.lock().unwrap().logins += 1;
-                            let mut r = pkt(0x60, 0, 0);
-                            // the token request goes back; refused when the account does not match
-                            r[0x1a..0x1c].copy_from_slice(&q[0x1a..0x1c]);
-                            if q[0x40..0x50] != u || q[0x50..0x60] != p {
-                                r[0x30..0x34].copy_from_slice(&0xFEFF_FFFFu32.to_le_bytes());
-                            } else {
-                                r[0x1c..0x20].copy_from_slice(&0xBEEFu32.to_le_bytes());
-                            }
-                            let _ = ctl.send_to(&r, from);
-                        } else if n == 0x40 && q[0x15] == 0x02 {
-                            // the token acknowledged: the capabilities, one radio
-                            let mut r = pkt(0x42 + 0x66, 0, 0);
-                            r[0x42 + 0x10..0x42 + 0x10 + 6].copy_from_slice(b"IC-705");
-                            r[0x42 + 0x52] = 0xA4;
-                            let _ = ctl.send_to(&r, from);
-                        } else if n == 0x90 {
-                            st2.lock().unwrap().asked = Some((
-                                q[0x10 + 0x62],
-                                u32::from_be_bytes(q[0x7c..0x80].try_into().unwrap()),
-                                u32::from_be_bytes(q[0x80..0x84].try_into().unwrap()),
-                            ));
-                            let mut r = pkt(0x50, 0, 0);
-                            r[0x42..0x44].copy_from_slice(&cport.to_be_bytes());
-                            r[0x46..0x48].copy_from_slice(&aport.to_be_bytes());
-                            let _ = ctl.send_to(&r, from);
-                        }
-                    }
-                    if let Ok((n, from)) = aud.recv_from(&mut buf) {
-                        idle = false;
-                        let q = &buf[..n];
-                        let (len, typ) = (le32(q, 0), le16(q, 4));
-                        aud_peer = Some(from);
-                        if len == 0x10 && typ == 0x03 {
-                            let _ = aud.send_to(&pkt(0x10, 0x04, 0), from);
-                        } else if len == 0x10 && typ == 0x06 {
-                            let _ = aud.send_to(&pkt(0x10, 0x06, 1), from);
-                            aud_ready = true;
-                        } else if n == 0x18 + 320 && le16(q, 0x10) == 0x0080 {
-                            let s = q[0x18..]
-                                .as_chunks::<2>()
-                                .0
-                                .iter()
-                                .map(|b| i16::from_le_bytes(*b))
-                                .collect();
-                            st2.lock().unwrap().tx.push((be16(q, 0x12), s));
-                        }
-                    }
-                    if let Ok((n, from)) = civ.recv_from(&mut buf) {
-                        idle = false;
-                        let q = buf[..n].to_vec();
-                        let (len, typ) = (le32(&q, 0), le16(&q, 4));
-                        if len == 0x10 && typ == 0x03 {
-                            let _ = civ.send_to(&pkt(0x10, 0x04, 0), from);
-                        } else if len == 0x10 && typ == 0x06 {
-                            let _ = civ.send_to(&pkt(0x10, 0x06, 1), from);
-                        } else if n > 0x15 && q[0x10] == 0xc1 && q[0x15] == 0xfe {
-                            // FE FE <radio> E0 cmd... FD
-                            let cmd = &q[0x19..n - 1];
-                            let mut s = st2.lock().unwrap();
-                            s.civ_cmds.push(cmd.to_vec());
-                            let reply: Vec<u8> = match cmd {
-                                [0x03] => {
-                                    let mut r = vec![0x03];
-                                    r.extend_from_slice(&civ_frame::freq_to_bcd_le(s.freq));
-                                    r
-                                }
-                                [0x05, rest @ ..] => {
-                                    s.freq = civ_frame::bcd_le_to_freq(rest).unwrap();
-                                    vec![0xfb]
-                                }
-                                [0x1c, 0x00, f] => {
-                                    s.ptt = *f != 0;
-                                    vec![0xfb]
-                                }
-                                [0x1c, 0x00] => vec![0x1c, 0x00, s.ptt as u8],
-                                _ => vec![0xfb],
-                            };
-                            let mut f = vec![0xfe, 0xfe, 0xe0, 0xa4];
-                            f.extend_from_slice(&reply);
-                            f.push(0xfd);
-                            let mut r = pkt(0x15 + f.len(), 0, civ_seq);
-                            civ_seq += 1;
-                            r[0x10] = 0xc1;
-                            r[0x11..0x13].copy_from_slice(&(f.len() as u16).to_le_bytes());
-                            r[0x15..].copy_from_slice(&f);
-                            let _ = civ.send_to(&r, from);
-                        }
-                    }
-                    if aud_ready {
-                        while let Ok((seq, s)) = audio_rx.try_recv() {
-                            let mut r = pkt(0x18 + 2 * s.len(), 0, seq);
-                            for (i, x) in s.iter().enumerate() {
-                                r[0x18 + 2 * i..0x1a + 2 * i].copy_from_slice(&x.to_le_bytes());
-                            }
-                            let _ = aud.send_to(&r, aud_peer.unwrap());
-                        }
-                    }
-                    if idle {
-                        std::thread::sleep(Duration::from_millis(1));
-                    }
-                }
-            });
-            Fake {
-                st,
-                addr,
-                audio_to,
-                stop,
-            }
-        }
-    }
-    impl Drop for Fake {
-        fn drop(&mut self) {
-            self.stop.store(true, Ordering::Relaxed);
-        }
-    }
-
-    fn up(fake: &Fake, user: &str, pass: &str) -> Parts {
+    fn up(fake: &MockRadio, user: &str, pass: &str) -> Parts {
         connect(Config::new(&fake.addr.to_string(), user, pass).unwrap()).unwrap()
     }
 
@@ -968,7 +809,7 @@ mod tests {
     /// Log in, ask for 8 kHz PCM both ways with the board's ports, and read the radio's audio: the samples as sent, in order.
     #[test]
     fn logs_in_and_reads_the_radios_audio() {
-        let f = Fake::start("user", "secret");
+        let f = MockRadio::start("user", "secret");
         let mut p = up(&f, "user", "secret");
         // the audio is only sent once the audio stream is ready: keep offering until it flows
         let tone: Vec<i16> = (0..160).map(|i| (i * 100) as i16).collect();
@@ -976,7 +817,7 @@ mod tests {
         let mut seq = 0u16;
         assert!(wait(
             || {
-                f.audio_to.send((seq, tone.clone())).unwrap();
+                f.send_audio(seq, tone.clone());
                 seq += 1;
                 got.extend(p.audio_in.read(160, Duration::from_millis(30)));
                 got.len() >= 160
@@ -996,7 +837,7 @@ mod tests {
     /// A refused login is an error that says so, and no stream is asked for.
     #[test]
     fn a_wrong_password_is_refused_and_says_so() {
-        let f = Fake::start("user", "secret");
+        let f = MockRadio::start("user", "secret");
         let p = up(&f, "user", "wrong");
         assert!(
             wait(|| p.health.last.lock().unwrap().contains("refused"), 10),
@@ -1010,13 +851,13 @@ mod tests {
     /// Packets 2 and 3 never come: the audio keeps its timeline with silence of their length and the loss is counted.
     #[test]
     fn lost_packets_become_silence_and_are_counted() {
-        let f = Fake::start("user", "secret");
+        let f = MockRadio::start("user", "secret");
         let mut p = up(&f, "user", "secret");
         let ones = vec![1000i16; 160];
         // the stream is up once a packet is read
         assert!(wait(
             || {
-                f.audio_to.send((0, ones.clone())).unwrap();
+                f.send_audio(0, ones.clone());
                 !p.audio_in.read(160, Duration::from_millis(30)).is_empty()
             },
             10
@@ -1025,8 +866,8 @@ mod tests {
         p.audio_in.flush();
         let base = p.audio_in.dropped();
         // 1 follows 0; 2 and 3 are lost; 4 arrives
-        f.audio_to.send((1, ones.clone())).unwrap();
-        f.audio_to.send((4, ones.clone())).unwrap();
+        f.send_audio(1, ones.clone());
+        f.send_audio(4, ones.clone());
         let mut got = vec![];
         assert!(wait(
             || {
@@ -1048,7 +889,7 @@ mod tests {
     /// CI-V through the session: the dial is set and read back, PTT is keyed and confirmed, and a radio that holds another frequency is an error.
     #[test]
     fn cat_sets_the_dial_and_keys_the_radio() {
-        let f = Fake::start("user", "secret");
+        let f = MockRadio::start("user", "secret");
         let mut p = up(&f, "user", "secret");
         assert!(wait(|| p.cat.dial().is_ok(), 10), "CI-V never answered");
         assert_eq!(p.cat.dial().unwrap(), 7_074_000);
@@ -1066,14 +907,14 @@ mod tests {
     /// The transmit audio is streamed all the time (silence between frames): blocks of 160 samples with a rising sequence, and a frame written through `NetOut` arrives intact.
     #[test]
     fn transmit_audio_is_streamed_all_the_time_and_a_frame_arrives_intact() {
-        let f = Fake::start("user", "secret");
+        let f = MockRadio::start("user", "secret");
         let mut p = up(&f, "user", "secret");
         // the stream is up once the audio flows
         let ones = vec![1i16; 160];
         let mut seq = 0u16;
         assert!(wait(
             || {
-                f.audio_to.send((seq, ones.clone())).unwrap();
+                f.send_audio(seq, ones.clone());
                 seq += 1;
                 !p.audio_in.read(160, Duration::from_millis(30)).is_empty()
             },
