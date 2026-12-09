@@ -49,7 +49,8 @@ pub struct Q65Extras {
     pub pileup: bool,
     /// Frequency drift search, in bins (`max_drift`).
     pub max_drift: u32,
-    /// The fast-fading metric: model and `b90` in Hz.
+    /// The fast-fading metric: model and `b90 x Ts` (the spread bandwidth times the symbol period, dimensionless; a value
+    /// that is not finite and positive decodes nothing). Not Hz, as this doc said until beta13's port.
     pub fading: Option<(FadingModel, f32)>,
 }
 

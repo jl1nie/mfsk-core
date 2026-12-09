@@ -28,12 +28,14 @@ use num_traits::Float;
 
 use crate::engine::dsp::symbol_fft::SymbolFft;
 use crate::engine::{DecodeContext, FrameLayout, ModulationParams};
-use crate::fec::qra::{FadingModel, Q65Codec, intrinsics_fast_fading};
+use crate::fec::qra::{
+    FadingModel, Q65_GUARD_BINS, Q65Codec, intrinsics_fast_fading, wide_row_len,
+};
 use crate::fec::qra15_65_64::QRA15_65_64_IRR_E23;
 
 use super::rx::{
     Energies, PLOG_MIN, Q65Result, SnrAudio, default_es_no_metric, finish, ibwa_for_submode,
-    submode_index_from_params,
+    likelihood_width, submode_index_from_params,
 };
 use super::sync_pattern::Q65_SYNC_POSITIONS;
 
@@ -90,12 +92,13 @@ pub(super) fn smo121(x: &mut [f32]) {
     }
 }
 
-/// `q65_symspec` over the slot starting at `slot_start`.
+/// `q65_symspec` over the slot starting at `slot_start`: the smoothed `s1`, and, when `nsmo >= 8` (sub-modes C, D, E),
+/// `raw_prepared` too, the same spectra before the `smo121` passes (v3.3.0-beta13 `852a9ce79`), which the q3 decode tries first.
 fn symspec<P: ModulationParams + FrameLayout>(
     audio: &[f32],
     sample_rate: u32,
     slot_start: i64,
-) -> S1 {
+) -> (S1, Option<S1>) {
     let nsps = (sample_rate as f32 * P::SYMBOL_DT).round() as usize;
     let istep = nsps / NSTEP;
     let df = sample_rate as f32 / nsps as f32;
@@ -115,6 +118,7 @@ fn symspec<P: ModulationParams + FrameLayout>(
         nsmo = 0;
     }
     let mut data = vec![0.0f32; iz * jz];
+    let mut raw = (nsmo >= 8).then(|| vec![0.0f32; iz * jz]);
     let mut fft = SymbolFft::new(nsps);
     let mut j = 1;
     while j <= jz {
@@ -134,6 +138,16 @@ fn symspec<P: ModulationParams + FrameLayout>(
         for (i, v) in row.iter_mut().enumerate() {
             *v = spec[i + 1].norm_sqr();
         }
+        if let Some(raw) = raw.as_mut() {
+            raw[(j - 1) * iz..j * iz].copy_from_slice(row);
+            if j >= 3 {
+                for i in 0..iz {
+                    raw[(j - 2) * iz + i] = 0.5 * (raw[(j - 3) * iz + i] + raw[(j - 1) * iz + i]);
+                }
+            }
+        }
+        // `nsmo >= 32` is `nsmo / 2` rounds of two alternating-buffer passes upstream (beta13): the same Jacobi
+        // update with the end bins held, so `nsmo` x `smo121` (test `the_vectorised_smoothing_is_smo121_nsmo_times`).
         for _ in 0..nsmo {
             smo121(row);
         }
@@ -144,7 +158,7 @@ fn symspec<P: ModulationParams + FrameLayout>(
         }
         j += 2;
     }
-    S1 { iz, jz, data }
+    (S1 { iz, jz, data }, raw.map(|data| S1 { iz, jz, data }))
 }
 
 /// `q65_ccf_85`'s choice: `(ipk, jpk, imsg_best, better)`.
@@ -260,15 +274,29 @@ pub(super) fn bzap(s3: &mut [f32], ll: usize) {
     }
 }
 
-/// `q65_s1_to_s3` then `q65_bzap`: the 63 data symbols' `LL` bins from
-/// `i1 = i0 + ipk - 64 + mode_q65`, laid out as the wide energies the
-/// fast-fading intrinsics read.
+/// `q65_s1_to_s3` then `q65_bzap`: the 63 data symbols' `LL = 64 * mode_q65 + 2 * Q65_GUARD_BINS` bins from
+/// `i1 = i0 + ipk - Q65_GUARD_BINS + mode_q65`, laid out as the wide energies the
+/// fast-fading intrinsics read. Where the window runs off the spectrum (v3.3.0-beta13 `d91be9f8e`) the part that
+/// fits is copied and the rest takes that row's mean over the part that fits.
 fn s1_to_s3(s1: &S1, i0: i64, ipk: i64, jpk: i64, j0: i64, mode_q65: i64) -> Vec<f32> {
-    let ll = (64 * (2 + mode_q65)) as usize;
+    let mut s3 = copy_s1_to_s3(s1, i0, ipk, jpk, j0, mode_q65);
+    bzap(&mut s3, wide_row_len(64, mode_q65 as usize));
+    s3
+}
+
+/// [`s1_to_s3`] before `q65_bzap`.
+fn copy_s1_to_s3(s1: &S1, i0: i64, ipk: i64, jpk: i64, j0: i64, mode_q65: i64) -> Vec<f32> {
+    let ll = wide_row_len(64, mode_q65 as usize);
     let mut s3 = vec![0.0f32; ll * 63];
-    let i1 = i0 + ipk - 64 + mode_q65;
+    let i1 = i0 + ipk - Q65_GUARD_BINS as i64 + mode_q65;
     let i2 = i1 + ll as i64 - 1;
-    if i1 >= 1 && i2 <= s1.iz as i64 {
+    let ia = i1.max(1);
+    let ib = i2.min(s1.iz as i64);
+    if ia <= ib {
+        // the copied span's offsets in a row (0-based, `ka = Fortran ka + GUARD`)
+        let ka = (ia - i1) as usize;
+        let kb = (ib - i1) as usize;
+        let clipped = ia > i1 || ib < i2;
         let mut j = j0 + jpk - 7;
         let mut n = 0usize;
         let mut sync = Q65_SYNC_POSITIONS.iter().peekable();
@@ -279,14 +307,19 @@ fn s1_to_s3(s1: &S1, i0: i64, ipk: i64, jpk: i64, j0: i64, mode_q65: i64) -> Vec
                 continue;
             }
             if j >= 1 && j <= s1.jz as i64 {
-                for b in 0..ll {
-                    s3[n * ll + b] = s1.at(i1 as usize + b, j as usize);
+                let row = &mut s3[n * ll..(n + 1) * ll];
+                for (b, v) in row[ka..=kb].iter_mut().enumerate() {
+                    *v = s1.at(ia as usize + b, j as usize);
+                }
+                if clipped {
+                    let sbase = row[ka..=kb].iter().sum::<f32>() / (kb - ka + 1) as f32;
+                    row[..ka].fill(sbase);
+                    row[kb + 1..].fill(sbase);
                 }
             }
             n += 1;
         }
     }
-    bzap(&mut s3, ll);
     s3
 }
 
@@ -303,8 +336,8 @@ pub(crate) fn decode_q3_for<P: ModulationParams + FrameLayout>(
     if codewords.is_empty() {
         return None;
     }
-    let s1 = symspec::<P>(audio, sample_rate, params.slot_start);
-    decode_q3_on_s1::<P>(s1, audio, sample_rate, params, codewords, ctx)
+    let (s1, raw) = symspec::<P>(audio, sample_rate, params.slot_start);
+    decode_q3_on_s1::<P>(s1, raw, audio, sample_rate, params, codewords, ctx)
 }
 
 /// The running `s1a` of `q65_symspec` (`q65.f90:300-304`), one per
@@ -328,7 +361,8 @@ impl AveragedSpectra {
         sample_rate: u32,
         slot_start: i64,
     ) {
-        let s1 = symspec::<P>(audio, sample_rate, slot_start);
+        // `iavg >= 1` runs q3 on the smoothed average only (`q65.f90:464`: `iavg.eq.0`).
+        let (s1, _raw) = symspec::<P>(audio, sample_rate, slot_start);
         self.navg += 1;
         let u = 1.0 / self.navg.min(4) as f32;
         match self.s1a.as_mut() {
@@ -357,11 +391,16 @@ pub(crate) fn decode_q3_averaged<P: ModulationParams + FrameLayout>(
         return None;
     }
     let s1 = avg.s1a.as_ref()?.clone();
-    decode_q3_on_s1::<P>(s1, last_audio, sample_rate, params, codewords, ctx)
+    decode_q3_on_s1::<P>(s1, None, last_audio, sample_rate, params, codewords, ctx)
 }
 
+/// `raw` is `q65_work%raw_prepared` (C, D, E at `iavg = 0`): q3 is tried on it first and, failing, on `s1`
+/// (`q65.f90:464-478`; unsmoothed templates avoid smoothing twice, the smoothed spectra help mid-spread signals near q3's
+/// low-SNR `plog` threshold). The drift stage works on the smoothed `s1w` only, as upstream.
+#[allow(clippy::too_many_arguments)]
 fn decode_q3_on_s1<P: ModulationParams>(
     mut s1: S1,
+    raw: Option<S1>,
     audio: &[f32],
     sample_rate: u32,
     params: Q3Params,
@@ -386,6 +425,7 @@ fn decode_q3_on_s1<P: ModulationParams>(
     let iia = (200.0 / df) as i64;
     let i0 = (params.rx_freq_hz / df).round() as i64;
 
+    let raw = if params.drift_hz == 0.0 { raw } else { None };
     if params.drift_hz != 0.0 {
         // `s1w(w3f,w3t)=s1(mm,w3t)`, `mm=w3f+nint(drift*w3t/(85*NSTEP*df))`, where
         // `mm` is in range; `s1w=s1` elsewhere.
@@ -405,54 +445,61 @@ fn decode_q3_on_s1<P: ModulationParams>(
     if !(c.better >= 1.10 || mode_q65 >= 8) {
         return None;
     }
-    let s3 = s1_to_s3(&s1, i0, c.ipk, c.jpk, j0, mode_q65);
-
     let baud = 1.0 / P::SYMBOL_DT;
     let ibwa = ibwa_for_submode(submode);
     let ibwb = (ibwa + 6).min(15);
     let codec = Q65Codec::new(&QRA15_65_64_IRR_E23);
     let mut intrinsics = vec![0.0f32; 64 * 63];
     let es_no = default_es_no_metric();
-    for ibw in ibwa..=ibwb {
-        let b90_ts = 1.72f32.powi(ibw) / baud;
-        let _ = intrinsics_fast_fading(
-            &QRA15_65_64_IRR_E23,
-            &mut intrinsics,
-            &s3,
-            submode,
-            b90_ts,
-            FadingModel::Lorentzian,
-            es_no,
-        );
-        let Some((idx, info, plog)) = codec.decode_with_codeword_list_llh(&intrinsics, codewords)
-        else {
-            continue;
-        };
-        // `if(sum(dat4).le.0) irc=-2`; `if(irc.ge.0 .and. plog.gt.PLOG_MIN)`.
-        if info.iter().sum::<i32>() <= 0 || plog <= PLOG_MIN {
-            continue;
+    // `q65_dec_q3` on one source of spectra.
+    let mut attempt = |src: &S1| -> Option<Q65Result> {
+        let s3 = s1_to_s3(src, i0, c.ipk, c.jpk, j0, mode_q65);
+        for ibw in ibwa..=ibwb {
+            let b90_ts = likelihood_width(submode, ibw) / baud;
+            let state = intrinsics_fast_fading(
+                &QRA15_65_64_IRR_E23,
+                &mut intrinsics,
+                &s3,
+                submode,
+                b90_ts,
+                FadingModel::Lorentzian,
+                es_no,
+            );
+            if state.noise_var.is_nan() || state.noise_var <= 0.0 {
+                continue;
+            }
+            let Some((idx, info, plog)) =
+                codec.decode_with_codeword_list_llh(&intrinsics, codewords)
+            else {
+                continue;
+            };
+            // `if(sum(dat4).le.0) irc=-2`; `if(irc.ge.0 .and. plog.gt.PLOG_MIN)`.
+            if info.iter().sum::<i32>() <= 0 || plog <= PLOG_MIN {
+                continue;
+            }
+            // `f0=nfqso+ipk*df`, `xdt=jpk*dtstep` from the nominal start.
+            let f0 = params.rx_freq_hz + c.ipk as f32 * df;
+            let start = params.slot_start + (j0 + c.jpk) * (nsps / NSTEP) as i64;
+            let start_sample = start.max(0) as usize;
+            return finish::<P>(
+                &info,
+                &codewords[idx],
+                0,
+                Energies::Wide(&s3),
+                SnrAudio::Slot(audio),
+                sample_rate,
+                start_sample,
+                f0,
+                ctx,
+            )
+            .map(|mut r| {
+                r.ap = true;
+                r
+            });
         }
-        // `f0=nfqso+ipk*df`, `xdt=jpk*dtstep` from the nominal start.
-        let f0 = params.rx_freq_hz + c.ipk as f32 * df;
-        let start = params.slot_start + (j0 + c.jpk) * (nsps / NSTEP) as i64;
-        let start_sample = start.max(0) as usize;
-        return finish::<P>(
-            &info,
-            &codewords[idx],
-            0,
-            Energies::Wide(&s3),
-            SnrAudio::Slot(audio),
-            sample_rate,
-            start_sample,
-            f0,
-            ctx,
-        )
-        .map(|mut r| {
-            r.ap = true;
-            r
-        });
-    }
-    None
+        None
+    };
+    raw.as_ref().and_then(&mut attempt).or_else(|| attempt(&s1))
 }
 
 #[cfg(test)]
@@ -464,5 +511,104 @@ mod tests {
         let mut x = [1.0, 4.0, 2.0, 8.0];
         smo121(&mut x);
         assert_eq!(x, [1.0, 2.75, 4.0, 8.0]);
+    }
+
+    /// beta13's `nsmo >= 32` loop (`q65_symspec`): `nsmo / 2` rounds of two passes through alternating buffers, the end
+    /// bins held. It is `nsmo` x `smo121`, which is what `symspec` runs for every `nsmo`.
+    #[test]
+    fn the_vectorised_smoothing_is_smo121_nsmo_times() {
+        let mut x = 12345u32;
+        let row: Vec<f32> = (0..300)
+            .map(|_| {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (x >> 8) as f32 / (1u32 << 24) as f32
+            })
+            .collect();
+        for nsmo in [32usize, 128] {
+            let mut want = row.clone();
+            for _ in 0..nsmo {
+                smo121(&mut want);
+            }
+            let n = row.len();
+            let mut s1 = row.clone();
+            let mut smoothed = vec![0.0f32; n];
+            for _ in 0..nsmo / 2 {
+                smoothed[0] = s1[0];
+                smoothed[n - 1] = s1[n - 1];
+                for i in 1..n - 1 {
+                    smoothed[i] = 0.5 * s1[i] + 0.25 * (s1[i - 1] + s1[i + 1]);
+                }
+                for i in 1..n - 1 {
+                    s1[i] = 0.5 * smoothed[i] + 0.25 * (smoothed[i - 1] + smoothed[i + 1]);
+                }
+            }
+            let worst = want
+                .iter()
+                .zip(&s1)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0f32, f32::max);
+            assert!(worst < 1e-5, "nsmo {nsmo}: {worst}");
+        }
+    }
+
+    /// `raw_prepared` exists for `nsmo >= 8` only (C, D, E), and differs from the smoothed `s1` there.
+    #[test]
+    fn the_raw_spectra_are_kept_for_c_d_e_only() {
+        use crate::q65::{Q65a30, Q65b60, Q65c60};
+        let mut x = 99u32;
+        let audio: Vec<f32> = (0..720_000)
+            .map(|_| {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (x >> 8) as f32 / (1u32 << 24) as f32 - 0.5
+            })
+            .collect();
+        let (_, raw_a) = symspec::<Q65a30>(&audio[..360_000], 12_000, 0);
+        let (_, raw_b) = symspec::<Q65b60>(&audio, 12_000, 0);
+        let (s1_c, raw_c) = symspec::<Q65c60>(&audio, 12_000, 0);
+        assert!(raw_a.is_none() && raw_b.is_none());
+        let raw_c = raw_c.expect("Q65-60C has nsmo = 8");
+        assert_eq!((raw_c.iz, raw_c.jz), (s1_c.iz, s1_c.jz));
+        assert_ne!(raw_c.data, s1_c.data);
+        // smoothing preserves the mean of a row to the end bins: the raw row's sum is within a few percent of it
+        let sum = |d: &[f32]| d[..s1_c.iz].iter().sum::<f32>();
+        assert!((sum(&raw_c.data) / sum(&s1_c.data) - 1.0).abs() < 0.02);
+    }
+
+    /// A window that runs off the spectrum copies what fits and fills the rest of each row with that row's mean
+    /// (`q65_s1_to_s3`, beta13); one that fits is copied whole.
+    #[test]
+    fn s1_to_s3_fills_what_runs_off_the_spectrum_with_the_row_mean() {
+        let (iz, jz) = (100usize, 800usize);
+        let data: Vec<f32> = (0..iz * jz)
+            .map(|k| 1.0 + ((k % iz) * 7 + (k / iz) * 3 % 5) as f32)
+            .collect();
+        let s1 = S1 { iz, jz, data };
+        let ll = wide_row_len(64, 1); // 320
+        // `i1 = 50 + 0 - 128 + 1 = -77`: 78 bins below the spectrum, 100 inside, 142 above
+        let s3 = copy_s1_to_s3(&s1, 50, 0, 0, 0, 1);
+        let (ka, kb) = (78usize, 177usize);
+        let mut checked = 0;
+        for n in 0..63 {
+            let row = &s3[n * ll..(n + 1) * ll];
+            if row.iter().all(|&v| v == 0.0) {
+                continue; // a column outside `s1`
+            }
+            let mean = row[ka..=kb].iter().sum::<f32>() / 100.0;
+            assert!(row[..ka].iter().all(|&v| v == mean), "row {n}: below");
+            assert!(row[kb + 1..].iter().all(|&v| v == mean), "row {n}: above");
+            checked += 1;
+        }
+        assert!(checked > 40, "{checked}");
+        // inside: `i1 = 60 + 0 - 127 = -67` is still off; put the window inside a wide spectrum
+        let wide = S1 {
+            iz: 600,
+            jz,
+            data: vec![2.0; 600 * jz],
+        };
+        let s3 = copy_s1_to_s3(&wide, 300, 0, 0, 0, 1);
+        assert!(
+            s3.chunks_exact(ll)
+                .all(|r| r.iter().all(|&v| v == 2.0 || v == 0.0))
+        );
     }
 }
