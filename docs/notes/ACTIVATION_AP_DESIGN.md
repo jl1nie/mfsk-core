@@ -135,6 +135,9 @@ Done on the host: forms in `TxMsg::fields` (`hosttest/mfsk-app-shared/tests/hash
 ### Step 3.2 as built (2026-12-09)
 `ApContext` carries `MyCall::{Std, Hashed{h22,c58}}` and the partner's `h12`. Locks equal `ApHint::hashed_passes` bit for bit and the bits `pack77_message` sends (unit tests); a suffixed partner (`K1ABC/P`) has no pass 8 (no type 1 holds a hash beside it), as on the host. Board build 11/12 at -20 dB, 0/100 noise slots. Still open: the partner as a hashed call (B3b's AP side), a board run only if heap or time is in question.
 
+### Step 3.2, partner hashed (B3b, 2026-12-10)
+Forms a `/digit` partner sends a standard MyCall (`pack77_message`): `M <H> -10 | R-10` (type 1), `<M> H RR73 | RRR | 73` (type 4, iflip 0); its first reply to our CQ, `<M> H`, is the `Calling` stage's (no pass: B5). `ApContext` locks them, 61 / 77 bits, tested bit for bit against `pack77_message`; board build 12/12 at -20 dB, 0/100 noise slots. Open: the host faithful `ApHint` has no hashed-partner pass, and no board run (the passes cost the same per candidate, see the Pico measurement above).
+
 ## 5. Not done (as of this note)
 - A board: no flash, no captured log (`embedded-poc/CLAUDE.md`); no embedded crate built for this change (the `ApContext` API is unchanged).
 - The fixed-point numeric path (section 2): the cells tests above run f32.

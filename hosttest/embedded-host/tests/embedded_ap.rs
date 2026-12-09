@@ -95,11 +95,20 @@ fn window(audio12: &[i16], ctx: Option<ApContext>) -> Vec<String> {
 }
 
 fn reply(my: &str) -> Vec<i16> {
-    let bits = match pack77(my, PARTNER, "RR73") {
+    reply_from(my, PARTNER)
+}
+
+/// `partner`'s RR73 to `my`: types 1 and 2 when both calls have 28 bits, else type 4 (`<M> H RR73` for a hashed partner, `M <H> RR73` for a hashed MyCall).
+fn reply_from(my: &str, partner: &str) -> Vec<i16> {
+    let bits = match pack77(my, partner, "RR73") {
         Some(b) => b,
         None => {
             mfsk_core::msg::wsjt77::pack77_message(
-                &format!("{my} <{PARTNER}> RR73"),
+                &if mfsk_core::msg::ap::ApCall::parse(my).is_some() {
+                    format!("<{my}> {partner} RR73")
+                } else {
+                    format!("{my} <{partner}> RR73")
+                },
                 &mfsk_core::msg::wsjt77::Pack77Options::new(),
             )
             .expect("pack")
@@ -110,15 +119,20 @@ fn reply(my: &str) -> Vec<i16> {
 }
 
 fn hits(my: &str, clean: &[i16], ctx: Option<ApContext>) -> u32 {
+    hits_from(my, PARTNER, clean, ctx)
+}
+
+fn hits_from(my: &str, partner: &str, clean: &[i16], ctx: Option<ApContext>) -> u32 {
     // a type 4 message's hashed call reads `<...>` to a decoder with no table
-    let msg = format!("{my} {PARTNER} RR73");
+    let msg = format!("{my} {partner} RR73");
     let hashed = format!("{my} <...> RR73");
+    let hashed_partner = format!("<...> {partner} RR73");
     (1..=12u64)
         .map(|seed| {
             u32::from(
                 window(&slot(Some(clean), -20.0, seed), ctx)
                     .iter()
-                    .any(|m| *m == msg || *m == hashed),
+                    .any(|m| *m == msg || *m == hashed || *m == hashed_partner),
             )
         })
         .sum()
@@ -187,4 +201,45 @@ fn the_ap_rung_puts_no_locked_message_out_of_noise_in_the_boards_build() {
             2 * slots
         );
     }
+}
+
+/// A hashed *partner* (a `/digit` station answering a standard MyCall, #792 step 3.2): its `<MYCALL> JA1ABC/2 RR73` is type 4. **Fails if** the rung does not find it at -20 dB with the context (12 seeds) or finds it
+/// without, or puts a message holding the locked calls out of noise (the bound for 0 in N slots is about 3/N: a measurement).
+#[test]
+fn a_hashed_partner_is_decoded_by_the_ap_rung_in_the_boards_build() {
+    let (my, partner) = ("K1JT", "JA1ABC/2");
+    let clean = reply_from(my, partner);
+    let ctx = ApContext::new(my, partner, ApStage::Rogers, F0 + 1.0, 0.02);
+    assert!(ctx.is_some(), "no context");
+    let (with, without) = (
+        hits_from(my, partner, &clean, ctx),
+        hits_from(my, partner, &clean, None),
+    );
+    println!(
+        "board build, {partner} -> {my} RR73 at -20 dB, 12 seeds: with the context {with}, without {without}"
+    );
+    assert!(with >= 9, "with the context {with} of 12");
+    assert!(without <= 2, "without {without} of 12");
+    let slots = noise_slots();
+    let mut n = 0;
+    for stage in [ApStage::Rogers, ApStage::Replying] {
+        let ctx = ApContext::new(my, partner, stage, F0, 0.0);
+        for seed in 1..=slots {
+            for text in window(&slot(None, -20.0, 90_000 + seed), ctx) {
+                if text.contains(partner) || text.contains(&format!("<{my}>")) {
+                    n += 1;
+                    eprintln!("noise {stage:?} {seed}: {text}");
+                }
+            }
+        }
+    }
+    println!(
+        "board build, hashed partner: {n} messages with the locked calls out of {} noise slots",
+        2 * slots
+    );
+    assert!(
+        n <= (slots / 50).max(1),
+        "{n} messages out of {} noise slots",
+        2 * slots
+    );
 }

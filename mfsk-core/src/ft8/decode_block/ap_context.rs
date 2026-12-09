@@ -88,21 +88,19 @@ impl core::str::FromStr for ApStage {
     }
 }
 
-/// The operator's call as the messages carry it: with 28 bits (a standard call, `/R`, `/P`), or as a hash (a `/digit` or compound call) that a type 1 message holds as 22 bits
-/// and a type 4 message holds whole, in 58.
+/// A call that has no 28 bits (a `/digit` or compound call) as the messages carry it: a type 1 message holds it as 22 bits (`h22`, the c28 is `NTOKENS + h22`), a type 4 message holds it whole,
+/// in 58 (`c58`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MyCall {
-    Std(ApCall),
-    /// `h22` is `ihashcall(call, 22)` (a type 1 message's c28 is `NTOKENS + h22`); `c58` is the call right-justified in 11 characters as a base-38 number (type 4).
-    Hashed {
-        h22: u32,
-        c58: u64,
-    },
+struct HashedCall {
+    /// `ihashcall(call, 22)`.
+    h22: u32,
+    /// The call right-justified in 11 characters as a base-38 number (`pack77_type4`'s c11).
+    c58: u64,
 }
 
-impl MyCall {
-    /// `call` as a hashed call: 1 to 11 characters of the base-38 alphabet (`pack77_type4`'s c11), upper-cased. The caller has already found it has no 28 bits.
-    fn hashed(call: &str) -> Option<Self> {
+impl HashedCall {
+    /// `call` as a hashed call: 1 to 11 characters of the base-38 alphabet, upper-cased. The caller has already found it has no 28 bits.
+    fn new(call: &str) -> Option<Self> {
         const C38: &[u8] = b" 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ/";
         let b = call.trim().as_bytes();
         if b.is_empty() || b.len() > 11 {
@@ -118,10 +116,26 @@ impl MyCall {
             };
             c58 = c58 * 38 + C38.iter().position(|&x| x == c)? as u64;
         }
-        Some(Self::Hashed {
+        Some(Self {
             h22: ihashcall_bytes(b, 22),
             c58,
         })
+    }
+}
+
+/// A call of the QSO, with 28 bits (a standard call, `/R`, `/P`) or hashed. **Not both calls hashed**: no message holds a report beside two (`packjt77_grammar.f90:877-912`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QsoCall {
+    Std(ApCall),
+    Hashed(HashedCall),
+}
+
+impl QsoCall {
+    fn parse(call: &str) -> Option<Self> {
+        match ApCall::parse(call) {
+            Some(c) => Some(Self::Std(c)),
+            None => HashedCall::new(call).map(Self::Hashed),
+        }
     }
 }
 
@@ -129,10 +143,11 @@ impl MyCall {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ApContext {
     /// The operator's call: `pack28` of it and its `/R` or `/P` (the flag bit after the 28 bits, and the message type), or what a call that has no 28 bits sends (`/digit`, compound).
-    my: MyCall,
-    /// The partner's call, the same way (always a call with 28 bits).
-    his: ApCall,
-    /// `ihashcall(DxCall, 12)`: the 12 bits of a type 4 message's hashed call, which the passes 9..=11 of a hashed MyCall lock (`M <H> RRR | RR73 | 73`).
+    my: QsoCall,
+    /// The partner's call, the same way.
+    his: QsoCall,
+    /// `ihashcall(MyCall, 12)` and `ihashcall(DxCall, 12)`: the 12 bits of a type 4 message's hashed call (`<M> H RR73`, `M <H> RR73`), which the passes 9..=11 lock.
+    my_h12: u16,
     his_h12: u16,
     stage: ApStage,
     /// The partner's frequency, Hz, as `f32::to_bits` (so the context is `Eq`).
@@ -204,19 +219,18 @@ impl ApContext {
         if is_token(my_call) || is_token(his_call) {
             return None;
         }
-        let his = ApCall::parse(his_call)?;
-        let my = match ApCall::parse(my_call) {
-            Some(c) => {
-                ApCall::message_type(Some(c), Some(his))?;
-                MyCall::Std(c)
+        let (my, his) = (QsoCall::parse(my_call)?, QsoCall::parse(his_call)?);
+        match (my, his) {
+            (QsoCall::Hashed(_), QsoCall::Hashed(_)) => return None,
+            (QsoCall::Std(m), QsoCall::Std(h)) => {
+                ApCall::message_type(Some(m), Some(h))?;
             }
-            // a call with no 28 bits (`/digit`, compound): its messages hold it as a hash. No type 1 message holds a hash beside a call that has a suffix, so pass 8 has no lock for such a
-            // partner (`lock`); the type 4 passes hold the partner as a hash of its whole text, suffix included
-            None => MyCall::hashed(my_call)?,
-        };
+            _ => {}
+        }
         Some(Self {
             my,
             his,
+            my_h12: ihashcall_bytes(my_call.trim().as_bytes(), 12) as u16,
             his_h12: ihashcall_bytes(his_call.trim().as_bytes(), 12) as u16,
             stage,
             freq_bits: freq_hz.to_bits(),
@@ -282,8 +296,24 @@ impl ApContext {
                 value[start + i] = (v >> (n - 1 - i)) & 1 == 1;
             }
         };
-        match self.my {
-            MyCall::Std(my) => {
+        // a type 4 message: `[12-bit hash of the first word][58-bit c58 of the other][iflip][2-bit RRR = 1, RR73 = 2, 73 = 3][icq 0][i3 = 4]`
+        let type4 = |mask: &mut [bool; N],
+                     value: &mut [bool; N],
+                     h12: u16,
+                     c58: u64,
+                     iflip: u64,
+                     pass: u8| {
+            put(mask, value, 0, 12, u64::from(h12));
+            put(mask, value, 12, 58, c58);
+            put(mask, value, 70, 1, iflip);
+            put(mask, value, 71, 2, u64::from(pass - 8));
+            put(mask, value, 73, 1, 0);
+            put(mask, value, 74, 3, 4);
+        };
+        // a hashed call as a type 1 message's c28 and the flag bit after it (no flag: a hash carries no `/R` or `/P`)
+        let hashed29 = |h: HashedCall| u64::from(NTOKENS + h.h22) << 1;
+        match (self.my, self.his) {
+            (QsoCall::Std(my), QsoCall::Std(his)) => {
                 // a call's 28 bits and the flag bit after them (`ipa` / `ipb`: 1 for a `/R` or `/P`)
                 let call =
                     |mask: &mut [bool; N], value: &mut [bool; N], c: ApCall, start: usize| {
@@ -297,8 +327,8 @@ impl ApContext {
                     }
                     8..=11 => {
                         call(&mut mask, &mut value, my, 0);
-                        call(&mut mask, &mut value, self.his, 29);
-                        ApCall::message_type(Some(my), Some(self.his))
+                        call(&mut mask, &mut value, his, 29);
+                        ApCall::message_type(Some(my), Some(his))
                     }
                     _ => return None,
                 }?;
@@ -313,28 +343,38 @@ impl ApContext {
                 put(&mut mask, &mut value, 74, 3, if type2 { 2 } else { 1 });
             }
             // a hashed MyCall (`ApHint::hashed_passes`): `<M> ??? ???` and `<M> H ???` are type 1 (the hash as c28 = `NTOKENS + h22`, no flag), `M <H> RRR | RR73 | 73` is type 4
-            MyCall::Hashed { h22, c58 } => match pass {
+            (QsoCall::Hashed(my), QsoCall::Std(his)) => match pass {
                 5 | 8 => {
-                    if pass == 8 && self.his.suffix() != crate::msg::ap::ApSuffix::None {
+                    if pass == 8 && his.suffix() != crate::msg::ap::ApSuffix::None {
                         return None;
                     }
-                    put(&mut mask, &mut value, 0, 29, u64::from(NTOKENS + h22) << 1);
+                    put(&mut mask, &mut value, 0, 29, hashed29(my));
                     if pass == 8 {
-                        put(&mut mask, &mut value, 29, 29, u64::from(self.his.bits29()));
+                        put(&mut mask, &mut value, 29, 29, u64::from(his.bits29()));
                     }
                     put(&mut mask, &mut value, 74, 3, 1);
                 }
-                9..=11 => {
-                    // `[12-bit hash of the partner][58-bit M][iflip 1: M is the first word][2-bit RRR = 1, RR73 = 2, 73 = 3][icq 0][i3 = 4]`
-                    put(&mut mask, &mut value, 0, 12, u64::from(self.his_h12));
-                    put(&mut mask, &mut value, 12, 58, c58);
-                    put(&mut mask, &mut value, 70, 1, 1);
-                    put(&mut mask, &mut value, 71, 2, u64::from(pass - 8));
-                    put(&mut mask, &mut value, 73, 1, 0);
-                    put(&mut mask, &mut value, 74, 3, 4);
-                }
+                // iflip 1: MyCall is the first word, the partner the hash
+                9..=11 => type4(&mut mask, &mut value, self.his_h12, my.c58, 1, pass),
                 _ => return None,
             },
+            // a hashed partner (a `/digit` station answering a standard MyCall): what it sends is `M <H> -10 | R-10` (type 1, the hash as the second call) and `<M> H RRR | RR73 | 73` (type 4,
+            // iflip 0); pass 5 locks MyCall alone, as for any partner. A MyCall with a suffix has no type 1 message beside a hash (`packjt77_grammar.f90`), so no pass 8 for it
+            (QsoCall::Std(my), QsoCall::Hashed(his)) => match pass {
+                5 | 8 => {
+                    if my.suffix() != crate::msg::ap::ApSuffix::None {
+                        return None;
+                    }
+                    put(&mut mask, &mut value, 0, 29, u64::from(my.bits29()));
+                    if pass == 8 {
+                        put(&mut mask, &mut value, 29, 29, hashed29(his));
+                    }
+                    put(&mut mask, &mut value, 74, 3, 1);
+                }
+                9..=11 => type4(&mut mask, &mut value, self.my_h12, his.c58, 0, pass),
+                _ => return None,
+            },
+            (QsoCall::Hashed(_), QsoCall::Hashed(_)) => return None,
         }
         let locked = mask.iter().filter(|&&m| m).count();
         Some(ApLock {
@@ -444,8 +484,11 @@ mod tests {
         assert!(ApContext::new("JA1ZZZ/R", "W9XYZ/P", ApStage::Rogers, 1500.0, 0.0).is_none());
         // a `/1` has no 28 bits: it is a hashed MyCall (`a_hashed_mycall_locks_what_pack77_sends`), but not a partner's call
         assert!(ApContext::new("JA1ZZZ/1", "W9XYZ", ApStage::Rogers, 1500.0, 0.0).is_some());
-        assert!(ApContext::new("JA1ZZZ", "JA1ZZZ/1", ApStage::Rogers, 1500.0, 0.0).is_none());
-        assert!(ApContext::new("JA1ZZZ", "PJ4/K1ABC", ApStage::Rogers, 1500.0, 0.0).is_none());
+        // both calls hashed: no message holds a report beside two hashes
+        assert!(ApContext::new("JA1ZZZ/2", "JA1ZZZ/1", ApStage::Rogers, 1500.0, 0.0).is_none());
+        // a compound partner is a hashed one (`a_hashed_partner_locks_what_pack77_sends`); a call too long for the 11 characters of a type 4 is neither
+        assert!(ApContext::new("JA1ZZZ", "PJ4/K1ABC", ApStage::Rogers, 1500.0, 0.0).is_some());
+        assert!(ApContext::new("JA1ZZZ", "PJ4/K1ABC/QRP", ApStage::Rogers, 1500.0, 0.0).is_none());
     }
 
     /// **Fails if** the blind-CQ lock differs, in any of the 174 bits, from the faithful pipeline's pass 12 (`ApHint::blind_cq(None)`): the token's c28, the flag bit, the i3
@@ -479,7 +522,7 @@ mod tests {
     #[test]
     fn a_context_is_a_small_copy_value_and_knows_who_is_near() {
         assert!(
-            core::mem::size_of::<ApContext>() <= 48,
+            core::mem::size_of::<ApContext>() <= 64,
             "{} bytes",
             core::mem::size_of::<ApContext>()
         );
@@ -661,6 +704,59 @@ mod tests {
                     "{mine:?} {his:?}: context {} but hashed passes {}",
                     ctx.is_some(),
                     hashed.is_some()
+                );
+            }
+        }
+    }
+
+    /// **Fails if** a locked bit of a hashed partner's lock differs from the message the partner packs (`pack77_message`, WSJT-X's forms: `M <H> -10`, `M <H> R-12` type 1, `<M> H RRR | RR73 | 73` type 4), or if
+    /// a pass the partner could not send (a suffixed MyCall beside a hash) has a lock.
+    #[test]
+    fn a_hashed_partner_locks_what_pack77_sends() {
+        use crate::msg::wsjt77::{Pack77Options, pack77_message};
+        for (mine, his) in [
+            ("K1ABC", "JA1ABC/2"),
+            ("JA1XYZ", "JL1NIE/1"),
+            ("3Y0Z", "PJ4/K1ABC"),
+            ("W9XYZ", "VE3/JA1ABC"),
+            ("K1ABC/P", "JA1ABC/2"),
+            ("K1ABC/R", "JA1ABC/2"),
+        ] {
+            let ctx = ApContext::new(mine, his, ApStage::Rogers, 1500.0, 0.0)
+                .unwrap_or_else(|| panic!("{mine} {his}: no context"));
+            for (pass, text) in [
+                (5u8, alloc::format!("{mine} <{his}> -10")),
+                (8, alloc::format!("{mine} <{his}> -10")),
+                (8, alloc::format!("{mine} <{his}> R-12")),
+                (9, alloc::format!("<{mine}> {his} RRR")),
+                (10, alloc::format!("<{mine}> {his} RR73")),
+                (11, alloc::format!("<{mine}> {his} 73")),
+            ] {
+                let packed = pack77_message(&text, &Pack77Options::new());
+                // pass 5 locks MyCall alone: it needs the message's first call to pack, not the message
+                let lock = ctx.lock(pass);
+                let Ok(p) = packed else {
+                    assert!(
+                        pass == 5 || lock.is_none(),
+                        "{text}: cannot be sent, yet pass {pass} has a lock"
+                    );
+                    continue;
+                };
+                let lock = lock.unwrap_or_else(|| panic!("{text}: pass {pass} has no lock"));
+                for i in 0..77 {
+                    if lock.mask[i] {
+                        assert_eq!(
+                            lock.value[i],
+                            p.bits[i] == 1,
+                            "{text} (pass {pass}): bit {i}"
+                        );
+                    }
+                }
+                let want = [(5u8, 32usize), (8, 61), (9, 77), (10, 77), (11, 77)];
+                assert_eq!(
+                    lock.locked,
+                    want.iter().find(|w| w.0 == pass).unwrap().1,
+                    "{text}: locked count"
                 );
             }
         }
