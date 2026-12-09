@@ -120,6 +120,13 @@ measure it; not planned until a QSO-completion figure needs it.
 ### Order
 A1-A4 -> B1 -> B2 (board) -> B3 -> B4 -> B5; C at the next minor's window; D with B1.
 
+### Test design (2026-12-09)
+What is asserted where: bit identity (`ApContext::lock` = `ApHint::build_bits` = `pack77_message`) on the host, tier A; recall and the noise-only ceiling on the host, f32 (`cells_ap.rs`) and in the board's build (`fixed-point`, `hosttest/embedded-host/tests/embedded_ap.rs`, standard and `/P`);
+the QSO machines and the operator's status on the host (`hosttest/mfsk-app-shared`, `apps/portable/tests/qso.rs`). A board run only for what the host cannot measure: time, stack, heap, the radio path.
+`/P` changes none of those (the same 32 / 61 / 77 locked bits and passes): Pico `flash.sh tsic`, `PICO_QSO` `JA1ABC/P` against `K1JT`, the injected reply decodes in both, 12 decodes, times within 1 %; no CoreS3 run.
+A board measurement is due for step 3.2 (the hashed call's integers in `ApContext`) and step 4 (pass 5's time per candidate on `fixed-point`).
+**`/R` has no recall test, by design**: `ft8b.f90`'s post-CRC filter (`wsjtx_quirky`, `process_candidates.rs`) drops every message with a `/R` piece outside the contests, so a `/R` reply is not decoded with or without the context (measured: 0 of 20 at -5 dB without it). The lock is bit-identical (`a_suffixed_call_locks_what_pack77_sends`); it only matters in a contest.
+
 ## 5. Not done (as of this note)
 - A board: no flash, no captured log (`embedded-poc/CLAUDE.md`); no embedded crate built for this change (the `ApContext` API is unchanged).
 - The fixed-point numeric path (section 2): the cells tests above run f32.

@@ -206,6 +206,30 @@ fn engaged_as(me: &str) -> bool {
     engaged
 }
 
+/// The operator is told when the rung is off (#792 step 2): a `/P` MyCall beside a `/R` partner holds in no type 1 or 2 message, so `ApContext::new` is `None`; the status
+/// (`state.json`'s `qso.ap`) says `off` while the partner is being called and `on` for a context that exists. **Fails if** the rung goes off silently again.
+#[test]
+fn the_status_says_when_the_ap_rung_is_off() {
+    use mfsk_app_shared_hosttest::web_ui::ApRung;
+    let rung = |me: &str, partner: &str| {
+        let mut e = engine(Far::silent(), -10.0);
+        send(&mut e, &format!("me {me} PM95"));
+        send(&mut e, &format!("sim CQ {partner} FN31"));
+        send(&mut e, &format!("call {partner}"));
+        send(&mut e, "arm 40");
+        let mut seen = Vec::new();
+        for i in 0..6 {
+            e.step_slot((START + 15 * i) * 1000);
+            seen.push(e.session.snapshot().ap);
+        }
+        seen
+    };
+    assert!(rung("JL1NIE/P", "W1AW").contains(&ApRung::On));
+    let off = rung("JL1NIE/P", "W1AW/R");
+    assert!(off.contains(&ApRung::Off), "{off:?}");
+    assert!(!off.contains(&ApRung::On), "{off:?}");
+}
+
 /// What the AP buys, measured: the same eight noise seeds at -20 dB (2500 Hz), a standard call, our CQ answered by a station that calls, runs its report and signs off. With the
 /// partner's context the decoder finds more of the far station's messages than without. Measured 2026-12-08: 27 / 21 over twelve seeds (here eight, fewer to keep the run short).
 #[test]
