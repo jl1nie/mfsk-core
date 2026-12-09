@@ -127,6 +127,11 @@ the QSO machines and the operator's status on the host (`hosttest/mfsk-app-share
 A board measurement is due for step 3.2 (the hashed call's integers in `ApContext`) and step 4 (pass 5's time per candidate on `fixed-point`).
 **`/R` has no recall test, by design**: `ft8b.f90`'s post-CRC filter (`wsjtx_quirky`, `process_candidates.rs`) drops every message with a `/R` piece outside the contests, so a `/R` reply is not decoded with or without the context (measured: 0 of 20 at -5 dB without it). The lock is bit-identical (`a_suffixed_call_locks_what_pack77_sends`); it only matters in a contest.
 
+### Step 3.1 as built (2026-12-09)
+Scope decided with the user: Japan uses `/digit`, so both directions are needed (our call hashed; theirs hashed); **both** hashed cannot carry a report (`packjt77_grammar.f90:877-912`, matched by our codec), out of scope.
+Done on the host: forms in `TxMsg::fields` (`hosttest/mfsk-app-shared/tests/hashed_calls.rs`, pinned against WSJT-X's `genStdMsgs` and the codec's types), `me` / `cq`, the stream worker's hash table (`apps/serve`), closed loops both ways (`apps/portable/tests/qso.rs`).
+**Open**: the Pico's `ft8.rs` decoder table must be told the operator's call (a cross-core hand-off from `qso::command`), then a board run; the CoreS3's activator (`qso_activator.rs`, a constant `MY_CALL`) has no `/digit` path.
+
 ## 5. Not done (as of this note)
 - A board: no flash, no captured log (`embedded-poc/CLAUDE.md`); no embedded crate built for this change (the `ApContext` API is unchanged).
 - The fixed-point numeric path (section 2): the cells tests above run f32.
