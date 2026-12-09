@@ -275,7 +275,10 @@ for k in "${want[@]}"; do
         export MFSK_JT65_CHASE_SWEEP_SUMMARY_CSV="$CSV_DIR/jt65_chase.csv"
         ;;
       jt9_sweep:) export MFSK_JT9_SWEEP_SUMMARY_CSV="$CSV_DIR/jt9.csv" ;;
-      q65_sim_sweep:) export MFSK_Q65_SWEEP_SUMMARY_CSV="$CSV_DIR/q65.csv" ;;
+      q65_sim_sweep:)
+        export MFSK_Q65_SWEEP_SUMMARY_CSV="$CSV_DIR/q65.csv"
+        export MFSK_Q65_FADING_SUMMARY_CSV="$CSV_DIR/q65_fading.csv"
+        ;;
       msk144_snr_sweep:) export MFSK_MSK144_SWEEP_SUMMARY_CSV="$CSV_DIR/msk144.csv" ;;
       jtty_sweep:jtty_snr_sweep) export MFSK_JTTY_SWEEP_CSV="$CSV_DIR/jtty.csv" ;;
       ft8_busy_sweep:ft8_busy_sweep) export MFSK_FT8_BUSY_CSV="$CSV_DIR/ft8_busy.csv" ;;

@@ -57,7 +57,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-UPSTREAM_TAG = "v3.2.0-rc1"
+UPSTREAM_TAG = os.environ.get("MFSK_UPSTREAM_TAG", "v3.2.0-rc1")
 
 
 def _load(name, file):
@@ -237,7 +237,9 @@ def read_rows(path, t, crate=False):
             *g, _mode, snr, trial = k
             for name, parts in t["crate_modes"].items():
                 hit = any(rows.get(tuple(g) + (p, snr, trial), (0, None))[0] for p in parts)
-                combined[tuple(g) + (name, snr, trial)] = (int(hit), None)
+                # the unexpected decodes: the crate's last named row carries them (`cq` counts all, `plain` those without AP)
+                extra = rows.get(tuple(g) + (parts[-1], snr, trial), (0, None))[1]
+                combined[tuple(g) + (name, snr, trial)] = (int(hit), extra)
         rows = combined
     return rows
 
