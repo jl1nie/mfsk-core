@@ -77,11 +77,50 @@ Either needs its own noise-only guard (a 32-bit lock band-wide: the blind-CQ run
 ### Not in scope
 FEC-less list matching (`ft8svar`), callsign databases, Fox / Hound (#463). FT4 has no QSO AP on the boards (`apps/portable` `slot_open`).
 
-## 4. Order and acceptance
-1 (done here, host) -> 2 -> board run of 1 -> 3.1 -> 3.2 -> 4 (measure, then choose). Acceptance per #792: a board run (CoreS3, Pico)
-with a `/P` MyCall decodes a partner's reply below what the blind passes give, with 0 phantoms in N noise-only slots.
+## 4. Plan (2026-12-09)
 
-## 5. Not done
+Status: step 1 done on `feat/ap-messages` (#793, `15e12e4`); the `ApHint` narrowing that #793's review asked for is its first step
+(`ab6115c`: `ApCall` shared by `ApHint` and `ApContext`, `try_with_call1` / `try_with_call2` / `try_with_report`, `has_info()` false
+for a hint that locks nothing, `with_message` crate-internal). Both passed the merge gate (tiers A+B) in the pre-push hook.
+
+### A. Close #793 (library, host)
+1. **FT4 / FST4 reach** (review finding 1): `qso_hint` is shared with `ApTable::Ft4Fst4`, so a `/P` or `/1` MyCall reaches FT4 / FST4
+   too, with no guard there. Decide: keep the old rule for `Ft4Fst4`, or add their noise-only guard. Default if nobody decides: the old
+   rule (the evidence is FT8's only).
+2. **Precision at size**: `ft8_ap_noise_slots_measure` (3 000 slots) with the QSO context's `/P` and `/1` MyCall; the CI guard has 24
+   slots a label, which cannot see a small rate.
+3. The PR description: the two commits above, and what is not done.
+4. Acceptance: tiers A+B green, the 3 000-slot figure in the CHANGELOG, `scripts/semver-check.sh` (the new items are additive).
+
+### B. Boards (#792)
+1. **Step 2, the rung off is said** (section 3): `QsoStatus.ap` and one log line per QSO; `hosttest/mfsk-app-shared`.
+2. **Step 1 on a board**: CoreS3 and Pico, a `/P` MyCall, flashed and a log captured (`embedded-poc/scripts/flash-monitor.sh`):
+   the partner's reply decoded below the blind passes, 0 phantoms in N noise-only slots, on the shipped `fixed-point` path. This is
+   #792's acceptance. Before it: `scripts/verify.sh` (the embedded crates compile `ap_context.rs`; host CI does not build them).
+3. **Step 3.1, `/digit` in the QSO machines** (`activator.rs`, `hunter.rs`, `session.rs`): type 4 `CQ JA1ABC/2`, type 1
+   `K1ABC <JA1ABC/2> -10`, type 4 `<K1ABC> JA1ABC/2 RR73`, as WSJT-X sends them; `me JA1ABC/2` accepted. Host tests and a closed
+   loop in `apps/portable` first.
+4. **Step 3.2, `ApCall::Hashed`**: the `h22` / `c58` / `h12` integers in `ApContext`, the passes of `ApHint::hashed_passes`, bit for
+   bit; a byte-wise `ihashcall` so `new` does not allocate; a two-entry resolver (MyCall, DxCall) for `<...>` in the rows. Guards as
+   for `/P` (`cells_ap.rs`), then a board run.
+5. **Step 4, the first reply to a CQ**: measure first, choose after. (a) the share of replies within 50 Hz of the CQ's frequency, from
+   real `ALL.TXT`; (b) the per-candidate time of pass 5 on `fixed-point` on the CoreS3, against `FT8_REPLY_TIMELINE.md`'s margin.
+   Then the bounded form, with a band-wide 32-bit noise-only guard (`cells_blind_cq.rs` the model).
+
+### C. Next minor (API)
+1. `ApHint`'s `pub` fields private, getters; `mfsk-ffi` (`ap_call1` .. `ap_report`), Kotlin and Swift with it.
+2. A non-standard **second** call locks: `CQ <call>` (type 4) and `??? DxCall RR73` (the skimmer hunting `JA1ABC/1`), which is what
+   `with_message` was the only way to; then `with_message` stays internal for good.
+
+### D. The hunter's side (operator, not code)
+A hunter's WSJT-X has no QSO AP on a `/P` or `/digit` activator's messages (section 1). The page / display says so where the call is
+set (`me`), and recommends a standard call where the licence allows. A simulated far station that decodes as WSJT-X does would
+measure it; not planned until a QSO-completion figure needs it.
+
+### Order
+A1-A4 -> B1 -> B2 (board) -> B3 -> B4 -> B5; C at the next minor's window; D with B1.
+
+## 5. Not done (as of this note)
 - A board: no flash, no captured log (`embedded-poc/CLAUDE.md`); no embedded crate built for this change (the `ApContext` API is unchanged).
 - The fixed-point numeric path (section 2): the cells tests above run f32.
 - Tier C; the hunter's side in simulation (section 1 is from reading the Fortran, not a run).
