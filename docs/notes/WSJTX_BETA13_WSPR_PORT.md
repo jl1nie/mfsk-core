@@ -25,7 +25,14 @@
   Not covered: options and recordings outside those 28 cases; a bit-exact claim about the OSD rests on them.
 - **Not exercised by any decode-level fixture:** the frequency refinement. The `fade` case decodes the same with and without it; the oracle (above) is the only bit-exact guard, and the tier C sweep is the measurement.
 
-## Not measured, owed
+## Tier C (2026-12-09) and what is still not measured
 
-Tier C WSPR (`scripts/run-sensitivity-sweeps.sh wspr`, run on the other machine): the refinement should help the fading trial under a frequency error and can add unexpected decodes on noise.
-`embedded-poc` WSPR boards run `fading_bit_metrics`: not flashed.
+Ryzen 7 3700X, `main` (cc2542d5) and this branch (c97e307f) back to back, `wsprd` built from v3.3.0-beta13 (Qt 5 build), the 260-file `wspr_sweep` corpus, `scripts/upstream-baseline.py` `wspr/t1` (regenerated on this corpus):
+
+- AWGN 50% crossing: -31.62 dB (`main`), -31.67 dB (this branch); the -31 dB cell 15/20 and 16/20. Against `wsprd`: no file it decodes that the crate misses, in either build; 1 phantom trial in the sweep in `main`, this branch and `wsprd` alike.
+- Noise only: 2 000 slots (`wsprsim` at -80 dB, one corpus for every run): 0 decodes in `main`, this branch and `wsprd` (the same binary decodes `wspr_awgn_m20_01.wav`, so the run is live). That bounds the false-decode rate per slot at about 0.15% or lower (rule of three, 95%); a small rise would not show.
+
+Not measured:
+
+- Sensitivity and phantoms **under fading**, where the refinement acts. `wsprsimf.f90` applies `watterson` only to the `*.c2` output, so the WAV files of a fading run are byte for byte the same at `fspread` 0 and 2 Hz; upstream's own simulator does not fade WAV output either, so no upstream-side figure exists. The simulator was not patched. The guard is the bit-for-bit comparison with the C above.
+- Decode time. `embedded-poc` WSPR boards run `fading_bit_metrics`: not flashed.
