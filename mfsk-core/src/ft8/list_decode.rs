@@ -10,7 +10,8 @@
 //!   pair could send next and pick the one closest to the received LLRs at that
 //!   message's frequency and DT. Reported as `iaptype = 7`.
 //! - **a8** (`ft8_a8d.f90`, `ft8_decode.f90:287-305`; `getmsg` of `ft8_a7.f90`;
-//!   candidates 207-411 and `stdcall_suffix` from v3.3.0-beta4, `015b48945`). With MyCall, HisCall and
+//!   candidates 207-411 and `stdcall_suffix` from v3.3.0-beta4, `015b48945`; 209-211 for a nonstandard
+//!   MyCall and the skip of a candidate that does not encode from v3.3.0-beta13, `b01a9cbc2`, `c5d9cd941`). With MyCall, HisCall and
 //!   HisGrid given, correlate the waveforms of the messages of that QSO against
 //!   the received signal near the QSO frequency (`nfqso`), and keep the best fit
 //!   if it passes three quality tests. Reported as `iaptype = 8`.
@@ -67,7 +68,7 @@ const MAXDEC: usize = 200;
 /// Messages tried per call-sign pair (`MAXMSG` in `ft8_a7d`, `NMSGS` in `ft8_a8d`).
 const NMSGS: usize = 206;
 /// `ft8_a8d`'s run length for a `/R` or `/P` DX call when MyCall is standard too (v3.3.0-beta4;
-/// 207 when it is not).
+/// 211 when it is not, since v3.3.0-beta13: 207 before).
 const NMSGS_SUFFIX: usize = 411;
 
 // ────────────────────────────────────────────────────────────────────
@@ -207,13 +208,13 @@ fn a7_message(i: usize, call_1: &str, call_2: &str, grid4: &str) -> Option<[u8; 
     }
 }
 
-/// How many candidates `ft8_a8d` runs for MyCall and DxCall (`nrun`, `ft8_a8d.f90`, v3.3.0-beta4):
-/// [`NMSGS`]; 207 when DxCall is a standard call with a `/R` or `/P` suffix; 411 when MyCall is
+/// How many candidates `ft8_a8d` runs for MyCall and DxCall (`nrun`, `ft8_a8d.f90`, v3.3.0-beta13):
+/// [`NMSGS`]; 211 when DxCall is a standard call with a `/R` or `/P` suffix; 411 when MyCall is
 /// standard (suffix allowed) as well.
 fn a8_run_count(mycall: &str, dxcall: &str) -> usize {
     let mut nrun = NMSGS;
     if is_standard_callsign(dxcall) && has_rp_suffix(dxcall) {
-        nrun = 207;
+        nrun = 211;
         if is_standard_callsign(mycall) {
             nrun = NMSGS_SUFFIX;
         }
@@ -221,7 +222,7 @@ fn a8_run_count(mycall: &str, dxcall: &str) -> usize {
     nrun
 }
 
-/// `getmsg` (`ft8_a7.f90:380-460`, v3.3.0-beta4): a8's message `i` for MyCall and HisCall.
+/// `getmsg` (`ft8_a7.f90:380-460`, v3.3.0-beta13): a8's message `i` for MyCall and HisCall.
 /// `None` for a report beyond +-30 dB (`getmsg` returns an empty message there), and for the
 /// candidates 207-411 that `getmsg` leaves blank.
 fn a8_message(i: usize, mycall: &str, hiscall: &str, hisgrid: &str) -> Option<[u8; 77]> {
@@ -230,9 +231,10 @@ fn a8_message(i: usize, mycall: &str, hiscall: &str, hisgrid: &str) -> Option<[u
     let my_std = is_standard_callsign(mycall);
     let his_std = is_standard_callsign(hiscall);
     // Candidates 207-411 keep what the former nonstandard-call path produced for a /R or /P
-    // station: a CQ without a grid (207); when MyCall is standard, <MyCall> HisCall with
-    // nothing, RRR, RR73 or 73 (208-211) and MyCall <HisCall> with a report or R-report
-    // (212-411, the same sequence as 7-206). Blank for every other call.
+    // station: a CQ without a grid (207); <MyCall> HisCall with nothing, RRR, RR73 or 73
+    // (208-211; only RRR, RR73 and 73 when MyCall is nonstandard) and, when MyCall is standard,
+    // MyCall <HisCall> with a report or R-report (212-411, the same sequence as 7-206).
+    // Blank for every other call.
     if i >= 207 {
         if !(his_std && has_rp_suffix(hiscall)) {
             return None;
@@ -240,7 +242,7 @@ fn a8_message(i: usize, mycall: &str, hiscall: &str, hisgrid: &str) -> Option<[u
         let (mycall, hiscall) = (mycall.trim(), hiscall.trim());
         let text = match i {
             207 => alloc::format!("CQ {hiscall}"),
-            208..=211 if my_std => {
+            208..=211 if my_std || i >= 209 => {
                 let tail = ["", "RRR", "RR73", "73"][i - 208];
                 alloc::format!("<{mycall}> {hiscall} {tail}")
             }
@@ -257,8 +259,10 @@ fn a8_message(i: usize, mycall: &str, hiscall: &str, hisgrid: &str) -> Option<[u
         // Packed as `genft8` packs the text: `<MyCall> HisCall RR73` is a Type 4 message (a
         // suffixed call cannot sit next to a hash in Type 1), `MyCall <HisCall> -10` a Type 1
         // message with the 22-bit hash.
+        // `ft8_a8d` skips "bad message, or a message that fell back to free text".
         return pack77_message(text.trim_end(), &Pack77Options::new())
             .ok()
+            .filter(|p| !(p.i3 == 0 && p.n3 == 0))
             .map(|p| p.bits);
     }
     let (mut p1, mut p2) = (
@@ -938,7 +942,7 @@ mod tests {
         assert_eq!(a8_run_count("JA1ABC", "K1ABC/R"), 411);
         assert_eq!(a8_run_count("JA1ABC/P", "K1ABC/P"), 411);
         assert_eq!(a8_run_count("JA1ABC", "K1ABC"), 206);
-        assert_eq!(a8_run_count("PJ4/K1ABC", "K1ABC/P"), 207);
+        assert_eq!(a8_run_count("PJ4/K1ABC", "K1ABC/P"), 211);
         assert_eq!(a8_run_count("JA1ABC", "PJ4/K1ABC"), 206);
         // `/R` alone is not longer than 3 characters.
         assert_eq!(a8_run_count("JA1ABC", "A/R"), 206);
@@ -1019,12 +1023,21 @@ mod tests {
         );
         assert!(a8_message(7 + 205 + 2 * 81, "JA1ABC", "K1ABC/R", "").is_none()); // +31 dB
         assert_eq!(a8_text(207, "JA1ABC", "K1ABC"), None);
-        // MyCall not standard: only the CQ (and not for a plain DX call).
+        // MyCall not standard: the CQ and RRR, RR73, 73 of `<MyCall> HisCall` (not 208, and not
+        // for a plain DX call).
         assert_eq!(
             a8_text(207, "PJ4/K1ABC", "K1ABC/P").as_deref(),
             Some("CQ K1ABC/P")
         );
         assert_eq!(a8_text(208, "PJ4/K1ABC", "K1ABC/P"), None);
+        for (i, back) in [(209, "RRR"), (210, "RR73"), (211, "73")] {
+            assert_eq!(
+                a8_text(i, "PJ4/K1ABC", "K1ABC/P").as_deref(),
+                Some(&*alloc::format!("<...> K1ABC/P {back}")),
+                "candidate {i}"
+            );
+        }
+        assert_eq!(a8_text(209, "PJ4/K1ABC", "K1ABC"), None);
         assert_eq!(a8_text(300, "PJ4/K1ABC", "K1ABC/P"), None);
     }
 
