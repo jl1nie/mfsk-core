@@ -25,7 +25,19 @@ use mfsk_core::ft8::decode_block::{
     SnrBaseline, SnrBaselineAccum, candidate_ready, gain_shift_for_peak, merge_cells_parts,
     same_place, search_cells, search_cells_after, sic_passes_with_known, sic_signal_capacity,
 };
-use mfsk_core::msg::wsjt77::unpack77;
+use mfsk_core::msg::CallsignHashTable;
+use mfsk_core::msg::wsjt77::unpack77_learn;
+
+thread_local! {
+    /// The worker's callsign hash table: what resolves a `<CALL>` in a decoded message (`<JL1NIE/1> W1AW -10` reads `<...> W1AW -10` without the call). Seeded by
+    /// [`Stream::learn`] with the operator's own call, and it learns every call a decode names in full. Only the worker thread decodes, so it is the worker's.
+    static HASHES: std::cell::RefCell<CallsignHashTable> = std::cell::RefCell::new(CallsignHashTable::new());
+}
+
+/// The message text of `msg77`, hashes resolved from what this worker has learned and the calls it names learned for the next one.
+fn unpack_text(msg77: &[u8]) -> Option<String> {
+    HASHES.with(|h| unpack77_learn(msg77, &mut h.borrow_mut()))
+}
 
 /// The row at which the early emit runs: the library's ([`mfsk_core::ft8::decode_block::EMIT_ROWS`], the boards').
 pub use mfsk_core::ft8::decode_block::EMIT_ROWS;
@@ -57,6 +69,8 @@ enum Cmd {
         qso: Option<ApContext>,
     },
     Feed(Vec<i16>),
+    /// Teach the worker's hash table a call (the operator's own).
+    Learn(String),
     Emit,
     Sic {
         staged: bool,
@@ -105,6 +119,11 @@ impl Stream {
     /// the partner's reply (FT8: `CellsWorker::set_ap_context` for the slot's rounds, and `decode_partner` after `slot_sic` and `slot_finish`).
     pub fn open(&mut self, peak: i32, ft4: bool, ap: bool, qso: Option<ApContext>) -> Reply {
         self.call(Cmd::Open { peak, ft4, ap, qso })
+    }
+
+    /// Teach the decoder a callsign so a `<CALL>` hash that names it resolves in the decodes: the operator's own call, when it is one a message carries as a hash (`/digit`, compound).
+    pub fn learn(&mut self, call: &str) -> Reply {
+        self.call(Cmd::Learn(call.to_string()))
     }
 
     /// The next chunk of 8 kHz audio.
@@ -169,7 +188,7 @@ fn partner_pass(
 }
 
 fn text(f: &Found) -> String {
-    unpack77(f.res.message77())
+    unpack_text(f.res.message77())
         .map(|m| m.split_whitespace().collect::<Vec<_>>().join(" "))
         .unwrap_or_default()
 }
@@ -227,6 +246,15 @@ fn worker(cmd_rx: Receiver<Cmd>, reply_tx: Sender<Reply>) {
         let t = Instant::now();
         let reply: Reply = match cmd {
             Cmd::Quit => break,
+            Cmd::Learn(call) => {
+                HASHES.with(|h| h.borrow_mut().insert(&call));
+                Ok(Step {
+                    rows: Vec::new(),
+                    elapsed_ms: 0.0,
+                    filled_rows: 0,
+                    partner: None,
+                })
+            }
             Cmd::Open {
                 peak, ft4: true, ..
             } => {
@@ -399,7 +427,7 @@ fn step(
                 },
             );
             for r in &results {
-                let msg = unpack77(r.message77())
+                let msg = unpack_text(r.message77())
                     .map(|m| m.split_whitespace().collect::<Vec<_>>().join(" "))
                     .unwrap_or_default();
                 if s.told.insert(msg.clone()) {
@@ -473,7 +501,7 @@ fn step(
             ));
             // a fresh producer is left behind: the next slot is opened anew
         }
-        Cmd::Open { .. } | Cmd::Quit => unreachable!("handled by the caller"),
+        Cmd::Open { .. } | Cmd::Quit | Cmd::Learn(_) => unreachable!("handled by the caller"),
     }
     Ok(Step {
         rows,
@@ -546,7 +574,7 @@ impl Ft4Slot {
         let snr = snr_profile_at(a, Ft4Rate::Hz8000);
         for c in cands {
             if let Some(r) = self.worker.decode_candidate(a, c, snr.as_ref()) {
-                let msg = unpack77(r.message77())
+                let msg = unpack_text(r.message77())
                     .map(|m| m.split_whitespace().collect::<Vec<_>>().join(" "))
                     .unwrap_or_default();
                 if self.told.insert(msg.clone()) {
@@ -632,7 +660,7 @@ fn step4(s: &mut Ft4Slot, cmd: Cmd) -> Reply {
                 s.sic_pass("tail", &mut rows);
             }
         }
-        Cmd::Open { .. } | Cmd::Quit => unreachable!("handled by the caller"),
+        Cmd::Open { .. } | Cmd::Quit | Cmd::Learn(_) => unreachable!("handled by the caller"),
     }
     Ok(Step {
         rows,

@@ -285,6 +285,13 @@ impl Engine {
         let period_ms = self.proto.timing().period_ms;
         let r = match self.session.command(line, now_ms, packs) {
             Some(Ok(effect)) => {
+                // a call the messages carry as a hash (`/digit`) is a `<CALL>` in the partner's replies: the decoder resolves it only if it was told
+                if line.trim_start().starts_with("me ")
+                    && let Some(call) = line.split_whitespace().nth(1)
+                    && mfsk_app_shared_hosttest::activator::needs_hash(call)
+                {
+                    let _ = self.stream.learn(&call.to_ascii_uppercase());
+                }
                 if matches!(effect, Effect::Abort | Effect::Stop) {
                     // no frame waits, and the one on the air (if any) is dropped
                     self.frame = None;
