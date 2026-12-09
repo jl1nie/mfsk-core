@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! `msg::wspr::pack_message` against WSJT-X v3.3.0-beta11's own `wspr_pack_message` (tier A: bit-exact parity on a
-//! vendored fixture; a missing fixture is a failure; #767 B3).
+//! `msg::wspr::pack_message` against WSJT-X v3.3.0-beta13's own `wspr_pack_message` (tier A: bit-exact parity on a
+//! vendored fixture; a missing fixture is a failure; #767 B3; #786: beta13 upper-cases the call field first, `76207a835`).
 //!
-//! `tests/fixtures/wspr_pack_beta11.tsv` is made by `scripts/wspr/gen_cases_c.sh` from `scripts/wspr/wspr_pack_c_oracle.c`, which calls
-//! beta11's `lib/wsprd/wspr_pack.c` (built from the tag's `git archive` by `scripts/wspr/build_pack_c_oracle.sh`) on the 2 226 messages of
-//! `scripts/wspr/corpus.py`. Each row records what upstream does with one message: packs it (`ok`, with `ntype` and the 50 bits) or refuses it
+//! `tests/fixtures/wspr_pack_beta13.tsv` is made by `scripts/wspr/gen_cases_c.sh` from `scripts/wspr/wspr_pack_c_oracle.c`, which calls
+//! beta13's `lib/wsprd/wspr_pack.c` (built from the tag's `git archive` by `scripts/wspr/build_pack_c_oracle.sh`) on the messages of
+//! `scripts/wspr/corpus.py` (`messages_beta13()`: the 2 226 of `messages()` and lower-case spellings of the call). Each row records what upstream does with one message: packs it (`ok`, with `ntype` and the 50 bits) or refuses it
 //! (`reject`). Since `f28bd7b43` there is one packer, which refuses a malformed message: the Fortran aborts and the reads of uninitialised
 //! memory of rc1's `wqencode` (215 + 66 of these messages) are gone, and so are the 292 messages rc1 packed that beta11 refuses.
 
@@ -39,9 +39,9 @@ fn unescape(s: &str) -> String {
 fn fixture_text() -> String {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/wspr_pack_beta11.tsv"
+        "/tests/fixtures/wspr_pack_beta13.tsv"
     );
-    std::fs::read_to_string(path).expect("tests/fixtures/wspr_pack_beta11.tsv is vendored")
+    std::fs::read_to_string(path).expect("tests/fixtures/wspr_pack_beta13.tsv is vendored")
 }
 
 fn rows() -> Vec<Row> {
@@ -71,7 +71,7 @@ fn fixture_is_the_one_documented() {
     let text = fixture_text();
     let header: Vec<&str> = text.lines().take_while(|l| l.starts_with('#')).collect();
     assert!(
-        header[0].contains("v3.3.0-beta11 (d3603460ce6b92aa5e7c4968caf6ab897572f129)"),
+        header[0].contains("v3.3.0-beta13 (4f5ace673a93a90f91bd1cafe03e2eca001e1cb0)"),
         "{}",
         header[0]
     );
@@ -121,15 +121,15 @@ fn pack_message_matches_wspr_pack_message() {
     );
 }
 
-/// The `wsprd` oracle's answer (`tests/fixtures/wsprd_unpack_beta11.tsv`, see `tests/wsprd_unpack.rs`)
+/// The `wsprd` oracle's answer (`tests/fixtures/wsprd_unpack_beta13.tsv`, see `tests/wsprd_unpack.rs`)
 /// for a payload with an empty hash table: `Some(text)`, or `None` when `wsprd` prints nothing.
 fn wsprd_prints(bits: &str) -> Option<String> {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/wsprd_unpack_beta11.tsv"
+        "/tests/fixtures/wsprd_unpack_beta13.tsv"
     );
     let text =
-        std::fs::read_to_string(path).expect("tests/fixtures/wsprd_unpack_beta11.tsv is vendored");
+        std::fs::read_to_string(path).expect("tests/fixtures/wsprd_unpack_beta13.tsv is vendored");
     let line = text
         .lines()
         .filter(|l| !l.starts_with('#'))

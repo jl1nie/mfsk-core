@@ -97,3 +97,19 @@ def messages():
         n = rnd.choice([1, 2, 3, 3, 3, 4, 5])
         add((" " * rnd.choice([1, 1, 1, 2])).join(rnd.choice(toks) for _ in range(n)))
     return cases
+
+
+def messages_beta13():
+    """`messages()` and what v3.3.0-beta13's `wspr_pack_message` (76207a835) answers differently: the call field is upper-cased before the message type is chosen, so a
+    lower-case call hashes (`<k1abc>`), takes a compound prefix or suffix (`pj4/k1abc`, `k1abc/p`) and is packed like its upper-case spelling. Only the call is folded (not the grid). Not in
+    `messages()`: `gen_cases.sh`'s rc1 fixture is made from that list and must stay reproducible."""
+    cases = messages()
+    seen = set(cases)
+    for m in ["<k1abc> FN42LX 37", "<K1abc> fn42lx 37", "<pj4/k1abc> FN42 37", "<pj4/k1abc> fn42ab 30", "<k1abc> FN42LX 0", "<ja1abc> PM95TL 17",
+              "<k1-bc> FN42LX 37", "<k1abc/p> FN42LX 37",
+              "k1abc fn42 37", "k1abc FN42 37", "Ja1abc PM95 30", "pj4/k1abc 37", "Pj4/K1abc 37", "pj4/k1abc 3", "k1abc/p 37", "k1abc/7 37", "k1abc/pp 37", "ja1abc/26 37",
+              "3da0xy FN42 37", "3xa1ab FN42 37", "3x1abc FN42 37", "k1 FN42 37", "kh6/k1abc 20", "123/k1abc 20", "abcd/k1abc 20", "a/k1abc 20"]:
+        if m not in seen:
+            seen.add(m)
+            cases.append(m)
+    return cases
