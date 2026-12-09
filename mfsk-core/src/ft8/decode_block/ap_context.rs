@@ -17,7 +17,26 @@
 //!
 //! The lock bits are *derived* from `msg::ap::ApHint::build_bits` by test, not shared with it: that function allocates (`Vec`), this one is `Copy` and fixed-size for a board.
 
-use crate::msg::wsjt77::pack28;
+use crate::msg::wsjt77::{has_rp_suffix, pack28};
+
+/// A trailing `/R` or `/P` on a call: in a type 1 (`/R`) or type 2 (`/P`) message it is the flag bit after the call's 28 bits and the message type, not part of the 28 bits
+/// (`pack77`'s `stdcall_suffix`; `msg::ap::ApHint::build_bits` locks it the same way).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Suffix {
+    None,
+    R,
+    P,
+}
+
+/// `call` without its `/R` or `/P` (one, on a call longer than 3 characters: [`has_rp_suffix`]), and which it was.
+fn split_suffix(call: &str) -> (&str, Suffix) {
+    let c = call.trim();
+    if has_rp_suffix(c) {
+        let (base, tail) = c.split_at(c.len() - 2);
+        return (base, if tail == "/R" { Suffix::R } else { Suffix::P });
+    }
+    (c, Suffix::None)
+}
 
 /// Codeword length (`Ldpc174_91Params::N`).
 const N: usize = 174;
@@ -91,6 +110,9 @@ pub struct ApContext {
     my: u32,
     /// `pack28` of the partner's call.
     his: u32,
+    /// The `/R` or `/P` of each call (operator's, partner's): the flag bit after its 28 bits and the message type.
+    my_sfx: Suffix,
+    his_sfx: Suffix,
     stage: ApStage,
     /// The partner's frequency, Hz, as `f32::to_bits` (so the context is `Eq`).
     freq_bits: u32,
@@ -141,8 +163,11 @@ impl ApContext {
     pub const WINDOW_DT_S: f32 = 0.4;
 
     /// The context of a QSO with `his_call` (the operator's own call `my_call`) in `stage`, the partner last heard at `freq_hz` and `dt_sec` (a decode's `freq_hz` and `dt_sec`). `None` if
-    /// either call is not a standard one `pack28` can lock (a hashed or compound call has no fixed 28 bits) or is one of the tokens `CQ`, `DE`, `QRZ` (which `pack28` also packs, but which
-    /// are no station's call). Mind the order: the **operator's call first, the partner's second**, then the frequency, then the DT.
+    /// either call is not a standard one `pack28` can lock, with or without one `/R` or `/P` (a `/1`, a compound or a hashed call has no fixed 28 bits), is one of the tokens `CQ`, `DE`,
+    /// `QRZ` (which `pack28` also packs, but which are no station's call), or the two carry different suffixes (`/R` on one and `/P` on the other: no type 1 or 2 message holds
+    /// both, so there is nothing to lock). A `/P` (`JA1ABC/P`, the usual call on a SOTA / POTA summit) is the flag bit and i3 = 010; a divergence from WSJT-X's standard decoder,
+    /// which counts a suffixed MyCall as non-standard and skips AP types 2.. for it (`ft8apset.f90`, `ft8b.f90:296`); the multithreaded decoder builds the template
+    /// (`ft8apsetvar.f90`). Mind the order: the **operator's call first, the partner's second**, then the frequency, then the DT.
     pub fn new(
         my_call: &str,
         his_call: &str,
@@ -158,9 +183,18 @@ impl ApContext {
         if is_token(my_call) || is_token(his_call) {
             return None;
         }
+        let ((my, my_sfx), (his, his_sfx)) = (split_suffix(my_call), split_suffix(his_call));
+        if matches!(
+            (my_sfx, his_sfx),
+            (Suffix::R, Suffix::P) | (Suffix::P, Suffix::R)
+        ) {
+            return None;
+        }
         Some(Self {
-            my: pack28(my_call)?,
-            his: pack28(his_call)?,
+            my: pack28(my)?,
+            his: pack28(his)?,
+            my_sfx,
+            his_sfx,
             stage,
             freq_bits: freq_hz.to_bits(),
             dt_bits: dt_sec.to_bits(),
@@ -218,22 +252,29 @@ impl ApContext {
     pub fn lock(&self, pass: u8) -> Option<ApLock> {
         let mut mask = [false; N];
         let mut value = [false; N];
-        let call = |mask: &mut [bool; N], value: &mut [bool; N], n28: u32, start: usize| {
-            for i in 0..28 {
-                mask[start + i] = true;
-                value[start + i] = (n28 >> (27 - i)) & 1 == 1;
+        let call =
+            |mask: &mut [bool; N], value: &mut [bool; N], n28: u32, sfx: Suffix, start: usize| {
+                for i in 0..28 {
+                    mask[start + i] = true;
+                    value[start + i] = (n28 >> (27 - i)) & 1 == 1;
+                }
+                // the flag bit after the call (`ipa` / `ipb`): 1 for a `/R` or `/P`, 0 for a call without one
+                mask[start + 28] = true;
+                value[start + 28] = sfx != Suffix::None;
+            };
+        // the message type is that of the calls the pass locks: type 2 if one is `/P` (`new` refuses `/R` beside `/P`)
+        let type2 = match pass {
+            5 => {
+                call(&mut mask, &mut value, self.my, self.my_sfx, 0);
+                self.my_sfx == Suffix::P
             }
-            // the flag bit after a standard call (`ipa` / `ipb`) is 0
-            mask[start + 28] = true;
-        };
-        match pass {
-            5 => call(&mut mask, &mut value, self.my, 0),
             8..=11 => {
-                call(&mut mask, &mut value, self.my, 0);
-                call(&mut mask, &mut value, self.his, 29);
+                call(&mut mask, &mut value, self.my, self.my_sfx, 0);
+                call(&mut mask, &mut value, self.his, self.his_sfx, 29);
+                self.my_sfx == Suffix::P || self.his_sfx == Suffix::P
             }
             _ => return None,
-        }
+        };
         if (9..=11).contains(&pass) {
             // RRR, RR73, 73 are `MAXGRID4 + 2`, `+ 3`, `+ 4`, with the `ir` flag (bit 58) 0
             let igrid: u32 = 32_400 + u32::from(pass - 7);
@@ -243,11 +284,12 @@ impl ApContext {
                 value[59 + i] = (igrid >> (14 - i)) & 1 == 1;
             }
         }
-        // i3 = 001, locked whenever a call is known
+        // i3 = 001 (type 1) or 010 (type 2), locked whenever a call is known
         mask[74] = true;
         mask[75] = true;
         mask[76] = true;
-        value[76] = true;
+        value[75] = type2;
+        value[76] = !type2;
         let locked = mask.iter().filter(|&&m| m).count();
         Some(ApLock {
             mask,
@@ -266,7 +308,16 @@ mod tests {
     /// RRR / RR73 / 73 constants, or the locked count (32, 61, 77).
     #[test]
     fn the_locks_are_the_faithful_hypotheses() {
-        for (mine, his) in [("K1JT", "HA0DU"), ("JA1ZZZ", "VK3YYY"), ("W9XYZ", "3Y0Z")] {
+        for (mine, his) in [
+            ("K1JT", "HA0DU"),
+            ("JA1ZZZ", "VK3YYY"),
+            ("W9XYZ", "3Y0Z"),
+            ("JA1ZZZ/P", "W9XYZ"),
+            ("JA1ZZZ", "W9XYZ/P"),
+            ("JA1ZZZ/P", "W9XYZ/P"),
+            ("JA1ZZZ/R", "W9XYZ"),
+            ("K1JT", "HA0DU/R"),
+        ] {
             let ctx = ApContext::new(mine, his, ApStage::Rogers, 1500.0, 0.0).unwrap();
             let want = |hint: ApHint| {
                 let (m, v) = hint.build_bits(N);
@@ -315,6 +366,38 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// **Fails if** a `/P` or `/R` context locks other than what `pack77` sends for the partner's messages (`pack77_message`, not `ApHint`, as the second reference): the flag bit
+    /// after each call and the message type (`JA1ZZZ/P` makes every message of the QSO a type 2 one, `/R` a type 1 one); or if a context is made for a pair no message
+    /// holds (`/R` beside `/P`) or a call with no 28 bits (`/1`, compound).
+    #[test]
+    fn a_suffixed_call_locks_what_pack77_sends() {
+        use crate::msg::wsjt77::{Pack77Options, pack77_message};
+        for (mine, his) in [
+            ("JA1ZZZ/P", "W9XYZ"),
+            ("JA1ZZZ", "W9XYZ/P"),
+            ("JA1ZZZ/R", "W9XYZ"),
+        ] {
+            let ctx = ApContext::new(mine, his, ApStage::Rogers, 1500.0, 0.0).unwrap();
+            for (pass, tail) in [(8u8, "R-12"), (9, "RRR"), (10, "RR73"), (11, "73")] {
+                let sent = pack77_message(
+                    &alloc::format!("{mine} {his} {tail}"),
+                    &Pack77Options::new(),
+                )
+                .unwrap()
+                .bits;
+                let lock = ctx.lock(pass).unwrap();
+                for i in 0..77 {
+                    if lock.mask[i] {
+                        assert_eq!(lock.value[i], sent[i] == 1, "{mine} {his} {tail}: bit {i}");
+                    }
+                }
+            }
+        }
+        assert!(ApContext::new("JA1ZZZ/R", "W9XYZ/P", ApStage::Rogers, 1500.0, 0.0).is_none());
+        assert!(ApContext::new("JA1ZZZ/1", "W9XYZ", ApStage::Rogers, 1500.0, 0.0).is_none());
+        assert!(ApContext::new("JA1ZZZ", "PJ4/K1ABC", ApStage::Rogers, 1500.0, 0.0).is_none());
     }
 
     /// **Fails if** the blind-CQ lock differs, in any of the 174 bits, from the faithful pipeline's pass 12 (`ApHint::blind_cq(None)`): the token's c28, the flag bit, the i3

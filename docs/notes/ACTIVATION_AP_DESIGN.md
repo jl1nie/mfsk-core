@@ -1,0 +1,87 @@
+# Activation AP: a `/P` (or `/digit`) activator's QSO-context AP on the boards
+
+Mode: design. Issue #792 (the cells flow's QSO AP is off for a non-standard MyCall), on top of PR #793 (`ApHint` `/P`, `/R`, hashed
+calls, `with_message`). Use: a SOTA / POTA activator calling CQ with `/P` (or, in JA, `/digit` outside the home call area) completes as many
+QSOs as possible. The application owns the QSO state (#463); the library takes it as an `ApContext` argument.
+
+## 1. What limits an activation QSO, by side
+
+**Our side (the activator's receiver)**: the cells flow's AP rung needs an `ApContext`; until this change `ApContext::new` returned `None`
+for `JL1NIE/P`, so the rung never ran on a summit (`apps/portable`, commit `7e394837`).
+
+**The hunter's side (WSJT-X's standard decoder), read 2026-12-09 from `WSJTX/wsjtx` `release/3.3`**: with HisCall `JA1ABC/P`,
+`ft8apset.f90:44-57` packs `MyCall HisCall RRR`, gets `i3 = 2`, and returns before writing `apsym`, so `apsym(1)` stays 99 and
+`ft8b.f90:333` skips **every** AP type from 2 on, `MyCall ??? ???` included. With HisCall `JA1ABC/2` the dummy packs as type 4 and the
+result is the same. Even if it ran, `iaptype 2` locks `i3 = 001` (`ft8b.f90:358-360`), which a type 2 message (`K1ABC JA1ABC/P -10`)
+contradicts. **So a hunter running WSJT-X gets no QSO AP on any message from a `/P` or `/digit` activator; only the blind CQ (type 1).**
+Nothing on our side changes that; the operator's lever is the call (a standard one where the licence allows). The simulation below does
+not model it: its far station does not decode.
+
+## 2. Measured (host, `apps/portable`, cells flow f32, 2026-12-09)
+
+`activation_qso_sweep` (`apps/portable/tests/qso.rs`, `--ignored`): QSOs completed of 48 seeds, our CQ answered by a calling station,
+20 slots, AWGN at 2500 Hz. Our receive side only.
+
+| SNR | standard, AP | standard, no AP | `/P`, AP (this change) | `/P`, no AP (the board before it) |
+|---|---|---|---|---|
+| -20 dB | 42 | 29 | 38 | 28 |
+| -20.5 dB | 27 | 18 | 23 | 11 |
+| -21 dB | 7 | 0 | 4 | 2 |
+
+The `/P` AP doubles the completed QSOs at -20.5 dB (11 -> 23 of 48); a gap to the standard call remains (27 vs 23, 42 vs 38), not
+separated (48 seeds; the type 2 codeword meets different noise).
+
+Guards (library, `mfsk-core/tests/cells_ap.rs`): a `/P` reply at -20 dB decodes with the context in >= 15 of 20 seeds and <= 3 without;
+300 x 2 noise-only slots with a `/P` context give no message with the locked calls (bound 1, as for the standard call); a `/P` context
+placed at every decode of four real recordings decodes nothing with its calls. The tests build `Cmplx<f32>` cells, so running them under
+`fixed-point` is still f32: **the fixed-point path and a board are not measured** (section 5).
+
+## 3. Design, in steps
+
+### Step 1 (this branch): `/P` and `/R` in `ApContext`
+`ApContext` keeps `pack28` of the base call and a suffix per call (none / `/R` / `/P`); `lock()` sets the flag bit after each locked call
+and i3 = 010 when a locked call is `/P`, 001 otherwise. Still `Copy`, no heap, 20 bytes; the same 32 / 61 / 77 locked bits.
+`ApContext::new` is `None` for `/R` beside `/P` (no type 1 or 2 message holds both). Bit for bit against `ApHint::build_bits`
+(`the_locks_are_the_faithful_hypotheses`, five more pairs) and against `pack77_message` (`a_suffixed_call_locks_what_pack77_sends`).
+A divergence from WSJT-X's standard decoder (section 1), noted in `ApContext::new`. No board code changes: the boards pass the
+operator's call as before, and a `/P` call now gets a context.
+
+### Step 2: say when the rung is off
+`ApContext::new` returning `None` must reach the operator. In `session.rs` terms: `QsoStatus` gets an `ap` field (`on` / `off: call`),
+filled where the firmware builds the context (`rp2350-wifi/src/qso.rs`, `m5stack-cores3-app/src/qso_activator.rs`, `apps/portable/src/engine.rs`),
+and one log line per QSO when it is off. Small, independent, host-testable (`hosttest/mfsk-app-shared`).
+
+### Step 3: a hashed MyCall (`/digit`, compound)
+Two parts, and the first is not AP:
+1. **The QSO machines refuse it today**: `me JL1NIE/1 PM95` -> `a call or grid that does not pack` (`activator.rs` sends type 1 / 2 only).
+   A `/digit` activator needs type 4 `CQ JL1NIE/1` (no grid), type 1 `K1ABC <JL1NIE/1> -10` and type 4 `<K1ABC> JL1NIE/1 RR73`, as
+   WSJT-X sends them. That is a QSO-machine change in `mfsk-app-shared`, with its own host tests, before any AP.
+2. **`ApContext` for it**, fixed-size: the passes of `ApHint::hashed_passes` (5 `<M> ??? ???`, 8 `<M> H ???` type 1; 9..=11
+   `M <H> RRR | RR73 | 73` type 4) need only integers: `ihashcall(M, 22)` (type 1 c28 = `NTOKENS + h22`), the 58-bit base-38 of `M`, and
+   `ihashcall(H, 12)`. Store those three (about 16 bytes more) and build the bits in `lock()`; derive by test, bit for bit, from
+   `ApHint::hashed_passes`. `ihashcall` allocates (`to_ascii_uppercase`) and `pack77_type4` formats a `String`: both run once per
+   `ApContext::new`, not per candidate, but a byte-wise `ihashcall` costs nothing and keeps `new` heap-free.
+   Showing `<...>` as the call needs no hash table on the board: the two calls of the QSO are known, so a two-entry resolver (MyCall,
+   DxCall) is enough for the rows the rung produces.
+
+### Step 4: the first reply to a CQ (`ApStage::Calling`)
+Today `Calling` has no pass: `MyCall ??? ???` on every candidate cost 2-3x the round for +0.3 dB (`PI3_JT9_GAP.md` section 22).
+For an activation the first reply matters (a missed reply costs a cycle; a hunter gives up after a few). Two bounded forms, **both to
+be measured before one is chosen**:
+- (a) pass 5 within `WINDOW_HZ` of **our own TX frequency** (`ft8b.f90`'s `nftx` rule for types 3+, applied here to type 2), for callers
+  who answer on the CQ's frequency. How many do is not known: count it in real `ALL.TXT` replies to CQs before relying on it.
+- (b) pass 5 on the candidates BP failed, strongest sync first, in the time left before the reply deadline (`FT8_REPLY_TIMELINE.md`),
+  so its cost is bounded by time, not count. Needs the board's per-candidate time on `fixed-point`.
+Either needs its own noise-only guard (a 32-bit lock band-wide: the blind-CQ rung's guard, `cells_blind_cq.rs`, is the model).
+
+### Not in scope
+FEC-less list matching (`ft8svar`), callsign databases, Fox / Hound (#463). FT4 has no QSO AP on the boards (`apps/portable` `slot_open`).
+
+## 4. Order and acceptance
+1 (done here, host) -> 2 -> board run of 1 -> 3.1 -> 3.2 -> 4 (measure, then choose). Acceptance per #792: a board run (CoreS3, Pico)
+with a `/P` MyCall decodes a partner's reply below what the blind passes give, with 0 phantoms in N noise-only slots.
+
+## 5. Not done
+- A board: no flash, no captured log (`embedded-poc/CLAUDE.md`); no embedded crate built for this change (the `ApContext` API is unchanged).
+- The fixed-point numeric path (section 2): the cells tests above run f32.
+- Tier C; the hunter's side in simulation (section 1 is from reading the Fortran, not a run).
