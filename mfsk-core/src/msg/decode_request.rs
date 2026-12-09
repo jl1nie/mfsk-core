@@ -291,9 +291,9 @@ where
     // duplicate is dropped below.
     if let Some(h) = ap_hint
         && h.allow.allows(5)
-        && let Some(c1) = h.call1.as_deref()
+        && let Some(first) = h.first_call_pass()
     {
-        ap_hints.push((ApHint::new().with_call1(c1), 5));
+        ap_hints.push((first, 5));
     }
     if let Some(cq) = ApHint::blind_cq(ap_hint) {
         ap_hints.push((cq, 12));

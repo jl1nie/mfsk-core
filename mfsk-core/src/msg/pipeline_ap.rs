@@ -84,6 +84,11 @@ where
 /// ratchet-test. Prose cross-reference only; a future change to either
 /// still needs a human to remember this comment.
 pub(crate) fn ap_passes(base: &ApHint) -> Vec<(ApHint, u8)> {
+    // A first call with no 28 bits (a `/1`, a hash): the messages a station with such a call is sent.
+    if let Some(mut passes) = base.hashed_passes() {
+        passes.retain(|(_, pid)| base.allow.allows(*pid));
+        return passes;
+    }
     let mut passes = Vec::new();
     if base.call1.is_some() && base.call2.is_some() {
         for (rpt, pid) in [("RRR", 9u8), ("RR73", 10), ("73", 11)] {

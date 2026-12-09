@@ -146,3 +146,35 @@ fn a_message_hint_is_tied_to_the_qso_frequency() {
         );
     }
 }
+
+/// `(call1, call2, sent, snr)`: a hint made of calls only, where a call is `/P` (type 2: the flag
+/// and the message type) or a hash (`/1`: `hashed_passes`), against the same slot with no hint.
+const CALL_CASES: [(&str, &str, &str, f32); 4] = [
+    ("JA1ABC/P", "K1ABC", "JA1ABC/P K1ABC -10", -22.0),
+    ("K1ABC", "JA1ABC/P", "K1ABC JA1ABC/P -10", -22.0),
+    ("JA1ABC/1", "K1ABC", "<JA1ABC/1> K1ABC -10", -22.0),
+    ("JA1ABC/1", "K1ABC", "JA1ABC/1 <K1ABC> RR73", -23.0),
+];
+
+/// **Fails if** the suffix flag / type 2 lock, the hashed passes or their pass-5/8/9-11 ids are wrong:
+/// measured at 8 seeds, none 0-1 / 8, hint 7-8 / 8.
+#[test]
+fn calls_with_a_suffix_or_a_hash_lock_the_message() {
+    for (c1, c2, sent, snr) in CALL_CASES {
+        let want = pack77_message(sent, &Pack77Options::new()).unwrap().bits;
+        let hint = ApHint::new().with_call1(c1).with_call2(c2);
+        let (mut plain, mut with) = (0, 0);
+        for seed in 1..=8u64 {
+            let audio = slot(Some(sent), 1500.0, snr, seed);
+            plain += decode(&audio, None, 1500.0).iter().any(|r| r.1 == want) as u32;
+            with += decode(&audio, Some(&hint), 1500.0)
+                .iter()
+                .any(|r| r.1 == want) as u32;
+        }
+        assert!(
+            plain <= 2,
+            "{sent}: {plain}/8 without a hint, not a weak signal"
+        );
+        assert!(with >= 6, "{sent}: {with}/8 with {c1} {c2}");
+    }
+}

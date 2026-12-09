@@ -480,7 +480,6 @@ fn pass_of(iaptype: u8) -> u8 {
 /// applied.
 fn qso_hint(params: &DecodeParams, table: ApTable, enabled: bool) -> ApHint {
     use super::{ApMode, Contest};
-    use crate::msg::wsjt77::pack28;
 
     if !enabled || params.ap == ApMode::Off || params.contest == Contest::Fox {
         return ApHint::off();
@@ -491,7 +490,14 @@ fn qso_hint(params: &DecodeParams, table: ApTable, enabled: bool) -> ApHint {
         Contest::RttyRoundup => Some("CQ RU"),
         _ => None,
     };
-    let standard = |c: &str| !c.is_empty() && pack28(c).is_some();
+    // A call `ApHint` can lock: standard, with or without `/R` or `/P` (a type 1 or 2 message carries the
+    // suffix as a flag). A divergence from WSJT-X's standard decoder, which counts a call with a suffix
+    // as non-standard here (`ft8apset.f90` `stdcall`, `apbits(1) > 1`, `ft8b.f90:333`) and skips its
+    // AP; the multithreaded decoder builds the `/P` template (`ft8apsetvar.f90`, `aptypebitsmy`).
+    let standard = crate::msg::ap::lockable_call;
+    // MyCall is also usable when only a hash can lock it (`/1`, a compound call): `ApHint` then builds
+    // the messages a station with such a call is sent (`ApHint::hashed_passes`).
+    let my_usable = ApHint::first_call_usable;
     let (mycall, hiscall) = (&params.station.call, &params.qso.his_call);
     let types: &[u8] = if params.ap == ApMode::CqOnly {
         &[1]
@@ -501,7 +507,7 @@ fn qso_hint(params: &DecodeParams, table: ApTable, enabled: bool) -> ApHint {
     let ids: alloc::vec::Vec<u8> = types
         .iter()
         .copied()
-        .filter(|&t| t < 2 || standard(mycall))
+        .filter(|&t| t < 2 || my_usable(mycall))
         .filter(|&t| t < 3 || standard(hiscall))
         .map(pass_of)
         .collect();
@@ -509,7 +515,7 @@ fn qso_hint(params: &DecodeParams, table: ApTable, enabled: bool) -> ApHint {
     if let Some(cq) = cq {
         hint = hint.with_cq(cq);
     }
-    if standard(mycall) {
+    if my_usable(mycall) {
         hint = hint.with_call1(mycall);
         if standard(hiscall) {
             hint = hint.with_call2(hiscall);

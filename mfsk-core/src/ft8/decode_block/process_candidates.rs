@@ -2753,10 +2753,10 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
             && ap.has_info()
         {
             ap_passes = crate::msg::pipeline_ap::ap_passes(ap);
-            if let Some(ref c1) = ap.call1
+            if let Some(first) = ap.first_call_pass()
                 && ap.allow.allows(5)
             {
-                ap_passes.push((ApHint::new().with_call1(c1), 5));
+                ap_passes.push((first, 5));
             }
         }
         // Pass 13: each whole message the hint expects (`ApHint::with_message`), FT8 only (FT4 and
