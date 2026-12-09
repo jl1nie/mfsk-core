@@ -729,7 +729,7 @@ fn activation_qso_sweep() {
 
 /// A `/digit` activator (`JL1NIE/1`, the usual call in Japan) calls CQ and a standard station answers: the messages are WSJT-X's forms for a hashed call (`CQ CALL`, `HIS <MY> -10`,
 /// `<HIS> MY RR73`, #792 step 3.1), packed as type 4 / 1, decoded for real, and the contact completes. **Fails if** the QSO stalls for want of a form or a hash that does not resolve
-/// (the partner's `<JL1NIE/1> W1AW FN31` reads `<...> W1AW FN31` unless the decoder was told the call). The AP rung is reported off for it (`ApContext` has no hashed call yet: step 3.2).
+/// (the partner's `<JL1NIE/1> W1AW FN31` reads `<...> W1AW FN31` unless the decoder was told the call). The AP rung is on for it once a partner is known (`ApContext` holds a hashed call, step 3.2).
 #[test]
 fn a_digit_call_completes_a_qso_with_a_standard_station() {
     use mfsk_app_shared_hosttest::web_ui::ApRung;
@@ -749,10 +749,8 @@ fn a_digit_call_completes_a_qso_with_a_standard_station() {
     assert_eq!(e.logged.len(), 1, "tx {tx:?}, decodes {:?}", e.decodes);
     assert_eq!(e.logged[0].rec.call.as_str(), "W1AW");
     assert!(e.logged[0].sent, "the closing message went out");
-    assert!(
-        rung.contains(&ApRung::Off) && !rung.contains(&ApRung::On),
-        "{rung:?}"
-    );
+    // the decoder's QSO context holds a hashed MyCall (#792 step 3.2), so the rung is on once a partner is known
+    assert!(rung.contains(&ApRung::On), "{rung:?}");
     // a standard station's decodes read with the hash resolved: the partner never shows as `<...>`
     assert!(
         e.decodes.iter().all(|(_, t)| !t.contains("<...>")),

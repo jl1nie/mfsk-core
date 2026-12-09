@@ -132,6 +132,9 @@ Scope decided with the user: Japan uses `/digit`, so both directions are needed 
 Done on the host: forms in `TxMsg::fields` (`hosttest/mfsk-app-shared/tests/hashed_calls.rs`, pinned against WSJT-X's `genStdMsgs` and the codec's types), `me` / `cq`, the stream worker's hash table (`apps/serve`), closed loops both ways (`apps/portable/tests/qso.rs`).
 **Open**: the Pico's `ft8.rs` decoder table must be told the operator's call (a cross-core hand-off from `qso::command`), then a board run; the CoreS3's activator (`qso_activator.rs`, a constant `MY_CALL`) has no `/digit` path.
 
+### Step 3.2 as built (2026-12-09)
+`ApContext` carries `MyCall::{Std, Hashed{h22,c58}}` and the partner's `h12`. Locks equal `ApHint::hashed_passes` bit for bit and the bits `pack77_message` sends (unit tests); a suffixed partner (`K1ABC/P`) has no pass 8 (no type 1 holds a hash beside it), as on the host. Board build 11/12 at -20 dB, 0/100 noise slots. Still open: the partner as a hashed call (B3b's AP side), a board run only if heap or time is in question.
+
 ## 5. Not done (as of this note)
 - A board: no flash, no captured log (`embedded-poc/CLAUDE.md`); no embedded crate built for this change (the `ApContext` API is unchanged).
 - The fixed-point numeric path (section 2): the cells tests above run f32.

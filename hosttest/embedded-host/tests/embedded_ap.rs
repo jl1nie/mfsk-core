@@ -20,7 +20,8 @@ use mfsk_core::ft8::decode_block::{
 use mfsk_core::msg::wsjt77::{pack77, unpack77};
 
 /// The operator's call: a standard one, and a `/P` (the flag bit and i3 = 010, #792 step 1: the same passes and the same 32 / 61 / 77 locked bits, a different pattern).
-const MYCALLS: [&str; 2] = ["K1JT", "JA1ABC/P"];
+/// A `/digit` call (the usual one in Japan) has no 28 bits: its messages hold it as a hash (#792 step 3.2), `JA1ABC/2 <HA0DU> RR73` as type 4.
+const MYCALLS: [&str; 3] = ["K1JT", "JA1ABC/P", "JA1ABC/2"];
 const PARTNER: &str = "HA0DU";
 const F0: f32 = 1_500.0;
 
@@ -94,18 +95,30 @@ fn window(audio12: &[i16], ctx: Option<ApContext>) -> Vec<String> {
 }
 
 fn reply(my: &str) -> Vec<i16> {
-    let bits = pack77(my, PARTNER, "RR73").expect("pack");
+    let bits = match pack77(my, PARTNER, "RR73") {
+        Some(b) => b,
+        None => {
+            mfsk_core::msg::wsjt77::pack77_message(
+                &format!("{my} <{PARTNER}> RR73"),
+                &mfsk_core::msg::wsjt77::Pack77Options::new(),
+            )
+            .expect("pack")
+            .bits
+        }
+    };
     synthesize_i16::<Ft8>(&message_to_tones::<Ft8>(&bits), 12_000, F0, 6_000)
 }
 
 fn hits(my: &str, clean: &[i16], ctx: Option<ApContext>) -> u32 {
+    // a type 4 message's hashed call reads `<...>` to a decoder with no table
     let msg = format!("{my} {PARTNER} RR73");
+    let hashed = format!("{my} <...> RR73");
     (1..=12u64)
         .map(|seed| {
             u32::from(
                 window(&slot(Some(clean), -20.0, seed), ctx)
                     .iter()
-                    .any(|m| *m == msg),
+                    .any(|m| *m == msg || *m == hashed),
             )
         })
         .sum()
