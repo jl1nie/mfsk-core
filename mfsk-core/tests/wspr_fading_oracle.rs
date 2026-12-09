@@ -16,15 +16,22 @@ const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/wspr_fadi
 const SAMPLES: usize = 42_240;
 const SYMFAC: i32 = 50;
 
-/// One record: (baseband frequency Hz, start sample, drift Hz, signal amplitude over the noise sigma, fading depth, data seed).
-const RECORDS: [(f32, i32, f32, f64, f64, u64); 6] = [
-    (12.3, 300, 0.0, 0.0, 0.0, 1),
-    (-20.7, 256, 0.0, 2.0, 0.0, 2),
-    (31.1, 311, 0.2, 0.40, 0.0, 3),
-    (4.4, 280, -0.3, 0.30, 0.0, 4),
-    (-48.0, 290, 0.5, 0.55, 0.7, 5),
+/// One record: (baseband frequency Hz the tones are made at, start sample, drift Hz, signal amplitude over the noise sigma, fading depth, data seed, frequency error Hz: the
+/// signal sits this far from the frequency the tones are made at, further error Hz from the middle of the frame on: a step, so that the three segments disagree).
+type Record = (f32, i32, f32, f64, f64, u64, f64, f64);
+const RECORDS: [Record; 10] = [
+    (12.3, 300, 0.0, 0.0, 0.0, 1, 0.0, 0.0),
+    (-20.7, 256, 0.0, 2.0, 0.0, 2, 0.0, 0.0),
+    (31.1, 311, 0.2, 0.40, 0.0, 3, 0.0, 0.0),
+    (4.4, 280, -0.3, 0.30, 0.0, 4, 0.0, 0.0),
+    (-48.0, 290, 0.5, 0.55, 0.7, 5, 0.0, 0.0),
     // all zeros: `amp < 0`
-    (0.0, 300, 0.0, -1.0, 0.0, 6),
+    (0.0, 300, 0.0, -1.0, 0.0, 6, 0.0, 0.0),
+    // beta13's `refine_fading_phase`: a residual frequency error, either sign; a faded frame with one; a step of it mid-frame (the segments disagree)
+    (8.0, 280, 0.0, 1.0, 0.0, 7, 0.10, 0.0),
+    (-15.0, 300, 0.0, 0.8, 0.0, 8, -0.12, 0.0),
+    (-30.0, 290, 0.0, 0.7, 0.7, 9, 0.08, 0.0),
+    (22.0, 290, 0.0, 0.9, 0.0, 10, 0.05, 0.14),
 ];
 
 struct Rng(u64);
@@ -48,14 +55,8 @@ impl Rng {
 /// Gaussian noise of sigma 1500, the signal possibly multiplied by a slowly varying complex gain (`fading` deep).
 // `6.28` is what the committed `in.bin` was made with: the generator keeps it, so that running it again gives the same file
 #[allow(clippy::approx_constant)]
-fn baseband(
-    freq: f32,
-    lag: i32,
-    drift: f32,
-    amp: f64,
-    fading: f64,
-    seed: u64,
-) -> (Vec<i16>, Vec<i16>) {
+fn baseband(record: Record) -> (Vec<i16>, Vec<i16>) {
+    let (freq, lag, drift, amp, fading, seed, error, step) = record;
     if amp < 0.0 {
         return (vec![0; SAMPLES], vec![0; SAMPLES]);
     }
@@ -73,6 +74,8 @@ fn baseband(
         for (sym, &sync) in WSPR_SYNC_VECTOR.iter().enumerate() {
             let tone = sync as usize + 2 * (rng.next() & 1) as usize;
             let f = f64::from(freq)
+                + error
+                + if sym >= 81 { step } else { 0.0 }
                 + f64::from(drift) / 2.0 * (sym as f64 - 81.0) / 81.0
                 + (tone as f64 - 1.5) * df;
             for k in 0..256 {
@@ -105,8 +108,9 @@ fn baseband(
 fn write_inputs() {
     let mut out = Vec::new();
     out.extend_from_slice(&(RECORDS.len() as i32).to_le_bytes());
-    for &(freq, lag, drift, amp, fading, seed) in &RECORDS {
-        let (re, im) = baseband(freq, lag, drift, amp, fading, seed);
+    for &record in &RECORDS {
+        let (freq, lag, drift, ..) = record;
+        let (re, im) = baseband(record);
         out.extend_from_slice(&(SAMPLES as i32).to_le_bytes());
         out.extend_from_slice(&freq.to_le_bytes());
         out.extend_from_slice(&lag.to_le_bytes());
@@ -129,10 +133,12 @@ fn fading_soft_symbols_match_upstream() {
     let count = i32::from_le_bytes(d[0..4].try_into().unwrap()) as usize;
     assert_eq!(count, RECORDS.len());
     let tone_bytes = 4 * 4 * 162 * 4;
-    let ro = tone_bytes + 162;
+    // the tones, the 162 soft symbols, and tone 0's phasors after the refinement
+    let ro = tone_bytes + 162 + 2 * 162 * 4;
     assert_eq!(o.len(), count * ro);
     let mut at = 4usize;
     let mut not_degenerate = 0;
+    let mut refinements = 0;
     for r in 0..count {
         let n = i32::from_le_bytes(d[at..at + 4].try_into().unwrap()) as usize;
         let freq = f32::from_le_bytes(d[at + 4..at + 8].try_into().unwrap());
@@ -198,7 +204,14 @@ fn fading_soft_symbols_match_upstream() {
             "record {r}: tones differ by {worst} relative to the larger of the value and 1e4"
         );
         // (2) THE comparison: the fading metric on the C's own tones, 162 symbols exactly
-        let want = &q[tone_bytes..];
+        let want = &q[tone_bytes..tone_bytes + 162];
+        // the refinement is not the identity on these records (the new ones): the oracle's refined phasors differ from the prepared ones
+        let refined = &q[tone_bytes + 162..];
+        let changed = (0..162).any(|s| {
+            let at = s * 4;
+            refined[at..at + 4] != q[(2 * 4 * 162 + s) * 4..(2 * 4 * 162 + s) * 4 + 4]
+        });
+        refinements += usize::from(changed);
         let got: Vec<u8> = wsprd_quantised_symbols(&fading_bit_metrics(&theirs)).collect();
         for s in 0..162 {
             assert_eq!(
@@ -221,6 +234,11 @@ fn fading_soft_symbols_match_upstream() {
             );
         }
     }
+    // the four records made with a frequency error are refined (a refined record whose symbols are the same as before would test nothing)
+    assert!(
+        refinements >= 4,
+        "{refinements} records refined by `refine_fading_phase`: the new ones must be"
+    );
     assert!(
         not_degenerate == RECORDS.len() - 1,
         "{not_degenerate} records with symbols other than 128 (all but the all-zero one)"

@@ -36,6 +36,8 @@
 #     WSJT_SKIP_MAP65, including its install rule.
 #   - docs and manpages need asciidoctor / a2x; turned off by upstream's own
 #     options.
+#   - v3.3.0-beta13 defaults to Qt 6 (and wants CMake >= 3.25; this host has 3.22 and Qt 5.15):
+#     -DWSJTX_QT_MAJOR=5, upstream's own switch, ignored by older tags.
 # CMake still stops at tests/unit/tci (it wants WebSockets), after it has
 # written the Makefiles jt9 and wsprd need, so its exit status is ignored
 # and the build's is checked instead.
@@ -185,7 +187,8 @@ patch(f"{src}/CMake/Install.cmake", old, "if (TARGET map65)\n" + old + "\nendif 
 PY
 
 ( cd "$BUILD" && cmake -DCMAKE_BUILD_TYPE=Release -DWSJT_SKIP_MAP65=ON -DWSJT_SKIP_QMAP=ON \
-    -DWSJT_GENERATE_DOCS=OFF -DWSJT_SKIP_MANPAGES=ON "$SRC" > cmake.log 2>&1 ) || true
+    -DWSJT_GENERATE_DOCS=OFF -DWSJT_SKIP_MANPAGES=ON \
+    -DWSJTX_QT_MAJOR=5 "$SRC" > cmake.log 2>&1 ) || true
 ( cd "$BUILD" && make -j"$(nproc)" jt9 wsprd > make.log 2>&1 ) || {
   echo "error: build failed, see $BUILD/make.log" >&2
   exit 1

@@ -358,7 +358,98 @@ const FADING_KERNEL: [[f64; 7]; 7] = [
     [0.00209882624111, -0.0178243133924, -0.0294107380489, 0.00453218200744, 0.111340858874, 0.270246790252, 0.40975263571],
 ];
 
-/// The fifth demodulation trial of WSJT-X v3.3.0-beta11: seven-symbol overlapping likelihoods that model locally correlated (Rayleigh) fading, `blocksize` 7.
+/// A bounded frequency offset (Hz) from the short-lag correlations of the sync-allowed tones of `real` / `imag`, shrunk when three time segments disagree.
+///
+/// **Ported from** `lib/wsprd/wspr_demodulation.c` `consensus_frequency` (`97ff38da6`, v3.3.0-beta13), in the C's precision (`f64`). The grid is -0.15..=0.15 Hz in 0.01 Hz
+/// steps, scored relative to zero offset so that a flat spectrum selects 0; the first maximum wins (`>`), as in the C.
+fn consensus_frequency(real: &[f64; N_SYMBOLS], imag: &[f64; N_SYMBOLS]) -> f64 {
+    const SEGMENTS: usize = 3;
+    const POOLED: usize = SEGMENTS;
+    const MAX_LAG: usize = 4;
+    let radians_per_hz = core::f64::consts::TAU * 256.0 / 375.0;
+    let mut cr = [[0f64; MAX_LAG + 1]; SEGMENTS + 1];
+    let mut ci = [[0f64; MAX_LAG + 1]; SEGMENTS + 1];
+    let mut weights = [0f64; MAX_LAG + 1];
+    for lag in 1..=MAX_LAG {
+        let spread = radians_per_hz * 0.05 * lag as f64;
+        weights[lag] = (-0.5 * spread * spread).exp();
+        for i in lag..N_SYMBOLS {
+            let j = i - lag;
+            let x = real[i] * real[j] + imag[i] * imag[j];
+            let y = imag[i] * real[j] - real[i] * imag[j];
+            cr[POOLED][lag] += x;
+            ci[POOLED][lag] += y;
+            let segment = i / (N_SYMBOLS / SEGMENTS);
+            if segment == j / (N_SYMBOLS / SEGMENTS) {
+                cr[segment][lag] += x;
+                ci[segment][lag] += y;
+            }
+        }
+    }
+
+    let mut best = [0f64; SEGMENTS + 1];
+    let mut frequency = [0f64; SEGMENTS + 1];
+    for grid in -15..=15i32 {
+        let mut score = [0f64; SEGMENTS + 1];
+        for lag in 1..=MAX_LAG {
+            let angle = radians_per_hz * (f64::from(grid) * 0.01) * lag as f64;
+            let x = weights[lag] * (angle.cos() - 1.0);
+            let y = weights[lag] * angle.sin();
+            for s in 0..=POOLED {
+                score[s] += cr[s][lag] * x + ci[s][lag] * y;
+            }
+        }
+        for s in 0..=POOLED {
+            if score[s] > best[s] {
+                best[s] = score[s];
+                frequency[s] = f64::from(grid) * 0.01;
+            }
+        }
+    }
+    let full = frequency[POOLED];
+    if full == 0.0 {
+        return 0.0;
+    }
+    let mut disagreement = 0f64;
+    for &f in &frequency[..SEGMENTS] {
+        let delta = f - full;
+        disagreement += delta * delta;
+    }
+    full * (full * full / (full * full + disagreement / SEGMENTS as f64))
+}
+
+/// The `(cos, sin)` of the phase step by which WSJT-X v3.3.0-beta13 rotates every symbol's phasor before the fading metric, or `None` when the estimate is 0 (the rotation
+/// is then the identity, bit for bit).
+///
+/// **Ported from** `lib/wsprd/wspr_demodulation.c` `refine_fading_phase` (`97ff38da6`): the sync-allowed tones of each symbol (`tone` and `tone + 2`, summed in `f32` as the C does) are
+/// brought to a common phase by the accumulated symbol-boundary phasor of tone 0, and [`consensus_frequency`] of the result is the correction. The C rotates all four tones'
+/// phasors into a scratch copy; the metric reads only tone 0's ([`fading_bit_metrics`]), so only those are rotated here, on read, and nothing is copied.
+fn fading_phase_correction(isqs: &IsQs) -> Option<(f64, f64)> {
+    let tau = core::f64::consts::TAU;
+    let period = 256.0 / 375.0;
+    let mut real = [0f64; N_SYMBOLS];
+    let mut imag = [0f64; N_SYMBOLS];
+    let (mut phase_real, mut phase_imag) = (1f64, 0f64);
+    for i in 0..N_SYMBOLS {
+        let tone = WSPR_SYNC_VECTOR[i] as usize;
+        let x = f64::from(isqs.is[tone][i] + isqs.is[tone + 2][i]);
+        let y = f64::from(isqs.qs[tone][i] + isqs.qs[tone + 2][i]);
+        real[i] = x * phase_real + y * phase_imag;
+        imag[i] = y * phase_real - x * phase_imag;
+        let (cf, sf) = (f64::from(isqs.cf[0][i]), f64::from(isqs.sf[0][i]));
+        let next = phase_real * cf - phase_imag * sf;
+        phase_imag = phase_imag * cf + phase_real * sf;
+        phase_real = next;
+    }
+    let correction = consensus_frequency(&real, &imag);
+    if correction == 0.0 {
+        return None;
+    }
+    let angle = tau * correction * period;
+    Some((angle.cos(), angle.sin()))
+}
+
+/// The fifth demodulation trial of WSJT-X v3.3.0-beta11 (its phasors refined by the frequency estimate of v3.3.0-beta13): seven-symbol overlapping likelihoods that model locally correlated (Rayleigh) fading, `blocksize` 7.
 ///
 /// **Ported from** `lib/wsprd/wspr_noncoherent.c` `wspr_fading_soft_metrics` (`b7cf7fdf7`, `184381a6f`), in the C's own precision: the arithmetic is `f64`, the tones
 /// `f32` (`is`, `qs`, `cf`, `sf` are the C's `real`, `imag`, `phase_real`, `phase_imag`), a symbol's metric is stored as `f32`. Per symbol, the window of seven symbols
@@ -389,6 +480,18 @@ pub fn fading_bit_metrics(isqs: &IsQs) -> [f32; N_SYMBOLS] {
     if noise.is_nan() || noise <= 0.0 || !noise.is_finite() {
         return out;
     }
+    // beta13's `refine_fading_phase`: a rotation of tone 0's boundary phasors, stored as `float` as in the C
+    let rotation = fading_phase_correction(isqs);
+    let boundary = |s: usize| -> (f64, f64) {
+        let (x, y) = (f64::from(isqs.cf[0][s]), f64::from(isqs.sf[0][s]));
+        match rotation {
+            Some((c, sn)) => (
+                f64::from((x * c - y * sn) as f32),
+                f64::from((y * c + x * sn) as f32),
+            ),
+            None => (x, y),
+        }
+    };
 
     for symbol in 0..N_SYMBOLS {
         let first = (symbol as isize - (WINDOW / 2) as isize)
@@ -406,7 +509,7 @@ pub fn fading_bit_metrics(isqs: &IsQs) -> [f32; N_SYMBOLS] {
                 tone_imag[offset][bit] = im * phase_real - re * phase_imag;
             }
             // Integer tone spacing makes the boundary phase independent of the data bit.
-            let (cf, sf) = (f64::from(isqs.cf[0][s]), f64::from(isqs.sf[0][s]));
+            let (cf, sf) = boundary(s);
             let next_real = phase_real * cf - phase_imag * sf;
             phase_imag = phase_imag * cf + phase_real * sf;
             phase_real = next_real;
@@ -676,5 +779,41 @@ mod bitmetric_tests {
     fn plain_wrapper_matches_opt_false() {
         let z = contrast_isqs();
         assert_eq!(nblock1_bit_metrics(&z), nblock1_bit_metrics_opt(&z, false));
+    }
+
+    /// A phasor that advances by `2 pi f 256/375` a symbol is a frequency error of `f`: `consensus_frequency` finds it with its sign (the grid is 0.01 Hz), and a
+    /// flat sequence or all zeros is no error at all. (Where the segments disagree it shrinks the estimate: the oracle record with a frequency step tests that,
+    /// against the C, in `tests/wspr_fading_oracle.rs`.)
+    #[test]
+    fn consensus_frequency_has_the_sign_of_the_error_and_is_neutral_without_one() {
+        let rotating = |f: f64| {
+            let step = 2.0 * core::f64::consts::PI * f * 256.0 / 375.0;
+            let mut re = [0f64; N_SYMBOLS];
+            let mut im = [0f64; N_SYMBOLS];
+            for i in 0..N_SYMBOLS {
+                (im[i], re[i]) = (step * i as f64).sin_cos();
+            }
+            (re, im)
+        };
+        for f in [0.10, -0.07, 0.03, 0.15, -0.15] {
+            let (re, im) = rotating(f);
+            let got = consensus_frequency(&re, &im);
+            assert!((got - f).abs() < 1.0e-9, "{f}: {got}");
+        }
+        let (re, im) = rotating(0.0);
+        assert_eq!(consensus_frequency(&re, &im), 0.0);
+        assert_eq!(
+            consensus_frequency(&[0.0; N_SYMBOLS], &[0.0; N_SYMBOLS]),
+            0.0
+        );
+        // beyond the grid: the edge, not further
+        let (re, im) = rotating(0.4);
+        assert!(consensus_frequency(&re, &im).abs() <= 0.15 + 1.0e-9);
+    }
+
+    /// With no energy (all zero tones) there is nothing to rotate: no correction, so `fading_bit_metrics` reads the phasors as they are.
+    #[test]
+    fn no_correction_for_a_silent_frame() {
+        assert!(fading_phase_correction(&IsQs::zeroed()).is_none());
     }
 }

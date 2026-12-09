@@ -683,7 +683,7 @@ fn pack_base_call(call: &[u8]) -> Option<u32> {
         }
         field[start..start + len].copy_from_slice(call);
     }
-    field.make_ascii_uppercase();
+    // (`pack_message` upper-cases the call field before it gets here: beta13, `76207a835`)
     let second = call_code(field[1])?;
     call_code(field[0])?;
     if second >= 36 || !field[2].is_ascii_digit() {
@@ -755,7 +755,7 @@ fn pack_hashed(call: &[u8], grid: &[u8]) -> Result<(u32, u32), WsprPackError> {
         return Err(WsprPackError::CallTooLong);
     }
     for &c in &call[1..call.len() - 1] {
-        if call_code(c.to_ascii_uppercase()).is_none() && c != b'/' {
+        if call_code(c).is_none() && c != b'/' {
             return Err(WsprPackError::BadCall);
         }
     }
@@ -803,7 +803,8 @@ fn pack_power(text: &[u8]) -> Option<i32> {
 
 /// Pack a WSPR message text, as WSJT-X v3.3.0-beta11's `wspr_pack_message` does.
 ///
-/// Forms (the text is split on blanks, trailing blanks dropped, at most 22 characters, no case folding of the call: the caller upper-cases, as WSJT-X's GUI does):
+/// Forms (the text is split on blanks, trailing blanks dropped, at most 22 characters; the call field, and only it, is upper-cased first, before the form is chosen, so that `k1abc`, `pj4/k1abc` and `<k1abc>` are packed
+/// (and hashed) as their upper-case spellings, as WSJT-X v3.3.0-beta13 does (`76207a835`; beta11 did not fold, and the caller had to)):
 ///
 /// - type 1, `CALL GRID4 DBM`: `ntype` is the power;
 /// - type 2, `PFX/CALL DBM` or `CALL/SFX DBM`: `ntype = power + offset` (1 or 2);
@@ -813,7 +814,7 @@ fn pack_power(text: &[u8]) -> Option<i32> {
 /// refused** (`wspr_pack_message` returns `WSPR_PACK_INVALID`): a missing or non-numeric power, a call that does not pack, a locator outside `AA00..RR99`, a blank or a tab where a
 /// field should be, a fourth field. The error says which kind; upstream says only "invalid".
 ///
-/// Ported from `lib/wsprd/wspr_pack.c:145-199` (v3.3.0-beta11; `f28bd7b43`) with `pack_base_call`, `pack_compound`, `pack_hashed`, `pack_power`, `pack_call_field`, and
+/// Ported from `lib/wsprd/wspr_pack.c:145-199` (v3.3.0-beta13; `f28bd7b43`, `76207a835`) with `pack_base_call`, `pack_compound`, `pack_hashed`, `pack_power`, `pack_call_field`, and
 /// `nhash(call, len, 146)` (`lib/wsprd/nhash.c`) for the hash. Before beta11 this was a port of rc1's `wqencode` and reproduced its Fortran faults.
 pub fn pack_message(text: &str) -> Result<WsprPacked, WsprPackError> {
     let bytes = text.as_bytes();
@@ -836,7 +837,9 @@ pub fn pack_message(text: &str) -> Result<WsprPacked, WsprPackError> {
     let count = fields.len();
     let mut ntype = pack_power(fields[count - 1]).ok_or(WsprPackError::BadPower)?;
 
-    let call = fields[0];
+    // `for (char *c = call; *c; ++c) *c = upper(*c);` (beta13, `76207a835`): before the type is chosen and before the hash is taken
+    let call_upper = fields[0].to_ascii_uppercase();
+    let call = &call_upper[..];
     let (n, grid, hashed_call);
     if call[0] == b'<' {
         if count != 3 {

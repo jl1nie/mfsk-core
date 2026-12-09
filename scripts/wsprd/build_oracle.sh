@@ -12,7 +12,8 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$HERE/../.." && pwd)"
 TAG="${WSPRD_TAG:-v3.3.0-beta6}"
 WSJTX_DIR="${1:-$REPO_ROOT/../WSJT-X}"
-OUT_DIR="$(realpath -m "${2:-$REPO_ROOT/target/wsprd-unpack-oracle}")"
+# `realpath -m` is GNU-only: make the directory first, then resolve it
+OUT_DIR="${2:-$REPO_ROOT/target/wsprd-unpack-oracle}"; mkdir -p "$OUT_DIR"; OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 git -C "$WSJTX_DIR" rev-parse --verify --quiet "$TAG^{commit}" >/dev/null \
   || { echo "tag $TAG not found in $WSJTX_DIR" >&2; exit 1; }
 rm -rf "$OUT_DIR"; mkdir -p "$OUT_DIR/src"

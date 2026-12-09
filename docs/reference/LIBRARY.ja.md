@@ -1271,7 +1271,7 @@ freq_hz }` で渡す（`SyncCandidate` は探索の*結果*であり、別物）
 **前方にだけ読めるソースからの Q65**（`engine::source::PcmSource`: SD カード。スライスなら `SliceSource`）: `decode_candidate_streamed`
 は、音声を保持せずに同じ結果を返す（12 kHz の `f32` で、30 秒なら 1.4 MB、300 秒なら 14 MB）。1 シンボル分の `nsps` サンプルずつ
 （`i16 / 32768` として）読み、素の復号・AP ヒント・AP リストは狭い行 63 本（16 KB）を保持し、フェーディングのメトリックは広い行を
-`fec::qra::FastFadingStream` へ流して、広帯域スペクトログラム全体（サブモード A で 48 KB、E で 290 KB）の代わりに `63 x 64` の
+`fec::qra::FastFadingStream` へ流して、広帯域スペクトログラム全体（サブモード A で 80 KB、E で 322 KB）の代わりに `63 x 64` の
 メトリック（サブモードによらず 16 128 B）を保持する。ほかにシンボル長に比例して保持するものがある: 1 サンプルあたり約 14 バイト（窓と FFT の
 バッファ）と FFT のプラン（30 秒で 50 KB、60 秒で 100 KB、300 秒で 580 KB）、および intrinsics（16 KB）。つまり、広帯域スペクトログラムに
 対する節約は、シンボルが短いときだけ実際にあり、音声に対しては常に大きい。失敗する候補は、63 のデータシンボルを前方に 1 回掃引する費用で済み、復号できた候補は、SNR のために、先頭から 85 シンボル全部を
@@ -1963,8 +1963,8 @@ Q65-120D と -300A について同じことを確認します。C ABI は
     `BITS_PER_SYMBOL = 6` (tone 0 は同期専用) が `GRAY_MAP` 長の契約を
     `[2^BITS_PER_SYMBOL, NTONES]` に緩めた事例。
     fast-fading メトリックには 2 つの形がある: 広帯域エネルギーのスペクトログラム全体を取る
-    `fec::qra::intrinsics_fast_fading` (`63 x 64 x (2 + 1 トーンあたりのビン数)` 個の float: サブモード A で
-    48 KB、E で 290 KB) と、**1 シンボルの行ずつ**与える `fec::qra::FastFadingStream` (`push_row`、最後に
+    `fec::qra::intrinsics_fast_fading` (`63 x (64 x 1 トーンあたりのビン数 + 2 x 128)` 個の float: サブモード A で
+    80 KB、E で 322 KB。WSJT-X v3.3.0-beta13 の 128 ビンのガード以前は 48 / 290 KB) と、**1 シンボルの行ずつ**与える `fec::qra::FastFadingStream` (`push_row`、最後に
     `finish`)。後者はメトリック `63 x 64` (サブモードによらず 16 128 B) だけを保持し、平均エネルギーを事前に
     知る必要がない。確率は浮動小数点の丸めの範囲で同じ (全サブモード・両モデル・テーブル全域の拡がりでの
     許容誤差テスト)、`FastFadingState` はビット単位で同じ。SNR 推定 (`esnodb_fast_fading`) は、復号後にもう一度

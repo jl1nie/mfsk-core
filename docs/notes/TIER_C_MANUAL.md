@@ -229,6 +229,7 @@ to WAVs that carry no stamp or another seed.
 | `jt9_sweep` | `scripts/gen_jt9_sweep_wavs.sh <jt9sim>` | 300 | 372 M |
 | `jt65_sweep` | `scripts/build_jt65sim.sh; scripts/gen_jt65_sweep_wavs.sh target/jt65sim/jt65sim` | 300 | 372 M |
 | `q65_sweep` | `scripts/gen_q65_sweep_wavs.sh $HOME/wsjtx-build/q65sim` | 1320 | 2.0 G |
+| `q65_fading_sweep` | `for f in 5 20; do FDOP=$f SUBMODES="d60 e60 d120 e120" OFFSETS="6 4 2 0 -2 -4 -6 -8" scripts/gen_q65_sweep_wavs.sh $HOME/wsjtx-build/q65sim embedded-poc/assets/q65_fading_sweep; done` | 640 | 1.1 G |
 | `jtty_sweep` | `scripts/gen_jtty_sweep_wavs.sh <WSJT-X clone>` (builds `sjtty` from `v3.2.0-rc1`) | 360 | 34 M |
 
 `jt65_sweep` and `fst4_sweep` have a few upstream bookkeeping files
@@ -334,6 +335,12 @@ All seven regenerate byte-identically from the same simulator build and
 `MFSK_SIM_SEED` — checked by running each generator twice and diffing the
 WAVs, and end to end by rebuilding the whole 1040-file FT4 corpus and
 finding it identical to the one on disk.
+
+`q65_fading_sweep` (2026-12-09) is `q65sim`'s Doppler spread, 5 and 20 Hz, on D and E at 60 and 120 s: read by `q65_fading_snr_sweep`
+(groups `q65/<submode>/f<spread>`, `MFSK_Q65_FADING_SUMMARY_CSV`) and scored against `jt9 -3` as `q65/t2` in `scripts/upstream-baseline.py`. The sweep
+CSVs now carry the unexpected decodes per trial (`extra`: `plain` without AP, `cq` all), so the `q65/t1` and `q65/t2` comparisons check precision too.
+The upstream binary for a tag other than v3.2.0-rc1: `scripts/build_jt9_upstream.sh ../WSJT-X v3.3.0-beta13` (it passes `-DWSJTX_QT_MAJOR=5`: beta13
+defaults to Qt 6 and CMake 3.25), then `MFSK_UPSTREAM_TAG=v3.3.0-beta13 scripts/upstream-baseline.py generate q65/t2`.
 
 `q65_sweep`'s 120 s and 300 s sub-modes carry 5 trials per cell rather
 than 15 — `gen_q65_sweep_wavs.sh` scales them down on purpose, since both
