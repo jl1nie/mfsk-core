@@ -25,7 +25,7 @@ use crate::activator::{
 };
 use crate::hunter::{HuntPhase, Hunter};
 use crate::tx_plan::{self, Timing};
-use crate::web_ui::{QsoPhase, QsoRole, QsoStatus};
+use crate::web_ui::{ApRung, QsoPhase, QsoRole, QsoStatus};
 
 /// Our audio frequency unless `txdf` says otherwise.
 pub const TX_DF: f32 = 1_500.0;
@@ -128,6 +128,8 @@ pub struct Session {
     txdf: f32,
     /// Transmissions left; 0: dry.
     armed: u16,
+    /// Whether the decoder's a-priori rung is aimed at the partner; the firmware reports it ([`Session::set_ap`]).
+    ap: ApRung,
     /// Messages addressed to this station since the last decision.
     heard: Vec<Heard, HEARD_MAX>,
     /// The transmit slot last decided for.
@@ -182,6 +184,7 @@ impl Session {
             tx_parity: 0,
             txdf: TX_DF,
             armed: 0,
+            ap: ApRung::Idle,
             heard: Vec::new(),
             decided: None,
             stations: Vec::new(),
@@ -274,7 +277,22 @@ impl Session {
             logged: self.activation.logged,
             target: self.activation.target,
             armed_left: self.armed,
+            ap: self.ap,
         }
+    }
+
+    /// The firmware says whether the decoder's QSO context (`ApContext::new`) exists for the partner of the slot just decided: `partner` is whether there is one
+    /// (`Outcome::ctx` is `Some`), `built` whether the context was made. Returns `true` exactly when the rung has just gone off for a partner (log it once per QSO:
+    /// a slot without a partner resets it).
+    pub fn set_ap(&mut self, partner: bool, built: bool) -> bool {
+        let new = match (partner, built) {
+            (false, _) => ApRung::Idle,
+            (true, true) => ApRung::On,
+            (true, false) => ApRung::Off,
+        };
+        let went_off = new == ApRung::Off && self.ap != ApRung::Off;
+        self.ap = new;
+        went_off
     }
 
     /// A decode of slot `slot_ms` (its text, SNR, frequency, DT): the station remembered, and with `to_pool` a message addressed to this station kept for the next

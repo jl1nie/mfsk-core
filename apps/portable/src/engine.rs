@@ -15,7 +15,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 
 use mfsk_app_shared_hosttest::activator::PartnerStage;
 use mfsk_app_shared_hosttest::session::{Effect, Logged, Outcome, Session, Slot};
-use mfsk_app_shared_hosttest::web_ui::{self, QsoPhase, QsoRole, QsoStatus, Status};
+use mfsk_app_shared_hosttest::web_ui::{self, ApRung, QsoPhase, QsoRole, QsoStatus, Status};
 use mfsk_app_shared_hosttest::{adif, all_txt};
 use mfsk_core::ft8::decode_block::{ApContext, ApStage};
 use mfsk_serve::{EMIT_ROWS, Step, Stream};
@@ -68,6 +68,7 @@ pub struct StatusOwned {
     pub logged: u16,
     pub target: u16,
     pub armed_left: u16,
+    pub ap: ApRung,
 }
 
 impl StatusOwned {
@@ -87,6 +88,7 @@ impl StatusOwned {
             logged: 0,
             target: 0,
             armed_left: 0,
+            ap: ApRung::Idle,
         }
     }
 
@@ -109,6 +111,7 @@ impl StatusOwned {
                 logged: self.logged,
                 target: self.target,
                 armed_left: self.armed_left,
+                ap: self.ap,
             },
         }
     }
@@ -261,6 +264,7 @@ impl Engine {
             logged: q.logged,
             target: q.target,
             armed_left: q.armed_left,
+            ap: q.ap,
         }
     }
 
@@ -452,6 +456,7 @@ impl Engine {
         }
         // the decoder's QSO context: the partner and what they are expected to send, in their slots (the other parity)
         let par = 1 - self.session.tx_parity();
+        let partner = o.ctx.is_some();
         self.ap = o.ctx.and_then(|(my, his, stage, f, dt)| {
             let stage = match stage {
                 PartnerStage::Calling => ApStage::Calling,
@@ -464,6 +469,12 @@ impl Engine {
                 par,
             ))
         });
+        // the rung is off for a partner whose call does not lock: say it once per QSO
+        if self.session.set_ap(partner, self.ap.is_some()) {
+            eprintln!(
+                "qso: no a-priori rung for this partner (my call or theirs does not lock): their replies decode without it"
+            );
+        }
     }
 
     /// A QSO context is set: the decoder is aimed at the partner in their slots.

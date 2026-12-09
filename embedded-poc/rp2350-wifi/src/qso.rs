@@ -25,7 +25,7 @@ use mfsk_core::ft8::decode_block::{ApContext, ApStage};
 use crate::activator::{Config as QCfg, PartnerStage, QsoRecord, TxMsg};
 use crate::info;
 use crate::session::{Effect, Session, Slot};
-use crate::web_ui::{QsoPhase, QsoRole, QsoStatus};
+use crate::web_ui::{ApRung, QsoPhase, QsoRole, QsoStatus};
 
 /// On the heap, made at boot (`boot`): as a static it was 3.7 KB of `.data` taken from core 0's stack, which an emit's share needs (2026-12-06: the stack
 /// guard fired in `core0_help` with it static; core 0 uses 29.6 KB on the IC-705's audio).
@@ -50,6 +50,7 @@ pub struct QsoCopy {
     logged: u16,
     target: u16,
     armed_left: u16,
+    ap: ApRung,
 }
 
 impl QsoCopy {
@@ -63,6 +64,7 @@ impl QsoCopy {
             logged: self.logged,
             target: self.target,
             armed_left: self.armed_left,
+            ap: self.ap,
         }
     }
 }
@@ -79,6 +81,7 @@ pub fn snapshot() -> QsoCopy {
             logged: q.logged,
             target: q.target,
             armed_left: q.armed_left,
+            ap: q.ap,
         }
     })
 }
@@ -175,7 +178,8 @@ pub fn slot_done(slot_s: i64, tail: bool) {
     }
     // the decoder's QSO context: the partner and what they are expected to send, in their slots (the other parity)
     let par = with(|st| 1 - st.tx_parity());
-    crate::config::set_auto_qso(o.ctx.and_then(|(my, his, stage, f, dt)| {
+    let partner = o.ctx.is_some();
+    let ap = o.ctx.and_then(|(my, his, stage, f, dt)| {
         let stage = match stage {
             PartnerStage::Calling => ApStage::Calling,
             PartnerStage::Replying => ApStage::Replying,
@@ -184,7 +188,12 @@ pub fn slot_done(slot_s: i64, tail: bool) {
         };
         let ctx = ApContext::new(my.as_str(), his.as_str(), stage, f, dt)?;
         Some((crate::config::Qso { ctx, my: crate::config::Call::new(my.as_str())?, his: crate::config::Call::new(his.as_str())? }, par))
-    }));
+    });
+    // say it when the a-priori rung cannot run for this partner (`ApContext::new` is `None`: a call that does not pack, `/R` beside `/P`), once per QSO
+    if with(|st| st.set_ap(partner, ap.is_some())) {
+        info!("qso: no a-priori rung for this partner (my call or theirs does not lock): their replies decode without it");
+    }
+    crate::config::set_auto_qso(ap);
 }
 
 /// The 79 tones of a message (`None` if it does not pack).
