@@ -42,6 +42,15 @@ pub(crate) fn ap_bits_for<P: Protocol>(hint: &ApHint) -> (Vec<u8>, Vec<u8>)
 where
     P::Msg: WsjtApCompatible,
 {
+    // FT4 and FST4 give the AP up for a message that does not pack as `i3 = 1` (a `/P` call, a
+    // hash), so neither is locked here (`ApHint::i3_1_calls_only`); FT8 and Q65 do not come here.
+    let hint_i3_1;
+    let hint = if <P as crate::engine::ModulationParams>::INFO_SCRAMBLE_RVEC.is_some() {
+        hint_i3_1 = hint.i3_1_calls_only();
+        &hint_i3_1
+    } else {
+        hint
+    };
     let (mask, mut values) = hint.build_bits(P::Fec::N);
     // **The hint describes the message; the decoder works on the
     // codeword.** FT4 and FST4 XOR the 77-bit message with their own
@@ -156,5 +165,24 @@ mod rr73_lock_tests {
     #[cfg(feature = "fst4")]
     fn fst4_locks_what_pack77_sends() {
         assert_locks_what_pack77_sends::<crate::fst4::Fst4s60>();
+    }
+}
+
+/// FT4 and FST4 lock no `/P` call and no hash (`ft4_decode.f90:179-184`: the AP is given up unless
+/// the message packs as `i3 = 1`); the calls of Type 1 are locked as before.
+#[cfg(all(test, feature = "ft4"))]
+mod i3_1_only_tests {
+    use super::*;
+
+    #[test]
+    fn ft4_locks_neither_a_slash_p_call_nor_a_hash() {
+        for call in ["JA1ABC/P", "<JA1ABC/1>"] {
+            let (m, _) = ap_bits_for::<crate::ft4::Ft4>(&ApHint::new().with_call1(call));
+            assert!(m.iter().all(|&b| b == 0), "{call} locked something on FT4");
+        }
+        let (m, _) = ap_bits_for::<crate::ft4::Ft4>(&ApHint::new().with_call1("JA1ABC/R"));
+        assert!(m.contains(&1), "/R is i3 = 1 and is locked");
+        let (m, _) = ap_bits_for::<crate::ft4::Ft4>(&ApHint::new().with_call1("JA1ABC"));
+        assert!(m.contains(&1));
     }
 }

@@ -2170,6 +2170,8 @@ fn holds_calls<'a, I: Iterator<Item = &'a str>>(
 ) -> bool {
     let holds = |want: &Option<alloc::string::String>| match want {
         None => true,
+        // A hash (`<CALL>`) reads `<...>`; `ApHint::hashed_calls_hold` checks its bits.
+        Some(w) if w.trim_start().starts_with('<') => true,
         Some(w) => calls().any(|c| c.eq_ignore_ascii_case(w)),
     };
     holds(&ap_cfg.call1) && holds(&ap_cfg.call2)
@@ -2770,6 +2772,9 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
                 *dst = src != 0;
             }
             let locked_bits = ap_mask.iter().filter(|&&m| m).count();
+            if locked_bits == 0 {
+                continue; // nothing locked (a call with no 28-bit form): not an AP pass
+            }
             // `ft8b.f90`: `if(ncontest.le.5 .and. iaptype.ge.3 .and. abs(f1-nfqso).gt.napwid
             // .and. abs(f1-nftx).gt.napwid) cycle` -- MyCall and DxCall locked (58 bits or
             // all 77) is tried near the QSO frequency only; with no `freq_hint` there is
@@ -2806,8 +2811,10 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
                         return false;
                     }
                     if !Pol::CAN_REJECT {
-                        return lite_accepted(&msg77, pass)
-                            .is_some_and(|m| holds_calls(|| m.callsigns(), ap_cfg));
+                        return lite_accepted(&msg77, pass).is_some_and(|m| {
+                            holds_calls(|| m.callsigns(), ap_cfg)
+                                && ap_cfg.hashed_calls_hold(&msg77)
+                        });
                     }
                     let Some(message) = unpack77_fields(&msg77, &CallsignHashTable::new()) else {
                         return false;
@@ -2820,7 +2827,7 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
                     // *callsign fields*. This used to be a substring
                     // test over the whole rendered message, which a
                     // grid or an exchange could satisfy by accident.
-                    holds_calls(|| message.callsigns(), ap_cfg)
+                    holds_calls(|| message.callsigns(), ap_cfg) && ap_cfg.hashed_calls_hold(&msg77)
                 };
 
                 // AP + BP

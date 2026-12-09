@@ -480,7 +480,6 @@ fn pass_of(iaptype: u8) -> u8 {
 /// applied.
 fn qso_hint(params: &DecodeParams, table: ApTable, enabled: bool) -> ApHint {
     use super::{ApMode, Contest};
-    use crate::msg::wsjt77::pack28;
 
     if !enabled || params.ap == ApMode::Off || params.contest == Contest::Fox {
         return ApHint::off();
@@ -491,27 +490,57 @@ fn qso_hint(params: &DecodeParams, table: ApTable, enabled: bool) -> ApHint {
         Contest::RttyRoundup => Some("CQ RU"),
         _ => None,
     };
-    let standard = |c: &str| !c.is_empty() && pack28(c).is_some();
+    // A call AP can lock (`msg::ap::LockedCall`): standard and `/R` everywhere; FT8 also a `/P` call
+    // (Type 2, `ft8var`; `ft8b` gives up) and, for a non-standard MyCall, its hash, which is what
+    // `ft8apset.f90:46` locks and what a standard station replying to it sends. FT4 and FST4 give
+    // the AP up unless the message packs as `i3 = 1` without brackets (`ft4_decode.f90:179-184`).
+    let ft8 = matches!(table, ApTable::Ft8);
+    let lockable = |c: &str| {
+        !c.is_empty()
+            && crate::msg::ap::lock_call(c).is_some_and(|l| !l.hashed && (ft8 || !l.type2))
+    };
+    let my_hash = |c: &str| {
+        (ft8 && !c.is_empty() && crate::msg::ap::lock_call(c).is_none())
+            .then(|| alloc::format!("<{c}>"))
+            .filter(|h| crate::msg::ap::lock_call(h).is_some())
+    };
     let (mycall, hiscall) = (&params.station.call, &params.qso.his_call);
     let types: &[u8] = if params.ap == ApMode::CqOnly {
         &[1]
     } else {
         iaptypes(table, params.qso.progress)
     };
+    // MyCall's lock, then HisCall's when the two can be one message (`pair_packs`: a hash does
+    // not stand beside a `/P` call, `/R` and `/P` do not mix).
+    let call1 = if lockable(mycall) {
+        Some(alloc::string::String::from(mycall.as_str()))
+    } else {
+        my_hash(mycall)
+    };
+    let call2 = call1.as_deref().filter(|c1| {
+        lockable(hiscall)
+            && match (
+                crate::msg::ap::lock_call(c1),
+                crate::msg::ap::lock_call(hiscall),
+            ) {
+                (Some(a), Some(b)) => crate::msg::ap::pair_packs(&a, &b),
+                _ => false,
+            }
+    });
     let ids: alloc::vec::Vec<u8> = types
         .iter()
         .copied()
-        .filter(|&t| t < 2 || standard(mycall))
-        .filter(|&t| t < 3 || standard(hiscall))
+        .filter(|&t| t < 2 || call1.is_some())
+        .filter(|&t| t < 3 || call2.is_some())
         .map(pass_of)
         .collect();
     let mut hint = ApHint::new().with_allow(ApPassMask::only(&ids));
     if let Some(cq) = cq {
         hint = hint.with_cq(cq);
     }
-    if standard(mycall) {
-        hint = hint.with_call1(mycall);
-        if standard(hiscall) {
+    if let Some(c1) = &call1 {
+        hint = hint.with_call1(c1);
+        if call2.is_some() {
             hint = hint.with_call2(hiscall);
         }
     }
@@ -1273,6 +1302,39 @@ mod ap_tests {
         // A non-standard partner call rules out the types that need it.
         let p = block(QsoProgress::Replying).qso("PJ4/K1ABC", "", QsoProgress::Replying);
         assert_eq!(passes(&qso_hint(&p, ApTable::Ft8, true)), [5]);
+        // A `/P` partner is lockable (Type 2, `ft8var`); a non-standard MyCall is locked by its
+        // hash, so a reply to it (`<MyCall> HisCall ..`) can run MyCall's types.
+        let p = block(QsoProgress::Replying).qso("HA0DU/P", "", QsoProgress::Replying);
+        let h = qso_hint(&p, ApTable::Ft8, true);
+        assert_eq!(h.call2.as_deref(), Some("HA0DU/P"));
+        assert_eq!(passes(&h), [5, 8]);
+        let p = block(QsoProgress::Replying).station("PJ4/K1ABC", "");
+        let h = qso_hint(&p, ApTable::Ft8, true);
+        assert_eq!(h.call1.as_deref(), Some("<PJ4/K1ABC>"));
+        assert_eq!(passes(&h), [5, 8]);
+        // Two calls no message carries (a hash beside `/P`) are not locked together: MyCall only.
+        let p = block(QsoProgress::Replying).station("PJ4/K1ABC", "").qso(
+            "HA0DU/P",
+            "",
+            QsoProgress::Replying,
+        );
+        let h = qso_hint(&p, ApTable::Ft8, true);
+        assert_eq!(h.call1.as_deref(), Some("<PJ4/K1ABC>"));
+        assert_eq!(h.call2, None);
+        assert_eq!(passes(&h), [5]);
+        // FT4 and FST4 give the AP up unless the message packs as `i3 = 1` with no brackets
+        // (`ft4_decode.f90:179-184`): no `/P` partner, no hashed MyCall; `/R` is `i3 = 1`.
+        let p = block(QsoProgress::Replying).qso("HA0DU/P", "", QsoProgress::Replying);
+        let h = qso_hint(&p, ApTable::Ft4Fst4, true);
+        assert_eq!((h.call2.as_deref(), passes(&h)), (None, vec![5]));
+        let p = block(QsoProgress::Replying).qso("HA0DU/R", "", QsoProgress::Replying);
+        assert_eq!(
+            qso_hint(&p, ApTable::Ft4Fst4, true).call2.as_deref(),
+            Some("HA0DU/R")
+        );
+        let p = block(QsoProgress::Replying).station("PJ4/K1ABC", "");
+        let h = qso_hint(&p, ApTable::Ft4Fst4, true);
+        assert_eq!((h.call1.as_deref(), passes(&h)), (None, vec![]));
         // Off, Fox, and a depth that runs no AP.
         let off = block(QsoProgress::Calling).ap(ApMode::Off);
         assert_eq!(passes(&qso_hint(&off, ApTable::Ft8, true)), [] as [u8; 0]);

@@ -1127,7 +1127,7 @@ may change between periods.
 | field | type | default | effect |
 |---|---|---|---|
 | `tuning` | `Tuning<S>` | all `None` | the library's own search settings, overriding what `Depth` sets **only when set**: `sync_min`, `max_cand`, `osd`, `strictness` (`DecodeStrictness`, [§6](#6-engine-primitives)) and `strategy`. Embedded (15 candidates, one pass) and the tier-C sweeps use it |
-| `ap_hint` | `Option<ApHint>` | none | a free-form a-priori hint beside upstream's QSO-context AP: the skimmer's "hunt one DX" case, which upstream expresses only through the QSO context. When set it replaces the derived hint. Hypotheses that lock both callsigns run only for a candidate within 50 Hz of `rx_freq_hz` (`ft4_decode.f90` / `ft8b.f90` always have an `nfqso`) |
+| `ap_hint` | `Option<ApHint>` | none | a free-form a-priori hint beside upstream's QSO-context AP: the skimmer's "hunt one DX" case, which upstream expresses only through the QSO context. When set it replaces the derived hint. A call may be `CALL/P` (Type 2, `i3 = 2`), `CALL/R` or a hash `<CALL>` (what a standard station sends when it replies to a non-standard call). `ft8b` locks `/R` and a hashed MyCall but gives the AP up for `/P`; the opt-in `ft8var` locks `/P`, and FT8 / Q65 follow it; FT4 and FST4 lock no `/P` and no hash, as `ft4_decode.f90` / `fst4_decode.f90` (`docs/notes/APHINT_SLASH_HASH.md`). Hypotheses that lock both callsigns run only for a candidate within 50 Hz of `rx_freq_hz` (`ft4_decode.f90` / `ft8b.f90` always have an `nfqso`) |
 | `eq` | `EqMode` | `Off` | `Off` / `Local`. A property of the **input audio**, not the search |
 | `filter` | `MessageFilter` | `Default` | message acceptance, [§2.6](#26-message-acceptance) |
 

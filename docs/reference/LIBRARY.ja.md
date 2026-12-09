@@ -1063,7 +1063,7 @@ C では、デコーダを持つ全モードが `MFSK_CAP_BUDGET` を公開し�
 | フィールド | 型 | 既定 | 効果 |
 |---|---|---|---|
 | `tuning` | `Tuning<S>` | 全て `None` | ライブラリ独自の探索設定。`Depth` が決めたものを、**設定したときだけ**上書きする: `sync_min`、`max_cand`、`osd`、`strictness`（`DecodeStrictness`、[§6](#6-engine-プリミティブ)）、`strategy`。組込み（候補 15、1 パス）と tier-C スイープが使う |
-| `ap_hint` | `Option<ApHint>` | なし | 本家の QSO 文脈 AP とは別の、自由形式の a-priori ヒント: skimmer の「DX を 1 局狙う」場合で、本家は QSO 文脈でしか表現できない。設定すると導出されたヒントを置き換える。両コールサインを固定する仮説は `rx_freq_hz` の 50 Hz 以内の候補にだけ走る（`ft4_decode.f90` / `ft8b.f90` は常に `nfqso` を持つ） |
+| `ap_hint` | `Option<ApHint>` | なし | 本家の QSO 文脈 AP とは別の、自由形式の a-priori ヒント: skimmer の「DX を 1 局狙う」場合で、本家は QSO 文脈でしか表現できない。設定すると導出されたヒントを置き換える。コールサインは `CALL/P`（Type 2、`i3 = 2`）、`CALL/R`、ハッシュ `<CALL>`（標準局が非標準コールに返信するときに送るもの）でもよい。`ft8b` は `/R` と、ハッシュにした MyCall は固定するが `/P` では AP を諦める。オプトインの `ft8var` は `/P` を固定し、FT8 / Q65 はそれに倣う。FT4 と FST4 は `ft4_decode.f90` / `fst4_decode.f90` に合わせ、`/P` もハッシュも固定しない（`docs/notes/APHINT_SLASH_HASH.md`）。両コールサインを固定する仮説は `rx_freq_hz` の 50 Hz 以内の候補にだけ走る（`ft4_decode.f90` / `ft8b.f90` は常に `nfqso` を持つ） |
 | `eq` | `EqMode` | `Off` | `Off` / `Local`。探索ではなく**入力音声**の性質である |
 | `filter` | `MessageFilter` | `Default` | メッセージの受理、[§2.6](#26-メッセージの受理) |
 
