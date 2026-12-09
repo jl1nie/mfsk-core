@@ -760,3 +760,24 @@ fn a_digit_call_completes_a_qso_with_a_standard_station() {
         e.decodes
     );
 }
+
+/// The other half (#792 step 3.1): a standard activator (`JL1NIE`) is answered by a `/digit` station (`W1AW/1`). Its messages are WSJT-X's forms for a hashed call: `<JL1NIE> W1AW/1` (no grid, type 4),
+/// `JL1NIE <W1AW/1> R-10` and `<W1AW/1> ...`; ours to it `<W1AW/1> JL1NIE -14` and `W1AW/1 <JL1NIE> RR73`. **Fails if** the QSO stalls (a caller with no grid is not answered, or a hash does not resolve).
+#[test]
+fn a_standard_activator_completes_a_qso_with_a_digit_station() {
+    let mut e = engine(Far::hunter("W1AW/1", "FN31", 0, 1_000.0), -10.0);
+    send(&mut e, "me JL1NIE PM95");
+    send(&mut e, "cq 1");
+    send(&mut e, "arm 40");
+    run(&mut e, START, 8);
+    println!("tx:      {:?}", texts(&e));
+    println!("decodes: {:?}", e.decodes);
+    assert_eq!(
+        e.logged.len(),
+        1,
+        "tx {:?}, decodes {:?}",
+        texts(&e),
+        e.decodes
+    );
+    assert_eq!(e.logged[0].rec.call.as_str(), "W1AW/1");
+}
