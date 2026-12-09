@@ -214,7 +214,22 @@ fn ft8_ap_noise_slots_measure() {
             "messages, SIC early, at the QSO frequency",
             Some(message_hint()),
         ),
+        // The QSO context's own hints for a `/P` and a `/1` MyCall (#793; the CI guard has 24 slots a label).
+        (
+            "JA1ABC/P,K1ABC at the QSO frequency",
+            Some(ApHint::new().with_call1("JA1ABC/P").with_call2("K1ABC")),
+        ),
+        (
+            "JA1ABC/1,K1ABC at the QSO frequency",
+            Some(ApHint::new().with_call1("JA1ABC/1").with_call2("K1ABC")),
+        ),
     ] {
+        // `FT8_NOISE_ONLY=<substring>` runs the labels that contain it.
+        if let Ok(f) = std::env::var("FT8_NOISE_ONLY")
+            && !label.contains(&f)
+        {
+            continue;
+        }
         let per_thread = SLOTS / 12;
         let hint = &hint;
         let msgs: Vec<String> = std::thread::scope(|sc| {

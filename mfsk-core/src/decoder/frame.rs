@@ -433,7 +433,7 @@ pub(crate) fn f32_gain(a: &[f32]) -> Option<f32> {
 /// Which a-priori tables a mode follows. FT8's differs from FT4's and
 /// FST4's at `nQSOProgress` 3 and 4, where it also tries `RRR` and `73`.
 // Each variant is built by only some of the protocol features.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 #[allow(dead_code)]
 enum ApTable {
     Ft8,
@@ -490,23 +490,38 @@ fn qso_hint(params: &DecodeParams, table: ApTable, enabled: bool) -> ApHint {
         Contest::RttyRoundup => Some("CQ RU"),
         _ => None,
     };
-    // A call `ApHint` can lock: standard, with or without `/R` or `/P` (a type 1 or 2 message carries the
-    // suffix as a flag). A divergence from WSJT-X's standard decoder, which counts a call with a suffix
-    // as non-standard here (`ft8apset.f90` `stdcall`, `apbits(1) > 1`, `ft8b.f90:333`) and skips its
-    // AP; the multithreaded decoder builds the `/P` template (`ft8apsetvar.f90`, `aptypebitsmy`).
-    let standard = crate::msg::ap::lockable_call;
-    // MyCall is also usable when only a hash can lock it (`/1`, a compound call): `ApHint` then builds
-    // the messages a station with such a call is sent (`ApHint::hashed_passes`).
-    let my_usable = ApHint::first_call_usable;
+    // FT8: a call `ApHint` can lock: standard, with or without `/R` or `/P` (a type 1 or 2 message carries
+    // the suffix as a flag), and for MyCall also one only a hash can lock (`/1`, a compound call:
+    // `ApHint::hashed_passes`). A divergence from WSJT-X's standard decoder, which counts a call with a
+    // suffix as non-standard here (`ft8apset.f90` `stdcall`, `apbits(1) > 1`, `ft8b.f90:333`) and skips
+    // its AP; the multithreaded decoder builds the `/P` template (`ft8apsetvar.f90`, `aptypebitsmy`).
+    // FT4 / FST4 keep WSJT-X's rule (a call `pack28` packs): the noise-only evidence for the wider rule
+    // is FT8's only (#792, #793 review).
+    let wide = table == ApTable::Ft8;
+    let standard = |c: &str| {
+        if wide {
+            crate::msg::ap::lockable_call(c)
+        } else {
+            !c.is_empty() && crate::msg::wsjt77::pack28(c).is_some()
+        }
+    };
+    let my_usable = |c: &str| {
+        if wide {
+            ApHint::first_call_usable(c)
+        } else {
+            standard(c)
+        }
+    };
     let (mycall, hiscall) = (&params.station.call, &params.qso.his_call);
     // DxCall only beside a MyCall it can share a message with: `/R` beside `/P` is in no message
     // (`ApCall::message_type`), and a hint with both would lock no call at all.
     let his_usable = standard(hiscall)
-        && crate::msg::ap::ApCall::message_type(
-            crate::msg::ap::ApCall::parse(mycall),
-            crate::msg::ap::ApCall::parse(hiscall),
-        )
-        .is_some();
+        && (!wide
+            || crate::msg::ap::ApCall::message_type(
+                crate::msg::ap::ApCall::parse(mycall),
+                crate::msg::ap::ApCall::parse(hiscall),
+            )
+            .is_some());
     let types: &[u8] = if params.ap == ApMode::CqOnly {
         &[1]
     } else {
@@ -1300,6 +1315,12 @@ mod ap_tests {
             )),
             [] as [u8; 0]
         );
+        // FT8 locks a `/P` MyCall; FT4 / FST4 keep WSJT-X's rule (pack28 only), no evidence for the wider one.
+        let p = block(QsoProgress::Replying).station("JA1ABC/P", "K1ABC");
+        let p = p.qso("K1ABC", "", QsoProgress::Replying);
+        assert_eq!(passes(&qso_hint(&p, ApTable::Ft8, true)), [5, 8]);
+        assert_eq!(passes(&qso_hint(&p, ApTable::Ft4Fst4, true)), [] as [u8; 0]);
+        assert!(qso_hint(&p, ApTable::Ft4Fst4, true).call1.is_none());
         // CQ only (`lapcqonly`): the blind CQ, with the contest's token.
         let cq = block(QsoProgress::Rogers)
             .ap(ApMode::CqOnly)
