@@ -198,9 +198,10 @@ pub fn slot_done(slot_s: i64, tail: bool) {
 
 /// The 79 tones of a message (`None` if it does not pack).
 fn tones_of(m: &TxMsg, cfg: &QCfg) -> Option<[u8; 79]> {
-    use mfsk_core::msg::wsjt77::{pack77, pack77_free_text};
-    let (a, b, c) = m.fields(cfg);
-    let bits = if b.is_empty() { pack77_free_text(&a)? } else { pack77(&a, &b, &c)? };
+    use mfsk_core::msg::wsjt77::{Pack77Options, pack77_free_text, pack77_message};
+    let (a, b, _) = m.fields(cfg);
+    // the general packer, not `pack77` (types 1 and 2 only): a `/digit` call sends type 4 (`CQ CALL`, `<HIS> CALL RR73`)
+    let bits = if b.is_empty() { pack77_free_text(&a)? } else { pack77_message(m.text(cfg).as_str(), &Pack77Options::new()).ok()?.bits };
     let t = mfsk_core::engine::tx::message_to_tones::<mfsk_core::ft8::Ft8>(&bits);
     t.as_slice().try_into().ok()
 }
@@ -247,7 +248,9 @@ fn log_qso(r: &QsoRecord, cfg: &QCfg) {
 
 /// Whether a call and grid pack into a message: what `me` asks the codec.
 fn packs(call: &str, grid: &str) -> bool {
-    mfsk_core::msg::wsjt77::pack77("CQ", call, grid).is_some()
+    use mfsk_core::msg::wsjt77::{Pack77Options, pack77_message};
+    // the general packer: a `/digit` call packs as type 4 (`CQ CALL`, no grid), which `pack77` (types 1 and 2) refuses
+    pack77_message(alloc::format!("CQ {call} {grid}").trim_end(), &Pack77Options::new()).is_ok()
 }
 
 /// A line from the host for the QSO machines; `None` when the command is not theirs (it goes to `config::apply`).

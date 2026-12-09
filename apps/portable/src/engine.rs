@@ -170,7 +170,13 @@ pub struct Engine {
 }
 
 fn packs(call: &str, grid: &str) -> bool {
-    mfsk_core::msg::wsjt77::pack77("CQ", call, grid).is_some()
+    use mfsk_core::msg::wsjt77::{Pack77Options, pack77_message};
+    // the general packer: a `/digit` call packs as type 4 (`CQ CALL`, no grid), which `pack77` (types 1 and 2) refuses
+    pack77_message(
+        format!("CQ {call} {grid}").trim_end(),
+        &Pack77Options::new(),
+    )
+    .is_ok()
 }
 
 impl Engine {

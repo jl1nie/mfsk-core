@@ -539,7 +539,10 @@ impl Session {
                 }
                 let grid: String<6> =
                     String::try_from(g).map_err(|_| "me: a 4- or 6-character grid")?;
-                if !packs(&call, &grid[..4.min(grid.len())]) {
+                // a standard call packs with its grid; a `/digit` or compound one has no grid in a message (`CQ CALL`, type 4): the call alone must pack
+                if !packs(&call, &grid[..4.min(grid.len())])
+                    && !(crate::activator::needs_hash(&call) && packs(&call, ""))
+                {
                     return Err("me: a call or grid that does not pack");
                 }
                 self.me = Some((call, grid));
@@ -568,6 +571,10 @@ impl Session {
                         }
                         _ => return Err("cq [0|1] [TOKEN (1-4 letters) | NNN]"),
                     }
+                }
+                // `CQ CALL` of a `/digit` call is type 4 with no room for a modifier (`CQ POTA CALL` is 16 characters of free text)
+                if cfg.my_hashed && cfg.cq != CqModifier::None {
+                    return Err("cq: a call with /digit has no CQ modifier (it does not pack)");
                 }
                 // what is left of the target: a CQ machine counts from 0, the activation does not
                 if self.activation.target > 0 {

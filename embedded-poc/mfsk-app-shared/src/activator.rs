@@ -63,6 +63,8 @@ pub enum CqModifier {
 #[derive(Debug, Clone)]
 pub struct Config {
     pub my_call: Call,
+    /// `my_call` goes out as a hash (a `/digit` or compound call: [`needs_hash`]): its messages carry no grid and are the forms `TxMsg::fields` gives.
+    pub my_hashed: bool,
     pub my_grid: String<6>,
     pub cq: CqModifier,
     /// Stop after this many logged contacts. 0 = never stop.
@@ -82,6 +84,7 @@ impl Config {
     pub fn new(my_call: &str, my_grid: &str) -> Self {
         Self {
             my_call: upper(my_call),
+            my_hashed: needs_hash(my_call),
             my_grid: upper(my_grid),
             cq: CqModifier::None,
             target_qsos: 0,
@@ -208,6 +211,39 @@ impl PartnerStage {
     }
 }
 
+/// Whether a call cannot be a message's standard call and goes out as a hash (`/digit`, a compound `PJ4/K1ABC`): a call with a `/` whose suffix is not `P` or `R` (those two are flags of a type 1 or 2
+/// message). This crate has no codec: `hosttest/mfsk-app-shared` pins it against `msg::ap::lockable_call` over a corpus.
+pub fn needs_hash(call: &str) -> bool {
+    match call.trim().rsplit_once('/') {
+        Some((_, suffix)) => !suffix.eq_ignore_ascii_case("P") && !suffix.eq_ignore_ascii_case("R"),
+        None => false,
+    }
+}
+
+/// The exchange's kind, for the forms a hashed call sends (WSJT-X `genStdMsgs`, `mainwindow.cpp`: Tx2 / Tx3 report, Tx4 / Tx5 closing, Tx1 the first call).
+fn is_closing(x: &str) -> bool {
+    matches!(x, "RRR" | "RR73" | "73")
+}
+fn is_report(x: &str) -> bool {
+    let signed = |t: &str| {
+        let mut c = t.chars();
+        matches!(c.next(), Some('+' | '-')) && t.len() >= 2 && c.all(|d| d.is_ascii_digit())
+    };
+    signed(x) || x.strip_prefix('R').is_some_and(signed)
+}
+
+/// `<CALL>` (a hash on the air), or `call` itself if the brackets do not fit.
+fn bracketed<const N: usize>(call: &str) -> String<N> {
+    let mut s: String<N> = String::new();
+    if s.push('<').is_ok() && s.push_str(call).is_ok() && s.push('>').is_ok() {
+        s
+    } else {
+        let mut t: String<N> = String::new();
+        let _ = t.push_str(call);
+        t
+    }
+}
+
 /// What to transmit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TxMsg {
@@ -227,6 +263,11 @@ impl TxMsg {
         let mut c1: String<16> = String::new();
         let mut c3: String<13> = String::new();
         match self {
+            // a `/digit` call: `CQ CALL` (type 4, no grid; a modifier does not fit, `Session::command` refuses it)
+            TxMsg::Cq if cfg.my_hashed && matches!(cfg.cq, CqModifier::None) => {
+                let _ = c1.push_str("CQ");
+                return (c1, cfg.my_call.clone(), c3);
+            }
             TxMsg::Cq => match &cfg.cq {
                 CqModifier::FreeText(t) => {
                     let _ = c1.push_str(t);
@@ -245,6 +286,33 @@ impl TxMsg {
                 }
             },
             TxMsg::Std { to, exchange } => {
+                let x = exchange.as_str();
+                let (my_h, to_h) = (cfg.my_hashed, needs_hash(to));
+                // WSJT-X's forms when one call is a hash (`genStdMsgs`): ours hashed, `TO <MY> -10`, `<TO> MY RR73`, `<TO> MY` (no grid); theirs hashed, `<TO> MY -10`, `TO <MY> RR73`
+                if my_h && !to_h {
+                    if is_closing(x) {
+                        c1 = bracketed(to);
+                        c3.push_str(x).ok();
+                        return (c1, cfg.my_call.clone(), c3);
+                    }
+                    if is_report(x) {
+                        c1.push_str(to).ok();
+                        c3.push_str(x).ok();
+                        return (c1, bracketed(&cfg.my_call), c3);
+                    }
+                    c1 = bracketed(to);
+                    return (c1, cfg.my_call.clone(), c3);
+                }
+                if to_h && !my_h {
+                    if is_closing(x) {
+                        c1.push_str(to).ok();
+                        c3.push_str(x).ok();
+                        return (c1, bracketed(&cfg.my_call), c3);
+                    }
+                    c1 = bracketed(to);
+                    c3.push_str(x).ok();
+                    return (c1, cfg.my_call.clone(), c3);
+                }
                 let _ = c1.push_str(to);
                 let _ = c3.push_str(exchange);
                 return (c1, cfg.my_call.clone(), c3);
