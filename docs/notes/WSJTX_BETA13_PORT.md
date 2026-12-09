@@ -65,10 +65,11 @@ refuses it, 64 bins lower than before (Q65-15A: above about 4.71 kHz, was 5.14 k
 
 ## Not measured
 
-- **Tier C** (`scripts/run-sensitivity-sweeps.sh q65`) is run on another machine and not recorded here yet. What to
-  compare against the previous build (a git worktree of `main`, back to back on the same machine, never numbers from
-  different hours): the AWGN / 5 Hz / 20 Hz crossing per group (B / C / D / E-60, D / E-120); the unexpected decodes
-  per SNR cell (the `B90` floor and the wider trial lists are the phantom-prone parts); decode time of D / E.
+- **Tier C, run 2026-12-09 on the 3700X box** (`main` cc2542d5 and this branch back to back, one corpus, one `Cargo.lock`; `jt9` v3.3.0-beta13 built with `-DWSJTX_QT_MAJOR=5`):
+  AWGN 50% crossing, branch minus `main`: A, B, C unchanged (a30 plain +0.08 dB); D60 -3.1, E60 -3.1, D120 -4.8, E120 -4.3 dB. `main` was behind `jt9` on all four
+  D/E groups (paired McNemar); the branch is behind in none (0.9-3.5 dB ahead). Doppler spread 5 and 20 Hz (`q65_fading_sweep`, #787): `main` behind on d60/f5 and e60/f5 plain,
+  the branch behind in none. Unexpected decodes: 0 in AWGN for both builds and `jt9`; 2 in the Doppler corpus (d120 and e120, 20 Hz, -24 dB) in both builds, not examined.
+  Numbers and caveats: the #786 comment "Step 1 tier C". Still not measured: D/E decode time, Doppler for A-C and 15/30 s, `q65_ccf_22_wide` (no reason found to port it).
 - The effect of the `B90Metric` floor on 15A and 30A (their `ibw` 1-2 trials).
 - Memory: the wide row is larger (A: 192 -> 320 bins, E: 1 152 -> 1 280). `FastFadingStream` keeps 16 128 B whatever the
   sub-mode, so the streamed decode does not grow; a decode that holds the whole spectrogram is 80 KB (A) to 322 KB (E),
