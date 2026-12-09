@@ -5,7 +5,7 @@
 //! the audio: it reads one symbol's `nsps` samples at a time, makes the symbol's row, and keeps only what the metric needs.
 //! The plain, AP-hint and AP-list decodes keep the 63 narrow rows (63 x 64 `f32`, 16 KB); the **fast-fading metric streams**
 //! its wide rows into a [`FastFadingStream`], so what it keeps of them is the 63 x 64 metric, 16 128 B whatever the sub-mode,
-//! where the whole wide spectrogram is 48 KB (sub-mode A) to 290 KB (E).
+//! where the whole wide spectrogram is 80 KB (sub-mode A) to 322 KB (E).
 //!
 //! **What else it holds** (derived from the types, not measured): the per-symbol buffers, about 14 bytes a sample (the
 //! `PcmWindows` buffers, 2 + 4, and the FFT's complex buffer, 8) plus the FFT plan, and the intrinsics, another 16 128 B. They grow
@@ -23,8 +23,8 @@ use super::Q65Result;
 use super::candidate::Q65Candidate;
 use super::decode_request::{Q65SubMode, ctx_from_hash_table};
 use super::rx::{
-    MAXITERS_DEPTH1, ap_used, bp_decode, collect_data_rows, default_es_no_metric,
-    extract_data_energies_w, finish_with, for_each_data_row, list_decode, reencode, snr_db_narrow,
+    MAXITERS_DEPTH1, ap_used, bp_decode, collect_wide_rows, default_es_no_metric,
+    extract_data_energies_w, finish_with, for_each_wide_row, list_decode, reencode, snr_db_narrow,
     snr_db_wide, submode_index_from_params, wide_layout,
 };
 use super::snr::q65_snr_db_w;
@@ -79,16 +79,9 @@ pub fn decode_candidate_streamed<P: Q65SubMode, A: PcmSource>(
             model,
             default_es_no_metric(),
         );
-        for_each_data_row(
-            &mut w,
-            sample_rate,
-            start,
-            lay.nsps,
-            lay.bins_per_symbol,
-            |i| lay.wide_start + i,
-            None,
-            |row| stream.push_row(row),
-        );
+        for_each_wide_row(&mut w, sample_rate, start, &lay, None, |row| {
+            stream.push_row(row)
+        });
         let mut intrinsics = vec![0.0_f32; 64 * 63];
         let _state = stream.finish(&mut intrinsics);
         let mut codec = Q65Codec::new(code);
@@ -106,18 +99,10 @@ pub fn decode_candidate_streamed<P: Q65SubMode, A: PcmSource>(
             || {
                 q65_snr_db_w::<P, _>(&mut w, sample_rate, start, freq, &codeword, |w| {
                     // The fallback is made from the wide energies, which were not held: read them again (it rebuilds the whole
-                    // wide spectrogram, 48-290 KB). It is reached only when the composite spectrum has no baseline, which no
+                    // wide spectrogram, 80-322 KB). It is reached only when the composite spectrum has no baseline, which no
                     // input that decodes was found to cause: its content is checked by reading, the way it is reached by
                     // `snr::tests::the_snr_fallback_is_lazy_and_gets_the_windows`.
-                    let wide = collect_data_rows(
-                        w,
-                        sample_rate,
-                        start,
-                        lay.nsps,
-                        lay.bins_per_symbol,
-                        |i| lay.wide_start + i,
-                        None,
-                    );
+                    let wide = collect_wide_rows(w, sample_rate, start, &lay, None);
                     snr_db_wide::<P>(&wide, sample_rate, &codeword)
                 })
             },

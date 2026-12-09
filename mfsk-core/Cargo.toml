@@ -370,6 +370,9 @@ num-complex = { version = "0.4", default-features = false, features = ["libm"] }
 # feature provides the actual math impls; under std these become
 # no-op forwards to the f32 inherent methods.
 num-traits  = { version = "0.2", default-features = false, features = ["libm"] }
+# `erff` for the analytic Q65 fading taps past table row 63 (`fec::qra::fast_fading`, `q65.c:q65_analytical_fading_taps`); also what
+# `engine::trig`'s test holds its no_std `sinf` / `cosf` to, bit for bit. Already in the graph through num-traits' `libm` feature.
+libm        = "=0.2.16"
 rustfft     = { version = "6", optional = true }
 crc         = { version = "3", default-features = false }
 rayon       = { version = "1", optional = true }
@@ -413,8 +416,6 @@ rustfft     = { version = "6", optional = true, features = ["wasm_simd"] }
 # rustfft lets that one test provide it without touching the main
 # `fft-rustfft` feature/dependency.
 rustfft = "6"
-# Only for `engine::trig`'s test: its no_std `sinf` / `cosf` are libm's less the large-argument path, held to libm bit for bit.
-libm = "=0.2.16"
 
 # There is deliberately no `[lints.rust] unexpected_cfgs` block with a
 # hand-written `check-cfg` list here. There was one, naming every
