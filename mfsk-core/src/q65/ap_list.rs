@@ -32,7 +32,7 @@
 //! [`super::contest::contest_codewords`].
 
 use alloc::format;
-use alloc::string::ToString;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use crate::fec::qra::Q65Codec;
