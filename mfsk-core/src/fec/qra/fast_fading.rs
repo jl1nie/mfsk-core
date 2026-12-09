@@ -118,11 +118,32 @@ fn bins_per_tone(submode: u8) -> usize {
     1usize << validate_submode(submode)
 }
 
-/// Map `B90·Ts` to the fading-table index, mirroring
-/// `q65_intrinsics_fastfading`'s `hidx` calculation including the
-/// `[0, 63]` clamp: row `i` is `fading_tables::{GAUSS,LORENTZ}_TAPS_{i+1}` (see [`FadingRow::with_taps`]).
+/// Map `B90·Ts` to the fading-table row, capped at its last one (63): row `i` is
+/// `fading_tables::{GAUSS,LORENTZ}_TAPS_{i+1}` (see [`FadingRow::with_taps`]).
+///
+/// `q65_intrinsics_fastfading`'s own `hidx` has no cap since WSJT-X v3.3.0-beta13: past 63 it uses analytic taps
+/// ([`analytic_fading_taps`]), and then `FadingRow::new` is **not** `with_taps` of row 63. [`fading_row_is_analytic`] says
+/// which side of that a spread is on.
 pub fn fading_table_index(b90_ts: f32) -> usize {
     table_index(b90_ts)
+}
+
+/// `true` when `b90_ts` is past the last table row, so the window is [`analytic_fading_taps`]'s and not a table's.
+pub fn fading_row_is_analytic(b90_ts: f32) -> bool {
+    raw_index(b90_ts) > 63
+}
+
+/// Whether `b90_ts` is a spread the metric takes: finite and positive. (The C reference returns
+/// `Q65_DECODE_INVPARAMS` for the rest; here [`intrinsics_fast_fading`] and [`FadingRow`] panic, so a decoder fed a
+/// caller's value checks it first.)
+pub fn spread_is_valid(b90_ts: f32) -> bool {
+    b90_ts.is_finite() && b90_ts > 0.0
+}
+
+/// The one-sided analytic window `q65_analytical_fading_taps` builds for a spread past table row 63 (`hlen` taps, the
+/// centre one last): what [`FadingRow::new`] uses there, for a caller that gives [`FadingRow::with_taps`] its own taps.
+pub fn analytic_fading_taps(model: FadingModel, b90_ts: f32) -> Vec<f32> {
+    analytic_taps(model, b90_ts, Q65_FASTFADING_MAXWEIGHTS)
 }
 
 fn table_index(b90_ts: f32) -> usize {
@@ -175,7 +196,8 @@ fn taps_for(model: FadingModel, b90_ts: f32) -> Taps {
 fn analytic_taps(model: FadingModel, b90_ts: f32, max_half_len: usize) -> Vec<f32> {
     const LORENTZ_B90_PER_GAMMA: f32 = 12.627_503;
     const GAUSS_B90_PER_SIGMA: f32 = 3.289_707_2;
-    let hlen = ((0.5 * b90_ts).ceil() as usize + 1).clamp(2, max_half_len);
+    // clamped as a float first: a huge spread must not overflow the integer
+    let hlen = ((0.5 * b90_ts).ceil().min(max_half_len as f32) as usize + 1).clamp(2, max_half_len);
     let mut taps = vec![0.0_f32; hlen];
     match model {
         FadingModel::Gaussian => {
@@ -240,9 +262,10 @@ fn punctured_codeword_len(code: &QraCode) -> usize {
 /// Returns the [`FastFadingState`] that
 /// [`esnodb_fast_fading`] needs to estimate the decoded SNR.
 ///
-/// Panics if `submode` is above 5 or `b90_ts` is not positive (the C reference returns `Q65_DECODE_INVPARAMS`). A frame
-/// whose mean energy is zero or not finite (no noise variance) gets uniform probabilities, which no decode can
-/// satisfy (`q65.c`'s `fNoiseVar > 0` guard).
+/// Panics if `submode` is above 5 or `b90_ts` is not [`spread_is_valid`] (the C reference returns
+/// `Q65_DECODE_INVPARAMS`). A frame whose mean energy is zero or not finite (no noise variance) gets uniform
+/// probabilities and a state whose `noise_var` is not positive (`q65.c`'s `fNoiseVar > 0` guard returns an error there):
+/// the caller skips the decode on `!(state.noise_var > 0.0)`.
 pub fn intrinsics_fast_fading(
     code: &QraCode,
     intrinsics: &mut [f32],
@@ -269,8 +292,8 @@ pub fn intrinsics_fast_fading(
         "intrinsics_fast_fading: energies_wide must be N*(M*nBinsPerTone + 2*Q65_GUARD_BINS)"
     );
     assert!(
-        b90_ts > 0.0,
-        "intrinsics_fast_fading: b90_ts must be positive (got {b90_ts})"
+        spread_is_valid(b90_ts),
+        "intrinsics_fast_fading: b90_ts must be finite and positive (got {b90_ts})"
     );
 
     // Pick the weighting window for the requested spread: a calibrated
@@ -407,7 +430,7 @@ pub struct FadingRow {
 impl FadingRow {
     /// The metric of `code`'s alphabet (Q65's `QRA15_65_64_IRR_E23`) at `submode` (0..=5: A..F), spread `b90_ts` and
     /// `model`; `decoder_es_no_metric` as for [`intrinsics_fast_fading`]. Panics if `submode` is above 5 or `b90_ts` is
-    /// not positive.
+    /// not [`spread_is_valid`].
     pub fn new(
         code: &QraCode,
         submode: u8,
@@ -422,11 +445,12 @@ impl FadingRow {
     /// [`new`](Self::new) with the table row given by the caller: `taps` must be row
     /// [`fading_table_index`]`(b90_ts)` of the model, `fading_tables::GAUSS_TAPS_{i+1}` or
     /// `fading_tables::LORENTZ_TAPS_{i+1}` (then the result is `new`'s, bit for bit), for a spread whose row is
-    /// below the table's last (row 63 and up are the analytic taps, of up to [`Q65_FASTFADING_MAXWEIGHTS`] entries,
-    /// which `new` builds and a caller of `with_taps` may pass as any slice of at most that length). `new` indexes the
+    /// below the table's last (rows 64 and up are the analytic taps, of up to [`Q65_FASTFADING_MAXWEIGHTS`] entries:
+    /// `new` builds them with [`analytic_fading_taps`], and `with_taps` takes any slice of at most that length). `new` indexes the
     /// model's table of rows, so all 64 rows are linked (both models' when the model is not a constant); a
     /// decoder that names only the rows its spread sweep reaches keeps the others out of its image. Measured
-    /// (armv7a-none-eabihf, `opt-level = "z"`, LTO, the four Lorentzian rows Q65-60D's sweep reaches):
+    /// (armv7a-none-eabihf, `opt-level = "z"`, LTO, the four Lorentzian rows Q65-60D's sweep reached up to WSJT-X
+    /// beta11; beta13's list reaches seven rows, and more at Deep depth: not re-measured):
     /// `.rodata` 4 144 -> 752 bytes. A wrong row is not detected: the metric is then that of another spread.
     pub fn with_taps(
         code: &QraCode,
@@ -438,8 +462,8 @@ impl FadingRow {
         let big_m = code.M;
         let bpt = bins_per_tone(submode);
         assert!(
-            b90_ts > 0.0,
-            "FadingRow: b90_ts must be positive (got {b90_ts})"
+            spread_is_valid(b90_ts),
+            "FadingRow: b90_ts must be finite and positive (got {b90_ts})"
         );
         assert!(
             (1..=Q65_FASTFADING_MAXWEIGHTS).contains(&taps.len()),
@@ -539,7 +563,7 @@ impl FadingRow {
     /// One symbol's probabilities from its `metric`: divided by `noise_var`, `exp` of the excess over the largest (clamped
     /// at +-85), normalised to a probability vector. `metric` and `out` are `M` long; `noise_var` must be positive and
     /// finite; a zero, negative or NaN one (a frame with no energy, `q65.c`'s `fNoiseVar > 0` guard) gives uniform
-    /// probabilities, which no decode can satisfy.
+    /// probabilities, and the caller skips the decode.
     pub fn probabilities(&self, metric: &[f32], noise_var: f32, out: &mut [f32]) {
         assert_eq!(
             metric.len(),
@@ -1262,7 +1286,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "b90_ts must be positive")]
+    #[should_panic(expected = "b90_ts must be finite and positive")]
     fn a_non_positive_spread_is_refused() {
         let _ = state_at(5, 0.0, FadingModel::Lorentzian);
     }
@@ -1296,5 +1320,30 @@ mod tests {
                 "{model:?}: centre last"
             );
         }
+    }
+
+    /// `new` is `with_taps` of the analytic window past table row 63, and of the table row below it; a huge spread
+    /// clamps to the guard band instead of overflowing.
+    #[test]
+    fn new_past_the_table_is_with_the_analytic_taps() {
+        let code = &QRA15_65_64_IRR_E23;
+        for model in [FadingModel::Gaussian, FadingModel::Lorentzian] {
+            for b90_ts in [200.0_f32, 400.0, 1.0e30] {
+                assert!(fading_row_is_analytic(b90_ts));
+                let taps = analytic_fading_taps(model, b90_ts);
+                assert!(taps.len() <= Q65_FASTFADING_MAXWEIGHTS);
+                let a = FadingRow::new(code, 5, b90_ts, model, 1.5);
+                let b = FadingRow::with_taps(code, 5, b90_ts, &taps, 1.5);
+                assert!(
+                    a.weights()
+                        .iter()
+                        .zip(b.weights())
+                        .all(|(x, y)| x.to_bits() == y.to_bits())
+                );
+            }
+            assert!(!fading_row_is_analytic(3.0));
+        }
+        assert!(spread_is_valid(0.05) && !spread_is_valid(0.0) && !spread_is_valid(f32::NAN));
+        assert!(!spread_is_valid(f32::INFINITY) && !spread_is_valid(-1.0));
     }
 }

@@ -38,7 +38,7 @@ use crate::engine::dsp::symbol_fft::SymbolFft;
 use crate::engine::pipeline::{ScanRow, push_unique};
 use crate::engine::{DecodeContext, FrameLayout, MessageCodec, ModulationParams};
 use crate::fec::qra::{
-    FadingModel, Q65_GUARD_BINS, Q65Codec, intrinsics_fast_fading, wide_row_len,
+    FadingModel, Q65_GUARD_BINS, Q65Codec, intrinsics_fast_fading, spread_is_valid, wide_row_len,
 };
 use crate::fec::qra15_65_64::QRA15_65_64_IRR_E23;
 use crate::msg::ApHint;
@@ -379,11 +379,14 @@ fn extract_data_energies_wide_chirped<P: ModulationParams>(
 /// Where the wide rows of a candidate sit in a symbol's spectrum, and whether they fit.
 pub(super) struct WideLayout {
     pub(super) nsps: usize,
-    /// Bins at the start of a row that fall below FFT bin 0 (a carrier within `Q65_GUARD_BINS` bins of DC): they take the
-    /// row's mean over the bins that exist, as `q65_s1_to_s3` fills what runs off the spectrum (v3.3.0-beta13
-    /// `d91be9f8e`). `spec64` reads those bins of the analytic signal's negative side instead; a real FFT has no such
-    /// side, and its mirror image would be the signal itself. Deliberate divergence, nothing measured beyond
-    /// `q65_roundtrip::scan_finds_signal_at_low_dial_frequency` (Q65-30A at 400 Hz, a 128-bin window from 400 - 427 Hz).
+    /// Bins at the start of a row that fall below FFT bin 0 (a carrier within `Q65_GUARD_BINS` bins of DC): they are 0.
+    /// `spec64` reads them (`if(i.lt.0) i=i+nsps`) from the negative side of `q65_analytic`'s signal, which that routine
+    /// zeroes (`analytic(nfft2/2+1:nfft2-1)=0`): all that is there is the symbol window's leakage from the positive side,
+    /// a few bins from DC at most. A real FFT has no negative side (its mirror image is the signal itself), so the bins
+    /// are set to 0 and the leakage is ignored: a divergence, measured only by
+    /// `q65_roundtrip::scan_finds_signal_at_low_dial_frequency` (Q65-30A at 400 Hz, 7 bins) and not at all for a
+    /// carrier closer to DC. The row mean, as `q65_s1_to_s3` fills what runs off `s1`, was tried first and is not
+    /// upstream's value here: it raises `noise_var` by `lead / bins_per_symbol` against upstream's zeros.
     pub(super) lead: usize,
     /// First FFT bin of a row that exists: `Q65_GUARD_BINS` bins before the central bin of data tone 0, or bin 0.
     pub(super) wide_start: usize,
@@ -392,7 +395,10 @@ pub(super) struct WideLayout {
 }
 
 /// The geometry [`extract_data_energies_wide_chirped`] and a streamed decode share. `None` when the frame does not fit in
-/// `audio_len` samples at `start_sample`, or the carrier is too close to DC, or the wide window runs past Nyquist.
+/// `audio_len` samples at `start_sample`, or the wide window runs past Nyquist (what lies below DC is padded, see
+/// [`WideLayout::lead`]). Past Nyquist is still refused where upstream pads it (`q65_s1_to_s3`) or wraps it (`spec64`):
+/// the 128 guard moves that edge 64 bins down (Q65-15A: from about 5.14 kHz to 4.71 kHz); not ported, nothing
+/// measured there.
 pub(super) fn wide_layout<P: ModulationParams>(
     sample_rate: u32,
     base_freq_hz: f32,
@@ -426,7 +432,7 @@ pub(super) fn wide_layout<P: ModulationParams>(
 }
 
 /// [`for_each_data_row`] for a [`WideLayout`]: each row is `lay.bins_per_symbol` long, the first `lay.lead` bins (below
-/// FFT bin 0) set to the mean of the rest. `sink` is handed the same buffer each time.
+/// FFT bin 0) zero. `sink` is handed the same buffer each time.
 pub(super) fn for_each_wide_row<W: super::windows::SymbolWindows>(
     audio: &mut W,
     sample_rate: u32,
@@ -446,10 +452,7 @@ pub(super) fn for_each_wide_row<W: super::windows::SymbolWindows>(
         |i| lay.wide_start + i,
         chirp,
         |row| {
-            if lead > 0 {
-                let mean = row.iter().sum::<f32>() / row.len() as f32;
-                full[..lead].fill(mean);
-            }
+            // `full[..lead]` stays 0: it is never written
             full[lead..].copy_from_slice(row);
             sink(&full);
         },
@@ -580,7 +583,7 @@ pub(super) fn snr_db_narrow<P: ModulationParams>(energies: &[f32], codeword: &[i
 /// Like [`snr_db_narrow`] but for the **wide** per-symbol energies
 /// layout from [`extract_data_energies_wide`] /
 /// [`averaged_data_energies_wide`] (used by every fast-fading-metric
-/// decode path). Each tone's bin sits at row offset `64 + tone *
+/// decode path). Each tone's bin sits at row offset `Q65_GUARD_BINS + tone *
 /// bins_per_tone` within the `64 * bins_per_tone + 2 * Q65_GUARD_BINS`-wide window —
 /// see [`extract_data_energies_wide`]'s doc comment for the layout
 /// derivation.
@@ -875,11 +878,14 @@ pub(crate) fn decode_at_fading_for<P: ModulationParams>(
     ap_hint: Option<Q65Ap<'_>>,
     ctx: &DecodeContext,
 ) -> Option<Q65Result> {
+    if !spread_is_valid(b90_ts) {
+        return None; // `q65.c`: `Q65_DECODE_INVPARAMS`
+    }
     let energies = extract_data_energies_wide::<P>(audio, sample_rate, start_sample, base_freq_hz)?;
 
     // Wide energies → fast-fading intrinsic distributions over GF(64).
     let mut intrinsics = vec![0.0_f32; 64 * 63];
-    let _state = intrinsics_fast_fading(
+    let state = intrinsics_fast_fading(
         &QRA15_65_64_IRR_E23,
         &mut intrinsics,
         &energies,
@@ -888,6 +894,9 @@ pub(crate) fn decode_at_fading_for<P: ModulationParams>(
         model,
         default_es_no_metric(),
     );
+    if state.noise_var.is_nan() || state.noise_var <= 0.0 {
+        return None; // a frame with no energy: `q65.c`'s `fNoiseVar > 0` guard
+    }
 
     let mut codec = Q65Codec::new(&QRA15_65_64_IRR_E23);
     let mut info_syms = [0_i32; 13];
@@ -1409,6 +1418,10 @@ pub(crate) fn ibwa_for_submode(submode: u8) -> i32 {
 /// spreads in the same trial budget with the exponents `1, 3, 5, 6, 7, 8, 10, 11, 12`, so `ibw` is `1..=9` there.
 pub(crate) fn likelihood_width(submode: u8, ibw: i32) -> f32 {
     const WIDE_INDICES: [i32; 9] = [1, 3, 5, 6, 7, 8, 10, 11, 12];
+    debug_assert!(
+        submode < 3 || (1..=9).contains(&ibw),
+        "likelihood_width: trial {ibw} is outside 1..=9 for D/E/F"
+    );
     if submode >= 3 {
         1.72_f32.powi(WIDE_INDICES[(ibw - 1) as usize])
     } else {
@@ -1602,7 +1615,7 @@ fn decode_at_grid_for<P: ModulationParams>(
                         // in the multi-period fading sweep,
                         // `decode_multi_period_for`, which faithfully tries
                         // both).
-                        let _state = intrinsics_fast_fading(
+                        let state = intrinsics_fast_fading(
                             &QRA15_65_64_IRR_E23,
                             &mut intrinsics,
                             energies,
@@ -1611,6 +1624,9 @@ fn decode_at_grid_for<P: ModulationParams>(
                             FadingModel::Lorentzian,
                             es_no,
                         );
+                        if state.noise_var.is_nan() || state.noise_var <= 0.0 {
+                            continue; // no energy in the frame: `q65.c`'s `fNoiseVar > 0` guard
+                        }
 
                         let Ok(iterations) = bp_decode(
                             &mut codec,
@@ -1800,8 +1816,11 @@ fn decode_fading_with_energies<P: ModulationParams>(
     model: FadingModel,
     ctx: &DecodeContext,
 ) -> Option<Q65Result> {
+    if !spread_is_valid(b90_ts) {
+        return None;
+    }
     let mut intrinsics = vec![0.0_f32; 64 * 63];
-    let _state = intrinsics_fast_fading(
+    let state = intrinsics_fast_fading(
         &QRA15_65_64_IRR_E23,
         &mut intrinsics,
         energies,
@@ -1810,6 +1829,9 @@ fn decode_fading_with_energies<P: ModulationParams>(
         model,
         default_es_no_metric(),
     );
+    if state.noise_var.is_nan() || state.noise_var <= 0.0 {
+        return None;
+    }
 
     let mut codec = Q65Codec::new(&QRA15_65_64_IRR_E23);
     let mut info_syms = [0_i32; 13];
@@ -2411,5 +2433,49 @@ mod tests {
         assert_eq!(high.lead, 0);
         assert_eq!(low.bins_per_symbol, high.bins_per_symbol);
         assert_eq!(high.bins_per_symbol, 64 + 2 * Q65_GUARD_BINS);
+    }
+
+    /// The bins below FFT bin 0 are zero, and the rest is the narrow-window rows' bins as they are.
+    #[test]
+    fn the_bins_below_dc_are_zero() {
+        let audio = synthesize_standard("CQ", "K1ABC", "FN42", 12_000, 400.0, 0.3).expect("synth");
+        let mut slot = vec![0.0_f32; 12_000];
+        slot.extend_from_slice(&audio);
+        slot.resize(12_000 * 30, 0.0);
+        let lay = wide_layout::<Q65a30>(12_000, 400.0, slot.len(), 12_000).expect("fits");
+        assert_eq!(lay.lead, 7);
+        let mut windows = slot.as_slice();
+        let wide = collect_wide_rows(&mut windows, 12_000, 12_000, &lay, None);
+        assert_eq!(wide.len(), 63 * lay.bins_per_symbol);
+        for row in wide.chunks_exact(lay.bins_per_symbol) {
+            assert!(row[..lay.lead].iter().all(|&v| v == 0.0));
+            assert!(row[lay.lead..].iter().all(|&v| v >= 0.0));
+            assert!(row[lay.lead..].iter().any(|&v| v > 0.0));
+        }
+    }
+
+    /// A spread that is not finite and positive is `Q65_DECODE_INVPARAMS` upstream: nothing decodes, and nothing panics
+    /// (the C ABI hands a caller's `fading_b90_ts` straight to this).
+    #[test]
+    fn a_bad_spread_decodes_nothing_and_does_not_panic() {
+        let audio = synthesize_standard("CQ", "K1ABC", "FN42", 12_000, 1500.0, 0.3).expect("synth");
+        let mut slot = vec![0.0_f32; 12_000];
+        slot.extend_from_slice(&audio);
+        slot.resize(12_000 * 30, 0.0);
+        let ctx = DecodeContext::default();
+        for b90_ts in [0.0, -1.0, f32::NAN, f32::INFINITY, 1.0e30] {
+            let r = decode_at_fading_for::<Q65a30>(
+                &slot,
+                12_000,
+                12_000,
+                1500.0,
+                b90_ts,
+                FadingModel::Lorentzian,
+                None,
+                &ctx,
+            );
+            // 1e30 is finite and positive: the window clamps to the guard band and the decode runs
+            assert!(r.is_none() || b90_ts == 1.0e30, "b90_ts {b90_ts}");
+        }
     }
 }

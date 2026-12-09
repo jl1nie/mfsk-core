@@ -456,7 +456,7 @@ fn decode_q3_on_s1<P: ModulationParams>(
         let s3 = s1_to_s3(src, i0, c.ipk, c.jpk, j0, mode_q65);
         for ibw in ibwa..=ibwb {
             let b90_ts = likelihood_width(submode, ibw) / baud;
-            let _ = intrinsics_fast_fading(
+            let state = intrinsics_fast_fading(
                 &QRA15_65_64_IRR_E23,
                 &mut intrinsics,
                 &s3,
@@ -465,6 +465,9 @@ fn decode_q3_on_s1<P: ModulationParams>(
                 FadingModel::Lorentzian,
                 es_no,
             );
+            if state.noise_var.is_nan() || state.noise_var <= 0.0 {
+                continue;
+            }
             let Some((idx, info, plog)) =
                 codec.decode_with_codeword_list_llh(&intrinsics, codewords)
             else {

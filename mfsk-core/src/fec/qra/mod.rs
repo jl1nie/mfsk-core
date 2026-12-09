@@ -42,6 +42,7 @@ pub mod q65;
 pub use code::{DecoderScratch, ExtrinsicResult, QraCode, QraCodeType};
 pub use fast_fading::{
     FadingModel, FadingRow, FastFadingState, FastFadingStream, Q65_FASTFADING_MAXWEIGHTS,
-    Q65_GUARD_BINS, esnodb_fast_fading, fading_table_index, intrinsics_fast_fading, wide_row_len,
+    Q65_GUARD_BINS, analytic_fading_taps, esnodb_fast_fading, fading_row_is_analytic,
+    fading_table_index, intrinsics_fast_fading, spread_is_valid, wide_row_len,
 };
 pub use q65::{Q65_LLH_THRESHOLD, Q65Codec, Q65DecodeError};

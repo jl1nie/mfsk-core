@@ -30,7 +30,7 @@ use super::rx::{
 use super::snr::q65_snr_db_w;
 use super::windows::{PcmWindows, SymbolWindows};
 use crate::engine::source::PcmSource;
-use crate::fec::qra::{FastFadingStream, Q65Codec};
+use crate::fec::qra::{FastFadingStream, Q65Codec, spread_is_valid};
 use crate::fec::qra15_65_64::QRA15_65_64_IRR_E23;
 
 /// Decode `cand` from `src`, read forward, for sub-mode `P`; the sample values are `i16 / 32768`, the scale the decoder works
@@ -71,6 +71,9 @@ pub fn decode_candidate_streamed<P: Q65SubMode, A: PcmSource>(
 
     let ap = cand.ap();
     if let Some((model, b90_ts)) = cand.fading {
+        if !spread_is_valid(b90_ts) {
+            return None; // `q65.c`: `Q65_DECODE_INVPARAMS`
+        }
         let lay = wide_layout::<P>(sample_rate, freq, w.len(), start)?;
         let mut stream = FastFadingStream::new(
             code,
@@ -83,7 +86,10 @@ pub fn decode_candidate_streamed<P: Q65SubMode, A: PcmSource>(
             stream.push_row(row)
         });
         let mut intrinsics = vec![0.0_f32; 64 * 63];
-        let _state = stream.finish(&mut intrinsics);
+        let state = stream.finish(&mut intrinsics);
+        if state.noise_var.is_nan() || state.noise_var <= 0.0 {
+            return None; // a frame with no energy: `q65.c`'s `fNoiseVar > 0` guard
+        }
         let mut codec = Q65Codec::new(code);
         let mut info_syms = [0_i32; 13];
         let iterations =
