@@ -218,6 +218,13 @@ fn ap_list_with_suffix_dx_call_returns_none_on_silence() {
         for list in [
             standard_qso_codewords("K1ABC", "JA1ABC", "PM95"),
             standard_qso_codewords("JA1ABC", "K1ABC/R", "FN42"),
+            // beta13's other shapes: a nonstandard MyCall with a suffixed DX call (the CQ and
+            // RRR / RR73 / 73), the hashed forms for a nonstandard call either way, and the
+            // 205-entry list a missing grid leaves.
+            standard_qso_codewords("PJ4/K1ABC", "JA1ABC/P", "PM95"),
+            standard_qso_codewords("PJ4/K1ABC", "JA1ABC", "PM95"),
+            standard_qso_codewords("K1ABC", "PJ4/JA1ABC", "PM95"),
+            standard_qso_codewords("K1ABC", "JA1ABC", ""),
         ] {
             let r = decode_candidate::<Q65a30>(
                 &audio,

@@ -764,6 +764,9 @@ fn apply_extras(
             x.max_drift = e.max_drift;
             x.callers = q65_callers.clone();
             if e.fading_b90_ts.is_finite() {
+                if e.fading_b90_ts <= 0.0 {
+                    return Err(invalid("fading_b90_ts must be positive".into()));
+                }
                 let model = match e.fading_model {
                     0 => mfsk_core::fec::qra::FadingModel::Gaussian,
                     1 => mfsk_core::fec::qra::FadingModel::Lorentzian,

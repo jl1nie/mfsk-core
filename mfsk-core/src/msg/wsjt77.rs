@@ -2046,8 +2046,8 @@ fn is_standard_callsign_trimmed(call: &str) -> bool {
 /// `call` (after trimming) is longer than 3 characters and ends in `/R` or `/P`: the test
 /// `stdcall_suffix`, `ft8_a8d`, `getmsg` and `q65_set_list` all make before they look at a
 /// suffix (`n.gt.3`, `c12(n-1:n).eq.'/R' .or. ...'/P'`). [`is_standard_callsign`] already
-/// behaves as `stdcall_suffix` (v3.3.0-beta4) for real calls: it strips one suffix, and
-/// `K1ABC/R/P` is refused.
+/// behaves as `stdcall_suffix` (v3.3.0-beta13) for real calls: it strips one suffix, and a `/` left
+/// (`K1ABC/R/P`, `PJ4/K1ABC/P`) means a compound call, which is refused.
 #[cfg_attr(
     not(any(
         feature = "q65",
@@ -3305,6 +3305,23 @@ mod tests {
         assert!(!is_standard_callsign(""));
         assert!(!is_standard_callsign("ABCDEFG"));
         assert!(!is_standard_callsign("123"));
+    }
+
+    /// `stdcall_suffix` (v3.3.0-beta13): one trailing `/R` or `/P` is stripped, a `/` left means a compound call.
+    #[test]
+    fn a_slash_left_after_the_suffix_is_nonstandard() {
+        for c in ["K1ABC/R", "K1ABC/P", "JA1ABC/P"] {
+            assert!(is_standard_callsign(c), "{c}");
+        }
+        for c in [
+            "PJ4/K1ABC",
+            "PJ4/K1ABC/P",
+            "K1ABC/R/P",
+            "K1ABC/QRP/R",
+            "K1ABC/QRP",
+        ] {
+            assert!(!is_standard_callsign(c), "{c}");
+        }
     }
 
     #[test]

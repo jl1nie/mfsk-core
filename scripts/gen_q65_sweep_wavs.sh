@@ -15,7 +15,12 @@
 # via the full WSJT-X CMake build:
 #   cmake --build ~/wsjtx-build --target q65sim -j"$(nproc)"
 #
-# File naming:  q65_<submode>_awgn_<snr_tag>_<trial>.wav
+# A Doppler-spread (fading) corpus, for the sub-modes built for it: `FDOP=5 SUBMODES="d60 e60 d120 e120" scripts/gen_q65_sweep_wavs.sh
+# <q65sim> embedded-poc/assets/q65_fading_sweep` (and again with FDOP=20). `FDOP` is q65sim's Doppler spread in Hz; the files are named
+# `q65_<submode>_f<FDOP>_...` and the SNR grid is `OFFSETS`, which for a fading corpus should reach lower than the AWGN default (the spread costs
+# sensitivity). One FDOP per call, into the same dir; `q65_fading_snr_sweep` reads it.
+#
+# File naming:  q65_<submode>_<awgn|f<FDOP>>_<snr_tag>_<trial>.wav
 #   submode:  a15 | a30 | a60 | b60 | c60 | d60 | e60 | d120 | e120 | a300
 #   snr_tag:  m27 = -27 dB, p05 = +5 dB
 #   trial:    01..TRIALS
@@ -61,6 +66,9 @@ if [[ ! -x "$Q65SIM" ]]; then
   exit 1
 fi
 
+FDOP="${FDOP:-0}"
+CHAN="awgn"
+[[ "$FDOP" != "0" ]] && CHAN="f$FDOP"
 MSG="CQ JL1NIE PM95"
 F0=1500
 TRIALS="${TRIALS:-15}"
@@ -79,8 +87,17 @@ CONFIGS=(
   "a300:300:A:-35"
 )
 
+# Only these sub-modes, if SUBMODES is set (space separated).
+if [[ -n "${SUBMODES:-}" ]]; then
+  KEEP=()
+  for C in "${CONFIGS[@]}"; do
+    for M in $SUBMODES; do [[ "${C%%:*}" == "$M" ]] && KEEP+=("$C"); done
+  done
+  CONFIGS=("${KEEP[@]}")
+fi
+
 # Offsets (dB) relative to each config's analytical threshold.
-OFFSETS="9 6 3 2 1 0 -1 -2 -3 -5 -7"
+OFFSETS="${OFFSETS:-9 6 3 2 1 0 -1 -2 -3 -5 -7}"
 
 snr_tag() {
   local snr=$1
@@ -108,7 +125,7 @@ run_cell() {
 
   local missing=0
   for T in $(seq 1 "$trials"); do
-    local dest="$OUT_DIR/q65_${submode}_awgn_${tag}_$(printf '%02d' "$T").wav"
+    local dest="$OUT_DIR/q65_${submode}_${CHAN}_${tag}_$(printf '%02d' "$T").wav"
     [[ -f "$dest" ]] || (( missing++ )) || true
   done
   if (( missing == 0 )); then
@@ -123,8 +140,8 @@ run_cell() {
   (
     cd "$tmpd"
     # q65sim "msg" A-E freq fDop DT f1 Stp TRp Nsig Nfile SNR
-    # fDop=0 DT=0 f1=0 Stp=0 -> clean AWGN, no Doppler/drift/tracking.
-    "$Q65SIM" "$MSG" "$letter" "$F0" 0.0 0.0 0.0 0 "$period" 1 "$trials" "$snr" >/dev/null
+    # fDop=0 DT=0 f1=0 Stp=0 -> clean AWGN, no Doppler/drift/tracking; FDOP>0 is a Doppler spread of that many Hz, still no drift or tracking.
+    "$Q65SIM" "$MSG" "$letter" "$F0" "$FDOP" 0.0 0.0 0 "$period" 1 "$trials" "$snr" >/dev/null
     # q65sim's filename index increments by (period/30) per file, not
     # by 1 (q65sim.f90: istart=(ifile*period*2)-(period*2), fname
     # index = istart/60 = (ifile-1)*period/30) -- confirmed by direct
@@ -145,14 +162,14 @@ run_cell() {
         local step=$(( period / 30 ))
         src="$(printf '000000_%04d.wav' "$(( (T - 1) * step ))")"
       fi
-      dest="$OUT_DIR/q65_${submode}_awgn_${tag}_$(printf '%02d' "$T").wav"
+      dest="$OUT_DIR/q65_${submode}_${CHAN}_${tag}_$(printf '%02d' "$T").wav"
       [[ -f "$src" ]] && mv "$src" "$dest"
     done
   )
 }
 
 export -f run_cell snr_tag
-export Q65SIM OUT_DIR TRIALS MSG F0
+export Q65SIM OUT_DIR TRIALS MSG F0 FDOP CHAN
 
 TOTAL_CELLS=$(( ${#CONFIGS[@]} * $(echo $OFFSETS | wc -w) ))
 # Refuse an unseeded simulator, and an out-dir whose WAVs came from another
