@@ -12,6 +12,40 @@
 //! the request and reading its clock is not known (a USB CI-V port: a few ms, to be measured on a
 //! radio); it is inside the error this reports as `err_us`.
 
+/// UTC (Unix seconds) from a whole reply frame to `23 00`, "MY position data" (IC-705 CI-V reference,
+/// 2020-07-21, p. 25): after the command and sub-command, 27 BCD bytes: latitude 5, longitude 6,
+/// altitude 4, course 2, speed 3, then the date `yyyymmddHHMMSS` 7. `None` for a frame that is not
+/// that, or whose date is not a date (what a radio with no fix sends is not in the reference: to be
+/// seen on one). The date's offset is derived from the field lengths, not seen on a radio.
+/// Same reading as `apps/portable/src/cat.rs`. Here, not in `civ_frame`, so that the Pico (which has no `heapless` frame type) can include this file alone.
+pub fn gps_utc_of(frame: &[u8]) -> Option<i64> {
+    let n = frame.len();
+    if n != 6 + 27 + 1 || frame[4] != 0x23 || frame[5] != 0x00 || frame[n - 1] != 0xFD {
+        return None;
+    }
+    let d = &frame[6 + 20..n - 1];
+    let bcd = |b: u8| (b >> 4 <= 9 && b & 15 <= 9).then(|| (b >> 4) as i64 * 10 + (b & 15) as i64);
+    let (year, mon, day) = (bcd(d[0])? * 100 + bcd(d[1])?, bcd(d[2])?, bcd(d[3])?);
+    let (h, m, sec) = (bcd(d[4])?, bcd(d[5])?, bcd(d[6])?);
+    if !(2000..=2099).contains(&year)
+        || !(1..=12).contains(&mon)
+        || !(1..=31).contains(&day)
+        || h > 23
+        || m > 59
+        || sec > 60
+    {
+        return None;
+    }
+    // days from the civil date (H. Hinnant's algorithm)
+    let y = year - (mon <= 2) as i64;
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (mon + if mon > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + h * 3600 + m * 60 + sec)
+}
+
 /// A reading placed on the radio's second.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fix {

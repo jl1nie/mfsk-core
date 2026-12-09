@@ -22,6 +22,9 @@ mod web;
 #[path = "../../mfsk-app-shared/src/activator.rs"]
 #[allow(dead_code)]
 mod activator;
+#[path = "../../mfsk-app-shared/src/gps_edge.rs"]
+#[allow(dead_code)]
+mod gps_edge;
 #[path = "../../mfsk-app-shared/src/adif.rs"]
 #[allow(dead_code)]
 mod adif;

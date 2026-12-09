@@ -21,6 +21,7 @@ use embassy_net::udp::{PacketMetadata, UdpSocket};
 use embassy_net::{IpAddress, IpEndpoint, Ipv4Address};
 use embassy_time::{Duration, Instant, Timer};
 
+use crate::gps_edge::{self, EdgeFinder};
 use crate::{ft8, info};
 
 /// `passcode()`'s table (`include/icomudpbase.h` 190-199): the characters 32-126 mapped, everything else 0.
@@ -179,6 +180,7 @@ pub async fn session(stack: embassy_net::Stack<'static>, radio: [u8; 4], audio_b
     let ip = cfg.address.address().octets();
     let r = IpAddress::Ipv4(Ipv4Address::new(radio[0], radio[1], radio[2], radio[3]));
     let gen0 = crate::config::GEN.load(core::sync::atomic::Ordering::Acquire);
+    let mut gps = Gps::new();
 
     use alloc::vec;
     let meta = |n: usize| vec![PacketMetadata::EMPTY; n];
@@ -306,6 +308,23 @@ pub async fn session(stack: embassy_net::Stack<'static>, radio: [u8; 4], audio_b
                 && let Some(cmd) = queue.pop()
             {
                 civ_send(&civ, to_civ, &mut v, &mut seq_b, civ_addr, cmd, &mut out).await;
+            }
+            // the radio's GPS clock: a window of requests until its second ticks (not while a command waits: the window is 3 s at most)
+            if civ_data {
+                if gps.start.is_none() && gps.due(now) {
+                    gps.start = Some(now);
+                    gps.finder.reset();
+                }
+                if let Some(t0) = gps.start {
+                    if now - t0 > Duration::from_secs(3) {
+                        info!("icom: no GPS tick from the radio in 3 s: the clock is left as it is");
+                        gps.start = None;
+                        gps.last_end = Some(now);
+                    } else if now.as_micros() as i64 - gps.sent_us >= 25_000 {
+                        gps.sent_us = now.as_micros() as i64;
+                        civ_send(&civ, to_civ, &mut v, &mut seq_b, civ_addr, &[0x23, 0x00], &mut out).await;
+                    }
+                }
             }
             if now - t_vidle > Duration::from_millis(100) {
                 tracked(&civ, to_civ, &mut v, &[], 0x10, &mut out).await;
@@ -512,7 +531,7 @@ pub async fn session(stack: embassy_net::Stack<'static>, radio: [u8; 4], audio_b
                     continue;
                 }
                 civ_data = true;
-                civ_oks += civ_frames(&p[0x15..]);
+                civ_oks += civ_frames(&p[0x15..], &mut gps, Instant::now().as_micros() as i64);
             }
             _ => {}
         }
@@ -571,12 +590,62 @@ fn feed(slotter: &mut crate::rx::Slotter, est: &mut mfsk_core::slotgrid::AnchorE
     *k = n;
 }
 
+/// Setting the clock from the radio's GPS (`23 00`), for a summit with no SNTP: ask every 25 ms for up to 3 s until its second ticks over
+/// ([`gps_edge`], the same method as the CoreS3's `civ_usb.rs`). Built, not run on a board or a radio.
+struct Gps {
+    finder: EdgeFinder,
+    /// when the last `23 00` went out (Instant us), and when this window began
+    sent_us: i64,
+    start: Option<Instant>,
+    /// the end of the last window, and the offset this wrote (`UTC_OFF_NS`: SNTP's later value is not taken back)
+    last_end: Option<Instant>,
+    wrote: i64,
+}
+
+impl Gps {
+    const fn new() -> Self {
+        Self { finder: EdgeFinder::new(), sent_us: 0, start: None, last_end: None, wrote: 0 }
+    }
+
+    /// Whether a window should be open now: no clock yet (no SNTP) or one this set, a retry every 10 s, a re-sync every 10 min
+    fn due(&self, now: Instant) -> bool {
+        let off = ft8::UTC_OFF_NS.load(core::sync::atomic::Ordering::Relaxed);
+        if off != 0 && off != self.wrote {
+            return false; // SNTP's
+        }
+        match self.last_end {
+            None => true,
+            Some(t) => now - t >= Duration::from_secs(if off == 0 { 10 } else { 600 }),
+        }
+    }
+
+    /// A `23 00` reply that carries a date, arrived at `arrival_us` (Instant).
+    fn reply(&mut self, secs: i64, arrival_us: i64) {
+        let mid = (self.sent_us + arrival_us) / 2;
+        let Some(fix) = self.finder.feed(mid, secs) else { return };
+        self.finder.reset();
+        self.start = None;
+        self.last_end = Some(Instant::now());
+        let utc_us = fix.utc_us_at(arrival_us);
+        let off = ft8::UTC_OFF_NS.load(core::sync::atomic::Ordering::Relaxed);
+        let before = (off != 0).then(|| arrival_us + off / 1_000);
+        if !gps_edge::step_worth_taking(before, utc_us, off != 0) {
+            info!("icom: the radio's GPS second {} (+-{} us): the clock is right, not stepped", secs, fix.err_us / 2);
+            return;
+        }
+        self.wrote = (utc_us - arrival_us) * 1_000;
+        ft8::UTC_OFF_NS.store(self.wrote, core::sync::atomic::Ordering::Relaxed);
+        info!("icom: clock set from the radio's GPS: second {} on its tick, +-{} us (was {} us off)", secs, fix.err_us / 2, before.map(|b| utc_us - b).unwrap_or(0));
+    }
+}
+
 /// The radio's CI-V frames to this controller (`FE FE E0 <radio> <command> ... FD`): its frequency (0x03, or 0x00 when the dial moves), its mode (0x04 / 0x01), the
 /// data mode (0x1A 06), and the answers to settings (FB OK, FA refused), each as a report line.
-fn civ_frames(mut d: &[u8]) -> u32 {
+fn civ_frames(mut d: &[u8], gps: &mut Gps, arrival_us: i64) -> u32 {
     let mut oks = 0;
     while let Some(a) = d.windows(2).position(|w| w == [0xfe, 0xfe]) {
         let Some(e) = d[a..].iter().position(|&x| x == 0xfd) else { return oks };
+        let full = &d[a..a + e + 1];
         let f = &d[a + 2..a + e];
         d = &d[a + e + 1..];
         if f.len() < 3 || f[0] != 0xe0 {
@@ -600,6 +669,11 @@ fn civ_frames(mut d: &[u8]) -> u32 {
                 info!("radio: OK");
             }
             0xfa => info!("radio: refused"),
+            // the radio's own UTC (a reply without a date, no fix, is not one)
+            0x23 => match gps_edge::gps_utc_of(full) {
+                Some(secs) => gps.reply(secs, arrival_us),
+                None => info!("radio: GPS reply without a date"),
+            },
             _ => {}
         }
     }
