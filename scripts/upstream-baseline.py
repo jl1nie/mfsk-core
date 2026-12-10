@@ -114,8 +114,11 @@ def corpus_files(t):
     for p in sorted(glob.glob(os.path.join(corpus_dir(t), "*.wav"))):
         m = rx.match(os.path.basename(p))
         if m:
-            tag = m["tag"]
-            snr = -int(tag[1:]) if tag[0] == "m" else int(tag[1:])
+            tag = m.groupdict().get("tag")  # absent in a per-station corpus: each station's own SNR is in truth.tsv
+            snr = None if tag is None else (-int(tag[1:]) if tag[0] == "m" else int(tag[1:]))
+            if snr is None and t.get("per_station"):  # for `time` only: the file's mean station SNR
+                rows = truth_of(t, p)
+                snr = round(sum(float(r["snr_db"]) for r in rows) / len(rows))
             out.append((p, {g: m[g] for g in t["groups"]}, snr, int(m["trial"])))
     return out
 
@@ -124,22 +127,31 @@ _TRUTH = {}
 
 
 def truth_of(t, wav):
-    """The corpus's `truth.tsv` row for a file (scripts/gen_q65_usecase_wavs.py): what the file holds. None for a corpus without
-    one. A sequence's row is named by its base (`..._s<NN>`), without `_p<k>`."""
+    """The corpus's `truth.tsv` rows for a file: what the file holds (scripts/gen_q65_usecase_wavs.py: one row a file, columns
+    `file msg freq_hz ...`; scripts/gen_usecase_wavs.py: one row per station, `file station msg ...`). None for a corpus without
+    truth. A single-station task gets the row, a `per_station` task the list of its stations' rows. A sequence's row is named by
+    its base (`..._s<NN>`), without `_p<k>`."""
     if not t.get("truth"):
         return None
     d = corpus_dir(t)
     if d not in _TRUTH:
+        rows = {}
         with open(os.path.join(d, "truth.tsv")) as fh:
-            _TRUTH[d] = {r["file"]: r for r in csv.DictReader(fh, delimiter="\t")}
+            for r in csv.DictReader(fh, delimiter="\t"):
+                r.setdefault("others", "")
+                rows.setdefault(r["file"], []).append(r)
+        _TRUTH[d] = rows
     base = re.sub(r"_p\d+$", "", os.path.basename(wav)[:-4])
-    return _TRUTH[d][base]
+    rows = _TRUTH[d][base]
+    return rows if t.get("per_station") else rows[0]
 
 
 def upstream_args(t, group, tr=None):
     sub = dict(group)
-    if tr:  # the QSO of THIS file: `-c <mycall> -x <hiscall> -g <grid>`
+    if tr and not isinstance(tr, list):  # the QSO of THIS file: `-c <mycall> -x <hiscall> -g <grid>`
         sub.update(mycall=tr["mycall"], hiscall=tr["hiscall"], grid=tr["grid"])
+    elif isinstance(tr, list):
+        sub.update(mycall="", hiscall="", grid="")
     if "submode" in group:  # q65: a60 -> period 60, letter A
         sub["period"], sub["letter"] = group["submode"][1:], group["submode"][0].upper()
     return [a.format(**sub) for a in t["upstream_args"]]
@@ -176,8 +188,23 @@ def parse(stdout, fmt):
     return out
 
 
+def score_stations(rows, decodes, qtypes=None):
+    """A crowded or beacon file: one `(hit, extra)` per station, `extra` (the distinct decodes that are nobody's message) on
+    the first station's row only, so a file's extras are counted once."""
+    known = {r["msg"] for r in rows}
+    extra = len({msg for _dt, _f, msg, _q in decodes if msg not in known})
+    out = []
+    for i, r in enumerate(rows):
+        hit = any(msg == r["msg"] and abs(f - float(r["freq_hz"])) <= float(r["tol_hz"])
+                  and (qtypes is None or q in qtypes) for _dt, f, msg, q in decodes)
+        out.append((hit, extra if i == 0 else 0))
+    return out
+
+
 def score(t, decodes, qtypes=None, group=None, tr=None):
     s = t["score"]
+    if isinstance(tr, list):
+        return score_stations(tr, decodes, qtypes)
     if tr:  # this file's own message and frequency; the other stations of a crowded file are not "extra"
         known = {tr["msg"]} | {o.split("@")[0] for o in tr["others"].split(";") if o}
         hit = any(msg == tr["msg"] and abs(f - float(tr["freq_hz"])) <= float(tr["tol_hz"])
@@ -272,10 +299,17 @@ def cmd_generate(task, jobs):
         fh.write(f"# written by scripts/upstream-baseline.py generate; machine={platform.machine()}\n")
         fh.write(",".join(cols + ["snr_db", "trial", "pass", "extra"]) + "\n")
         for (p, g, snr, trial), r in zip(files, res):
-            for mode, (hit, extra) in r.items():
+            for mode, v in r.items():
                 key = [g[c] for c in t["groups"]] + ([mode] if mode else [])
-                fh.write(",".join(key + [str(snr), str(trial), str(int(hit)), str(extra)]) + "\n")
-    print(f"wrote {path}: {len(files)} files")
+                if t.get("per_station"):  # one row per station: its own SNR, trial = file * 100 + station
+                    tr = truth_of(t, p)
+                    for k, (hit, extra) in enumerate(v):
+                        fh.write(",".join(key + [str(round(float(tr[k]["snr_db"]))), str(trial * 100 + k), str(int(hit)),
+                                                 str(extra)]) + "\n")
+                else:
+                    hit, extra = v
+                    fh.write(",".join(key + [str(snr), str(trial), str(int(hit)), str(extra)]) + "\n")
+    print(f"wrote {path}: {len(files)} files" + (" (one row per station)" if t.get("per_station") else ""))
 
 
 # ── compare ────────────────────────────────────────────────────────────────

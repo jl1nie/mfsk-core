@@ -23,7 +23,7 @@ use mfsk_core::q65::{Q65a30, Q65a60, Q65d60, standard_qso_codewords};
 
 #[allow(dead_code)]
 mod common;
-use common::q65_truth::{self, Truth};
+use common::corpus_truth::{self as q65_truth, Truth};
 use common::{load_wav_f32_opt, parse_snr_tag};
 
 const PERIODS: usize = 5;

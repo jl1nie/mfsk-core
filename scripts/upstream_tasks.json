@@ -607,5 +607,400 @@
     "sweep_env": {},
     "sweep_csv_env": "MFSK_Q65_UC_SUMMARY_CSV",
     "sweep_dir_env": "MFSK_Q65_UC_DIR"
+  },
+  "fst4/u1": {
+    "upstream_tag": "v3.3.0-beta13",
+    "runner_csv": "fst4_u1.csv",
+    "task": "FST4 by use 1: Rx 1500 +-20 known, a message to the file's own QSO context or a CQ / other QSO, DT -0.3..0.9, near / far, awgn and b13 Watterson classes, periods 15..300 s. `jt9 -7 -d 3 -f 1500 -F 20 -c -x -g`.",
+    "upstream_bin": "jt9",
+    "upstream_args": [
+      "-7",
+      "-p",
+      "{period}",
+      "-d",
+      "3",
+      "-f",
+      "1500",
+      "-F",
+      "20",
+      "-c",
+      "{mycall}",
+      "-x",
+      "{hiscall}",
+      "-g",
+      "{grid}"
+    ],
+    "crate": "fst4 Decoder with the file's QSO (ap) and Rx 1500 +-20",
+    "score": {
+      "truth": true
+    },
+    "truth": true,
+    "corpus": "fst4_u1_sweep",
+    "file_re": "^fst4_u1_(?P<period>\\d+|[A-C])_(?P<chan>awgn|ccir_\\w+?|spread|drift)_(?P<where>near|far)_(?P<tag>[mp]\\d+)_(?P<trial>\\d+)\\.wav$",
+    "groups": [
+      "period",
+      "chan",
+      "where"
+    ],
+    "sweep_test": "usecase_sweep",
+    "sweep_filter": "uc_fst4_u1",
+    "sweep_env": {},
+    "sweep_csv_env": "MFSK_USECASE_SUMMARY_CSV",
+    "sweep_dir_env": "MFSK_USECASE_DIR"
+  },
+  "fst4/u2": {
+    "upstream_tag": "v3.3.0-beta13",
+    "runner_csv": "fst4_u2.csv",
+    "task": "FST4 by use 2: a band with 2-8 stations, each its own message, frequency (>= 25 Hz apart), DT, SNR and (half) fading, scored per station. `jt9 -7 -d 3 -L 200 -H 3000`.",
+    "upstream_bin": "jt9",
+    "upstream_args": [
+      "-7",
+      "-p",
+      "{period}",
+      "-d",
+      "3",
+      "-L",
+      "200",
+      "-H",
+      "3000"
+    ],
+    "crate": "fst4 Decoder, band 200-3000",
+    "score": {
+      "truth": true
+    },
+    "truth": true,
+    "corpus": "fst4_u2_sweep",
+    "file_re": "^fst4_u2_(?P<period>\\d+)_n(?P<size>\\d+)_(?P<trial>\\d+)\\.wav$",
+    "groups": [
+      "period",
+      "size"
+    ],
+    "per_station": true,
+    "sweep_test": "usecase_sweep",
+    "sweep_filter": "uc_fst4_u2",
+    "sweep_env": {},
+    "sweep_csv_env": "MFSK_USECASE_SUMMARY_CSV",
+    "sweep_dir_env": "MFSK_USECASE_DIR"
+  },
+  "fst4w/u1": {
+    "upstream_tag": "v3.3.0-beta13",
+    "runner_csv": "fst4w_u1.csv",
+    "task": "FST4W by use 1: one beacon (call grid dBm) in 1400-1600, DT -0.3..0.9, awgn / moderate / poor fading, 120 and 300 s. `jt9 -W -d 3 -f 1500 -F 100`.",
+    "upstream_bin": "jt9",
+    "upstream_args": [
+      "-W",
+      "-p",
+      "{period}",
+      "-d",
+      "3",
+      "-f",
+      "1500",
+      "-F",
+      "100"
+    ],
+    "crate": "fst4w Decoder, Rx 1500 +-100",
+    "score": {
+      "truth": true
+    },
+    "truth": true,
+    "corpus": "fst4w_u1_sweep",
+    "file_re": "^fst4w_u1_(?P<period>\\d+|[A-C])_(?P<chan>awgn|ccir_\\w+?|spread|drift)_(?P<tag>[mp]\\d+)_(?P<trial>\\d+)\\.wav$",
+    "groups": [
+      "period",
+      "chan"
+    ],
+    "sweep_test": "usecase_sweep",
+    "sweep_filter": "uc_fst4w_u1",
+    "sweep_env": {},
+    "sweep_csv_env": "MFSK_USECASE_SUMMARY_CSV",
+    "sweep_dir_env": "MFSK_USECASE_DIR"
+  },
+  "fst4w/u2": {
+    "upstream_tag": "v3.3.0-beta13",
+    "runner_csv": "fst4w_u2.csv",
+    "task": "FST4W by use 2: a beacon band, 2-8 stations in 1400-1600 (>= 10 Hz apart), scored per station.",
+    "upstream_bin": "jt9",
+    "upstream_args": [
+      "-W",
+      "-p",
+      "{period}",
+      "-d",
+      "3",
+      "-f",
+      "1500",
+      "-F",
+      "100"
+    ],
+    "crate": "fst4w Decoder, Rx 1500 +-100",
+    "score": {
+      "truth": true
+    },
+    "truth": true,
+    "corpus": "fst4w_u2_sweep",
+    "file_re": "^fst4w_u2_(?P<period>\\d+)_n(?P<size>\\d+)_(?P<trial>\\d+)\\.wav$",
+    "groups": [
+      "period",
+      "size"
+    ],
+    "per_station": true,
+    "sweep_test": "usecase_sweep",
+    "sweep_filter": "uc_fst4w_u2",
+    "sweep_env": {},
+    "sweep_csv_env": "MFSK_USECASE_SUMMARY_CSV",
+    "sweep_dir_env": "MFSK_USECASE_DIR"
+  },
+  "jt65/u1": {
+    "upstream_tag": "v3.3.0-beta13",
+    "runner_csv": "jt65_u1.csv",
+    "task": "JT65 by use 1: JT65A, Rx 1500 +-20, a message to the file's QSO context or CQ / other, DT -0.5..1.5, near / far. `jt9 -6 -b A -d 3 -f 1500 -F 20 -c -x -g`.",
+    "upstream_bin": "jt9",
+    "upstream_args": [
+      "-6",
+      "-p",
+      "60",
+      "-b",
+      "{period}",
+      "-d",
+      "3",
+      "-f",
+      "1500",
+      "-F",
+      "20",
+      "-c",
+      "{mycall}",
+      "-x",
+      "{hiscall}",
+      "-g",
+      "{grid}"
+    ],
+    "crate": "jt65 chase + hint with the file's QSO, Rx 1500 +-20",
+    "score": {
+      "truth": true
+    },
+    "truth": true,
+    "corpus": "jt65_u1_sweep",
+    "file_re": "^jt65_u1_(?P<period>\\d+|[A-C])_(?P<chan>awgn)_(?P<where>near|far)_(?P<tag>[mp]\\d+)_(?P<trial>\\d+)\\.wav$",
+    "groups": [
+      "period",
+      "where"
+    ],
+    "sweep_test": "usecase_sweep",
+    "sweep_filter": "uc_jt65_u1",
+    "sweep_env": {},
+    "sweep_csv_env": "MFSK_USECASE_SUMMARY_CSV",
+    "sweep_dir_env": "MFSK_USECASE_DIR"
+  },
+  "jt65/u2": {
+    "upstream_tag": "v3.3.0-beta13",
+    "runner_csv": "jt65_u2.csv",
+    "task": "JT65 by use 2: JT65A on a disturbed path, a Doppler spread of 0.2-3 Hz and a drift of +-2 Hz/min, as u1. (The crate has no JT65B / C: `jt9 -6 -b B|C` decodes them, `Decoder<Jt65>` does not; recorded in the benchmark note.)",
+    "upstream_bin": "jt9",
+    "upstream_args": [
+      "-6",
+      "-p",
+      "60",
+      "-b",
+      "{period}",
+      "-d",
+      "3",
+      "-f",
+      "1500",
+      "-F",
+      "20",
+      "-c",
+      "{mycall}",
+      "-x",
+      "{hiscall}",
+      "-g",
+      "{grid}"
+    ],
+    "crate": "jt65 chase + hint with the file's QSO, Rx 1500 +-20",
+    "score": {
+      "truth": true
+    },
+    "truth": true,
+    "corpus": "jt65_u2_sweep",
+    "file_re": "^jt65_u2_(?P<period>\\d+|[A-C])_(?P<chan>spread)_(?P<where>near|far)_(?P<tag>[mp]\\d+)_(?P<trial>\\d+)\\.wav$",
+    "groups": [
+      "period",
+      "where"
+    ],
+    "sweep_test": "usecase_sweep",
+    "sweep_filter": "uc_jt65_u2",
+    "sweep_env": {},
+    "sweep_csv_env": "MFSK_USECASE_SUMMARY_CSV",
+    "sweep_dir_env": "MFSK_USECASE_DIR"
+  },
+  "jt9/u1": {
+    "upstream_tag": "v3.3.0-beta13",
+    "runner_csv": "jt9_u1.csv",
+    "task": "JT9 by use 1: one station anywhere in 300-2770 Hz, DT -1.5..1.5 s (a clock error), CQ / QSO messages. `jt9 -9 -p 60 -d 3 -L 200 -H 3000`.",
+    "upstream_bin": "jt9",
+    "upstream_args": [
+      "-9",
+      "-p",
+      "60",
+      "-d",
+      "3",
+      "-L",
+      "200",
+      "-H",
+      "3000"
+    ],
+    "crate": "jt9 Decoder, band 200-3000, Deep",
+    "score": {
+      "truth": true
+    },
+    "truth": true,
+    "corpus": "jt9_u1_sweep",
+    "file_re": "^jt9_u1_(?P<period>\\d+)_awgn_(?P<where>near|far)_(?P<tag>[mp]\\d+)_(?P<trial>\\d+)\\.wav$",
+    "groups": [
+      "where"
+    ],
+    "sweep_test": "usecase_sweep",
+    "sweep_filter": "uc_jt9_u1",
+    "sweep_env": {},
+    "sweep_csv_env": "MFSK_USECASE_SUMMARY_CSV",
+    "sweep_dir_env": "MFSK_USECASE_DIR"
+  },
+  "jt9/u2": {
+    "upstream_tag": "v3.3.0-beta13",
+    "runner_csv": "jt9_u2.csv",
+    "task": "JT9 by use 2: a crowded band, 3-12 stations (>= 20 Hz apart), scored per station.",
+    "upstream_bin": "jt9",
+    "upstream_args": [
+      "-9",
+      "-p",
+      "60",
+      "-d",
+      "3",
+      "-L",
+      "200",
+      "-H",
+      "3000"
+    ],
+    "crate": "jt9 Decoder, band 200-3000, Deep",
+    "score": {
+      "truth": true
+    },
+    "truth": true,
+    "corpus": "jt9_u2_sweep",
+    "file_re": "^jt9_u2_(?P<period>\\d+)_n(?P<size>\\d+)_(?P<trial>\\d+)\\.wav$",
+    "groups": [
+      "size"
+    ],
+    "per_station": true,
+    "sweep_test": "usecase_sweep",
+    "sweep_filter": "uc_jt9_u2",
+    "sweep_env": {},
+    "sweep_csv_env": "MFSK_USECASE_SUMMARY_CSV",
+    "sweep_dir_env": "MFSK_USECASE_DIR"
+  },
+  "wspr/u1": {
+    "upstream_tag": "v3.3.0-beta13",
+    "runner_csv": "wspr_u1.csv",
+    "task": "WSPR by use 1: one beacon in 1400-1600, DT -1..2 s, drift +-2 Hz/min. `wsprd`.",
+    "upstream_bin": "wsprd",
+    "upstream_args": [],
+    "crate": "wspr DecodeRequest",
+    "score": {
+      "truth": true,
+      "format": "wsprd"
+    },
+    "truth": true,
+    "corpus": "wspr_u1_sweep",
+    "file_re": "^wspr_u1_(?P<period>\\d+)_drift_(?P<tag>[mp]\\d+)_(?P<trial>\\d+)\\.wav$",
+    "groups": [],
+    "sweep_test": "usecase_sweep",
+    "sweep_filter": "uc_wspr_u1",
+    "sweep_env": {},
+    "sweep_csv_env": "MFSK_USECASE_SUMMARY_CSV",
+    "sweep_dir_env": "MFSK_USECASE_DIR"
+  },
+  "wspr/u2": {
+    "upstream_tag": "v3.3.0-beta13",
+    "runner_csv": "wspr_u2.csv",
+    "task": "WSPR by use 2: a busy band, 10-40 beacons in 1400-1600 (>= 3 Hz apart), drift, scored per station.",
+    "upstream_bin": "wsprd",
+    "upstream_args": [],
+    "crate": "wspr DecodeRequest",
+    "score": {
+      "truth": true,
+      "format": "wsprd"
+    },
+    "truth": true,
+    "corpus": "wspr_u2_sweep",
+    "file_re": "^wspr_u2_(?P<period>\\d+)_n(?P<size>\\d+)_(?P<trial>\\d+)\\.wav$",
+    "groups": [
+      "size"
+    ],
+    "per_station": true,
+    "sweep_test": "usecase_sweep",
+    "sweep_filter": "uc_wspr_u2",
+    "sweep_env": {},
+    "sweep_csv_env": "MFSK_USECASE_SUMMARY_CSV",
+    "sweep_dir_env": "MFSK_USECASE_DIR"
+  },
+  "ft4/u1": {
+    "upstream_tag": "v3.3.0-beta13",
+    "runner_csv": "ft4_u1.csv",
+    "task": "FT4 by use 1: one station anywhere in 300-2700 Hz, DT -0.3..0.8, awgn and b13 Watterson, near the Rx frequency or far. `jt9 -5 -d 3 -L 200 -H 3000` (as ft4/t1).",
+    "upstream_bin": "jt9",
+    "upstream_args": [
+      "-5",
+      "-d",
+      "3",
+      "-L",
+      "200",
+      "-H",
+      "3000"
+    ],
+    "crate": "ft4 DecodeRequest as ft4/t1",
+    "score": {
+      "truth": true
+    },
+    "truth": true,
+    "corpus": "ft4_u1_sweep",
+    "file_re": "^ft4_u1_7_(?P<chan>awgn|ccir_\\w+?)_(?P<where>near|far)_(?P<tag>[mp]\\d+)_(?P<trial>\\d+)\\.wav$",
+    "groups": [
+      "chan",
+      "where"
+    ],
+    "sweep_test": "usecase_sweep",
+    "sweep_filter": "uc_ft4_u1",
+    "sweep_env": {},
+    "sweep_csv_env": "MFSK_USECASE_SUMMARY_CSV",
+    "sweep_dir_env": "MFSK_USECASE_DIR"
+  },
+  "ft4/u2": {
+    "upstream_tag": "v3.3.0-beta13",
+    "runner_csv": "ft4_u2.csv",
+    "task": "FT4 by use 2: a contest band, 5-30 stations (>= 20 Hz apart), SNR -21..+8, half of them faded, scored per station.",
+    "upstream_bin": "jt9",
+    "upstream_args": [
+      "-5",
+      "-d",
+      "3",
+      "-L",
+      "200",
+      "-H",
+      "3000"
+    ],
+    "crate": "ft4 DecodeRequest as ft4/t1",
+    "score": {
+      "truth": true
+    },
+    "truth": true,
+    "corpus": "ft4_u2_sweep",
+    "file_re": "^ft4_u2_7_n(?P<size>\\d+)_(?P<trial>\\d+)\\.wav$",
+    "groups": [
+      "size"
+    ],
+    "per_station": true,
+    "sweep_test": "usecase_sweep",
+    "sweep_filter": "uc_ft4_u2",
+    "sweep_env": {},
+    "sweep_csv_env": "MFSK_USECASE_SUMMARY_CSV",
+    "sweep_dir_env": "MFSK_USECASE_DIR"
   }
 }

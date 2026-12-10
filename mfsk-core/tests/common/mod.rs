@@ -5,9 +5,9 @@
 pub mod air_channel;
 pub mod channel;
 pub mod corpus;
+pub mod corpus_truth;
 #[allow(dead_code)]
 pub mod iq;
-pub mod q65_truth;
 // The CoreS3 FT4 receiver reproduced on the host. Gated the way it
 // compiles: `ft4` for the protocol, and one FFT backend because
 // `engine::sync2d` needs one.

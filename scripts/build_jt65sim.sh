@@ -19,6 +19,8 @@
 #         -DWSJT_GENERATE_DOCS=OFF -DWSJT_SKIP_MANPAGES=ON
 #   cmake --build ~/wsjtx-build --target jt65sim -j"$(nproc)"
 #
+# Usage: build_jt65sim.sh [cmake-build-dir] [out-dir] [target]   (target defaults to jt65sim; b13: fst4sim, ft4sim too)
+#
 # WHY RE-LINK AT ALL
 #
 # `libwsjt_fort.a` carries upstream's `sgran.o`, which seeds C `rand()`
@@ -34,11 +36,12 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 BUILD_DIR="${1:-$HOME/wsjtx-build}"
-OUT_DIR="${2:-$REPO_ROOT/target/jt65sim}"
+SIM="${3:-jt65sim}"   # any simulator target of the CMake tree that links libwsjt_fort.a (fst4sim, ft4sim, jt65sim, ...)
+OUT_DIR="${2:-$REPO_ROOT/target/$SIM}"
 
-LINK_TXT="$BUILD_DIR/CMakeFiles/jt65sim.dir/link.txt"
+LINK_TXT="$BUILD_DIR/CMakeFiles/$SIM.dir/link.txt"
 if [[ ! -f "$LINK_TXT" ]]; then
-  echo "error: no CMake jt65sim target at $BUILD_DIR" >&2
+  echo "error: no CMake $SIM target at $BUILD_DIR" >&2
   echo "Configure and build it first -- see this script's header." >&2
   exit 1
 fi
@@ -48,7 +51,7 @@ OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 BUILD="$OUT_DIR/build"
 mkdir -p "$BUILD"
 
-echo "Re-linking jt65sim from $BUILD_DIR ..."
+echo "Re-linking $SIM from $BUILD_DIR ..."
 
 (
   cd "$BUILD"
@@ -58,11 +61,11 @@ echo "Re-linking jt65sim from $BUILD_DIR ..."
 # The CMake link line, with our object inserted ahead of the archives and
 # the output path redirected. Everything else is upstream's own command.
 LINE="$(cat "$LINK_TXT")"
-LINE="${LINE/-o jt65sim/-o $OUT_DIR/jt65sim}"
+LINE="${LINE/-o $SIM /-o $OUT_DIR/$SIM }"
 LINE="${LINE/libwsjt_fort.a/$BUILD/sgran_stub.o libwsjt_fort.a}"
 
 ( cd "$BUILD_DIR" && eval "$LINE" )
 
 echo ""
-echo "Built: $OUT_DIR/jt65sim"
-echo "Run 'scripts/gen_jt65_sweep_wavs.sh $OUT_DIR/jt65sim' to generate the corpus."
+echo "Built: $OUT_DIR/$SIM"
+echo "Run 'scripts/gen_jt65_sweep_wavs.sh $OUT_DIR/$SIM' to generate the corpus."

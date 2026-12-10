@@ -40,7 +40,7 @@ use mfsk_core::q65::{
 
 #[allow(dead_code)]
 mod common;
-use common::q65_truth::{self, Truth};
+use common::corpus_truth::{self as q65_truth, Truth};
 use common::{load_wav_f32_opt, parse_snr_tag};
 
 const RX_HZ: f32 = 1500.0;

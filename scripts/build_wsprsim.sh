@@ -78,6 +78,9 @@ echo "  [5/14] hashing.f90 + hash.f90 + nhash.c"
 gfortran "${FFLAGS[@]}" -c "$LIB/hashing.f90"
 gfortran "${FFLAGS[@]}" -c "$LIB/hash.f90"
 gcc -O2 -c "$LIB/wsprd/nhash.c"
+# b13 packs the message in C (`wspr_pack_message`, called by wqencode.f90); older trees have no such file
+[ -f "$LIB/lookup3.c" ] && gcc -O2 -c "$LIB/lookup3.c"   # b13: nhash.c calls wsjt_hashlittle
+[ -f "$LIB/wsprd/wspr_pack.c" ] && gcc -O2 -I"$LIB/wsprd" -c "$LIB/wsprd/wspr_pack.c"
 
 echo "  [6/14] wqencode.f90 (WSPR source encoding)"
 gfortran "${FFLAGS[@]}" -c "$LIB/wqencode.f90"
@@ -109,7 +112,7 @@ gfortran "${FFLAGS[@]}" -c "$SCRIPT_DIR/wsprsim_watterson_stub.f90" -o watterson
 echo "  [13/14] link wsprsim"
 gfortran "${FFLAGS[@]}" \
   wavhdr.o deg2grid.o grid2deg.o fmtmsg.o packjt.o \
-  hashing.o hash.o nhash.o wqencode.o encode232.o inter_wspr.o \
+  hashing.o hash.o nhash.o $( [ -f wspr_pack.o ] && echo wspr_pack.o ) $( [ -f lookup3.o ] && echo lookup3.o ) wqencode.o encode232.o inter_wspr.o \
   genwspr.o wspr_wav.o gran.o sgran.o \
   init_random_seed_f90.o init_random_seed_c.o watterson_stub.o \
   "$LIB/wsprd/wsprsimf.f90" \
