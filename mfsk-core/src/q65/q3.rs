@@ -34,6 +34,7 @@ use super::rx::{
     likelihood_width, submode_index_from_params,
 };
 use super::symspec::{NSTEP, S1, s1_to_s3, symspec};
+use super::sync::Timing;
 use super::sync_pattern::Q65_SYNC_POSITIONS;
 
 /// Where and how widely to look — `q65_dec0`'s `nfqso`, `ntol` and the
@@ -230,16 +231,8 @@ fn decode_q3_on_s1<P: ModulationParams>(
     let nsps = (sample_rate as f32 * P::SYMBOL_DT).round() as usize;
     let submode = submode_index_from_params::<P>();
     let mode_q65 = 1i64 << submode;
-    let df = sample_rate as f32 / nsps as f32;
-    let dtstep = nsps as f32 / (NSTEP as f32 * sample_rate as f32);
-    // `lag1=-1.0/dtstep`, `lag2=<late>/dtstep + 0.9999`, integer assignment.
-    let lag1 = (-1.0 / dtstep) as i64;
-    let lag2 = (params.late_sec / dtstep + 0.9999) as i64;
-    let j0 = if nsps >= 7200 {
-        (1.0 / dtstep) as i64
-    } else {
-        (0.5 / dtstep) as i64
-    };
+    let t = Timing::new(nsps, sample_rate, params.late_sec);
+    let (df, lag1, lag2, j0) = (t.df, t.lag1, t.lag2, t.j0);
     let ia = (params.ftol_hz / df) as i64;
     let ia2 = ia.max(10 * mode_q65).max((100.0 / df).round() as i64);
     let iia = (200.0 / df) as i64;
