@@ -637,7 +637,13 @@ fn q65_request_shapes() {
         };
         check_text(
             "q65_30a_averaged",
-            text(MultiPeriodRequest::<Q65a30>::new(&refs, 12_000, 12_000 * 15, params).decode()),
+            // The crate's own ladder over averaged energies: the 0.12 behaviour these fixtures froze (WSJT-X's
+            // `iavg=2` alone, without an Rx frequency, decodes nothing here).
+            text(
+                MultiPeriodRequest::<Q65a30>::new(&refs, 12_000, 12_000 * 15, params)
+                    .averaging_ladder(true)
+                    .decode(),
+            ),
         );
         let ap = standard_qso_codewords("K1JT", "K9AN", "");
         check_text(
@@ -646,6 +652,8 @@ fn q65_request_shapes() {
                 MultiPeriodRequest::<Q65a30>::new(&refs, 12_000, 12_000 * 15, params)
                     .ap_list(&ap)
                     .rx_freq(1010.0)
+                    .averaged_ap_list(true)
+                    .averaging_ladder(true)
                     .decode(),
             ),
         );
@@ -1093,6 +1101,8 @@ mod via_decoder {
             let x = |ap: bool| {
                 let mut e = Q65Extras::default();
                 e.search = tune(0.5, 29.5, 8);
+                e.averaged_ap_list = true;
+                e.averaging_ladder = true;
                 e.ap_list = if ap {
                     standard_qso_codewords("K1JT", "K9AN", "")
                 } else {

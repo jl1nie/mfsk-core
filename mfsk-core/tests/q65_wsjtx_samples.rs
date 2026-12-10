@@ -165,8 +165,9 @@ fn ionoscatter_6m_full_stack_decodes_via_averaging() {
         max_candidates: 8,
     };
 
-    let decodes_no_ap =
-        MultiPeriodRequest::<Q65a30>::new(&slot_refs, 12_000, nominal_mid, params).decode();
+    let decodes_no_ap = MultiPeriodRequest::<Q65a30>::new(&slot_refs, 12_000, nominal_mid, params)
+        .averaging_ladder(true)
+        .decode();
     eprintln!(
         "[info] ionoscatter multi-period (no AP-list): {} unique decode(s) across {} slot(s)",
         decodes_no_ap.len(),
@@ -191,6 +192,8 @@ fn ionoscatter_6m_full_stack_decodes_via_averaging() {
     let ap_codewords = standard_qso_codewords("K1JT", "K9AN", "");
     let decodes_ap = MultiPeriodRequest::<Q65a30>::new(&slot_refs, 12_000, nominal_mid, params)
         .ap_list(&ap_codewords)
+        .averaged_ap_list(true)
+        .averaging_ladder(true)
         .decode();
     eprintln!(
         "[info] ionoscatter multi-period (AP-list K1JT/K9AN): {} unique decode(s)",
@@ -475,6 +478,44 @@ fn eme_10ghz_60d_decodes_with_fading_metric() {
 /// WSJT-X samples tree but had no corresponding test — Q65-60B was
 /// the only one of the six wired sub-modes with a real off-air
 /// recording available and not yet exercised.
+/// The same recordings, WSJT-X's own flow only (`q65_decode.f90` `iavg=2`: `q65_ccf_22` + `q65_dec_q012` on the
+/// averaged `s1a` at the Rx frequency, no crate-own ladder), which jt9 `-d 17` runs: what the flags above add to it.
+#[test]
+fn tropo_1296_60b_upstream_averaging_needs_the_rx_frequency() {
+    let Some(dir) = samples_dir("60B_1296_Troposcatter") else {
+        common::skip_or_fail("Q65 golden 60B_1296_Troposcatter");
+        return;
+    };
+    let mut paths: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("wav"))
+        .collect();
+    paths.sort();
+    let audios: Vec<Vec<f32>> = paths.iter().filter_map(read_wsjtx_wav).collect();
+    let refs: Vec<&[f32]> = audios.iter().map(|v| v.as_slice()).collect();
+    let params = SearchParams {
+        freq_min_hz: 200.0,
+        freq_max_hz: 3_000.0,
+        time_tolerance_early_sec: 1.0,
+        time_tolerance_late_sec: 1.0,
+        score_threshold: 0.05,
+        max_candidates: 20,
+    };
+    let run = |rx: Option<f32>| -> Vec<String> {
+        let mut r = MultiPeriodRequest::<Q65b60>::new(&refs, 12_000, 12_000, params);
+        if let Some(f) = rx {
+            r = r.rx_freq(f).ftol(20.0);
+        }
+        r.decode().into_iter().map(|d| d.message).collect()
+    };
+    // Measured 2026-12-11: `q65_dec_q012` on `s1a` at the Rx frequency decodes it, the candidate list's
+    // `q65_loops` (single period) does not.
+    assert_eq!(run(Some(1002.0)), ["VK7MO VK7PD QE38"]);
+    assert!(run(None).is_empty(), "no Rx frequency, no `q012` on `s1a`");
+}
+
 #[test]
 fn tropo_1296_60b_decodes_via_averaging() {
     let Some(dir) = samples_dir("60B_1296_Troposcatter") else {
@@ -510,8 +551,9 @@ fn tropo_1296_60b_decodes_via_averaging() {
         max_candidates: 8,
     };
 
-    let decodes_no_ap =
-        MultiPeriodRequest::<Q65b60>::new(&slot_refs, 12_000, nominal_mid, params).decode();
+    let decodes_no_ap = MultiPeriodRequest::<Q65b60>::new(&slot_refs, 12_000, nominal_mid, params)
+        .averaging_ladder(true)
+        .decode();
     eprintln!(
         "[info] 1296 troposcatter multi-period (no AP-list): {} unique decode(s) across {} slot(s)",
         decodes_no_ap.len(),
@@ -528,6 +570,8 @@ fn tropo_1296_60b_decodes_via_averaging() {
     let ap_codewords = standard_qso_codewords("VK7MO", "VK7PD", "");
     let decodes_ap = MultiPeriodRequest::<Q65b60>::new(&slot_refs, 12_000, nominal_mid, params)
         .ap_list(&ap_codewords)
+        .averaged_ap_list(true)
+        .averaging_ladder(true)
         .decode();
     eprintln!(
         "[info] 1296 troposcatter multi-period (AP-list VK7MO/VK7PD): {} unique decode(s)",

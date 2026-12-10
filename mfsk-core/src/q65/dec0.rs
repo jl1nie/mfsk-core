@@ -24,7 +24,7 @@ use crate::engine::{FrameLayout, ModulationParams};
 
 use super::rx::{Q65Result, dedup_freq_tol_hz, submode_index_from_params};
 use super::search::SearchParams;
-use super::symspec::{NSTEP, s1_to_s3, symspec};
+use super::symspec::{NSTEP, S1, s1_to_s3, symspec};
 use super::sync::{Ccf22Params, SyncCandidate as Sync22, Timing, ccf_22};
 
 /// `nfqso` and `ntol`, Hz: where `q65_dec0` looks first.
@@ -58,6 +58,7 @@ pub(super) fn scan_literal<P: ModulationParams + FrameLayout>(
     on_result: Option<&(dyn Fn(&Q65Result) + Sync)>,
     gate: &BudgetGate<'_>,
     pre: &[(SyncCandidate, f32)],
+    avg: Option<(&S1, Option<&S1>)>,
     mut q012: impl FnMut(&[f32], usize, f32) -> Option<Q65Result>,
     mut loops: impl FnMut(&SyncCandidate, f32) -> Option<Q65Result>,
 ) -> Vec<Q65Result> {
@@ -73,7 +74,15 @@ pub(super) fn scan_literal<P: ModulationParams + FrameLayout>(
     );
     let slot_start =
         nominal_start_sample as i64 - (P::TX_START_OFFSET_S * sample_rate as f32) as i64;
-    let (s1, raw) = symspec::<P>(audio, sample_rate, slot_start);
+    // `iavg=2` (`q65_decode.f90:518-560`) syncs and cuts `s3` from the running average `s1a` instead of this period.
+    let own;
+    let (s1, raw): (&S1, Option<&S1>) = match avg {
+        Some((s1a, raw_a)) => (s1a, raw_a),
+        None => {
+            own = symspec::<P>(audio, sample_rate, slot_start);
+            (&own.0, own.1.as_ref())
+        }
+    };
 
     // `nfqso` as `q65_ccf_22` takes it; without an Rx frequency the band's centre and half width, which is the
     // whole band (and, with a drift search, the window upstream narrows to around `nfqso`).
@@ -85,7 +94,7 @@ pub(super) fn scan_literal<P: ModulationParams + FrameLayout>(
         ),
     };
     let sync = ccf_22(
-        &s1,
+        s1,
         &Ccf22Params {
             timing,
             nfa: params.freq_min_hz,
@@ -117,7 +126,7 @@ pub(super) fn scan_literal<P: ModulationParams + FrameLayout>(
     if let (Some(rx), true) = (opts.rx, sync.found) {
         let i0 = (rx.nfqso / timing.df).round() as i64;
         // `q65.f90:508-516`: `raw_prepared` for C, D, E (`nsmo >= 8`), else `s1`.
-        let src = raw.as_ref().unwrap_or(&s1);
+        let src = raw.unwrap_or(s1);
         let s3 = s1_to_s3(src, i0, sync.ipk, sync.jpk, timing.j0, mode_q65);
         let start = start_of(sync.jpk);
         if gate.proceed() {

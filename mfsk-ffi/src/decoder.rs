@@ -41,6 +41,16 @@ pub const MFSK_PARAM_DEEP_SEARCH: u32 = 1 << 1;
 /// EME delay (`emedelay`).
 pub const MFSK_PARAM_EME_DELAY: u32 = 1 << 2;
 
+/// [`MfskExtras::q65_options`]: a first sync on the unsmoothed spectrogram (#551; not WSJT-X's).
+pub const MFSK_Q65_UNSMOOTHED_SYNC: u32 = 1 << 0;
+/// The sync curve's highest point is a candidate below SNR 6 (#552; not WSJT-X's).
+pub const MFSK_Q65_ADMIT_SYNC_PEAK: u32 = 1 << 1;
+/// With averaging, the AP-list decode on averaged narrow energies (not WSJT-X's).
+pub const MFSK_Q65_AVERAGED_AP_LIST: u32 = 1 << 2;
+/// With averaging, the fast-fading and plain BP ladder on averaged narrow energies (not WSJT-X's).
+pub const MFSK_Q65_AVERAGING_LADDER: u32 = 1 << 3;
+const MFSK_Q65_ALL: u32 = 0b1111;
+
 /// [`MfskParams::ap_mode`]: no AP (`lft8apon = .false.`).
 pub const MFSK_AP_OFF: u32 = 0;
 /// Only the CQ hypothesis (`lapcqonly`).
@@ -448,6 +458,7 @@ fn extras_unset() -> MfskExtras {
         max_drift: 0,
         fading_b90_ts: f32::NAN,
         fading_model: 0,
+        q65_options: 0,
     }
 }
 
@@ -573,7 +584,8 @@ fn apply_extras(
         || e.message_filter != 0
         || sync_min.is_some();
     let nb_set = e.nb_percent != 0 || e.nb_sweep_step != 0;
-    let q65_set = e.pileup != 0 || e.max_drift != 0 || e.fading_b90_ts.is_finite();
+    let q65_set =
+        e.pileup != 0 || e.max_drift != 0 || e.fading_b90_ts.is_finite() || e.q65_options != 0;
 
     // Options no mode but a few have, checked once.
     let refuse = |cond: bool, what: &str| -> Result<(), (MfskStatus, String)> {
@@ -762,6 +774,16 @@ fn apply_extras(
             x.ap_hint = hint;
             x.pileup = e.pileup != 0;
             x.max_drift = e.max_drift;
+            if e.q65_options & !MFSK_Q65_ALL != 0 {
+                return Err(invalid(format!(
+                    "q65_options {:#x} has bits no option owns",
+                    e.q65_options
+                )));
+            }
+            x.unsmoothed_sync = e.q65_options & MFSK_Q65_UNSMOOTHED_SYNC != 0;
+            x.admit_sync_peak = e.q65_options & MFSK_Q65_ADMIT_SYNC_PEAK != 0;
+            x.averaged_ap_list = e.q65_options & MFSK_Q65_AVERAGED_AP_LIST != 0;
+            x.averaging_ladder = e.q65_options & MFSK_Q65_AVERAGING_LADDER != 0;
             x.callers = q65_callers.clone();
             if e.fading_b90_ts.is_finite() {
                 if e.fading_b90_ts <= 0.0 {

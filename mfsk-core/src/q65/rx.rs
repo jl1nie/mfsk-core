@@ -1278,6 +1278,7 @@ pub(crate) fn decode_scan_for<P: ModulationParams + FrameLayout>(
         on_result,
         ctx,
         gate,
+        None,
     )
 }
 
@@ -1311,6 +1312,7 @@ pub(crate) fn decode_scan_with_ap_for<P: ModulationParams + FrameLayout>(
         on_result,
         ctx,
         gate,
+        None,
     )
 }
 
@@ -1327,6 +1329,7 @@ fn decode_scan_inner<P: ModulationParams + FrameLayout>(
     on_result: Option<&(dyn Fn(&Q65Result) + Sync)>,
     ctx: &DecodeContext,
     gate: &crate::engine::pipeline::BudgetGate<'_>,
+    avg: Option<(&super::symspec::S1, Option<&super::symspec::S1>)>,
 ) -> Vec<Q65Result> {
     let max_drift = drift.map_or(0, |d| d.max_bins);
     // `q65_loops` at a candidate, with the drift `q65_ccf_22` found for it.
@@ -1375,6 +1378,7 @@ fn decode_scan_inner<P: ModulationParams + FrameLayout>(
         on_result,
         gate,
         &pre,
+        avg,
         |s3, start, f0| decode_q012::<P>(s3, audio, sample_rate, start, f0, depth, ap_hint, ctx),
         loops,
     )
@@ -2005,12 +2009,43 @@ fn decode_averaged_plain_for<P: ModulationParams>(
 /// (the narrow-band energies are re-extracted from all of them).
 #[derive(Default)]
 pub(crate) struct MultiPeriod {
+    /// `s1a` of `q65_decode.f90`: the running average of the smoothed `s1`, weight `1 / min(navg, 4)` (and of
+    /// `raw_prepared` for C, D, E): what `iavg=2` syncs and decodes on.
+    s1a: Option<super::symspec::S1>,
+    raw_a: Option<super::symspec::S1>,
+    /// The unsmoothed spectrogram's average, for the crate's own ladder ([`AvgOptions::averaging_ladder`],
+    /// [`AvgOptions::averaged_ap_list`]) only.
     ema_spec: Option<super::search::Spectrogram>,
     q3_avg: Option<super::q3::AveragedSpectra>,
     history: Vec<Vec<f32>>,
     /// The candidates the last [`Self::step`]'s search kept; `None` if it ran none (the q3
     /// decode on the averaged spectra had already decoded). `SlotResult::candidates`, #697.
     pub(crate) last_candidates: Option<u32>,
+}
+
+/// What one averaged period decodes with besides upstream's flow.
+#[derive(Clone, Copy)]
+pub(crate) struct AvgOptions<'a> {
+    pub(crate) scan: super::dec0::ScanOptions,
+    pub(crate) depth: GridDepth,
+    pub(crate) ap_hint: Option<Q65Ap<'a>>,
+    /// DIVERGENCE: Stage B, the AP-list decode on averaged narrow energies (not in `q65_decode.f90`).
+    pub(crate) averaged_ap_list: bool,
+    /// DIVERGENCE: the fast-fading {3, 8, 15} x {Gaussian, Lorentzian} and plain BP over averaged narrow energies
+    /// (not in `q65_decode.f90`).
+    pub(crate) averaging_ladder: bool,
+}
+
+impl Default for AvgOptions<'_> {
+    fn default() -> Self {
+        Self {
+            scan: super::dec0::ScanOptions::default(),
+            depth: GridDepth::Fast,
+            ap_hint: None,
+            averaged_ap_list: false,
+            averaging_ladder: false,
+        }
+    }
 }
 
 impl MultiPeriod {
@@ -2021,9 +2056,11 @@ impl MultiPeriod {
         self.history.drain(..extra);
     }
 
-    /// One more period: update the averages and decode against them. At most
-    /// one decode, the first stage that succeeds, as the batch form returns
-    /// per period.
+    /// One more period: update the averages and decode against them. Upstream's flow first (`q65_decode.f90`
+    /// 263-272 and 518-560): `iavg=1`'s q3 decode on the averaged `s1a`; then `iavg=2`'s `q65_ccf_22` +
+    /// `q65_dec_q012` on `s1a` at the Rx frequency, and the candidate list of `s1a`, each decoded by `q65_loops` on
+    /// this period's audio (upstream's loops see the single period, not the average). The crate's own ladder over
+    /// averaged narrow energies runs after that, only when [`AvgOptions`] asks for it.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn step<P: ModulationParams + FrameLayout>(
         &mut self,
@@ -2033,69 +2070,115 @@ impl MultiPeriod {
         params: &super::search::SearchParams,
         ap_codewords: Option<&[[i32; 63]]>,
         q3: Option<super::q3::Q3Params>,
+        opts: &AvgOptions<'_>,
         ctx: &DecodeContext,
-    ) -> Option<Q65Result> {
+    ) -> Vec<Q65Result> {
         use super::search::{build_spectrogram, coarse_search_on_spec_for};
 
         self.last_candidates = None;
         let i = self.history.len();
-        if self.ema_spec.is_none() {
-            // Initialise the average from the first period.
-            let spec = build_spectrogram::<P>(audio, sample_rate);
-            if spec.n_time == 0 {
-                return None;
-            }
-            self.ema_spec = Some(spec);
+        let legacy = opts.averaged_ap_list || opts.averaging_ladder;
+
+        // `s1a` (`q65.f90:300-304`): `u = 1 / min(navg, 4)`; the first period is its own average.
+        let slot_start = nominal_start_sample as i64
+            - (<P as FrameLayout>::TX_START_OFFSET_S * sample_rate as f32) as i64;
+        let (s1, raw) = super::symspec::symspec::<P>(audio, sample_rate, slot_start);
+        if s1.iz == 0 || s1.jz == 0 {
+            return Vec::new();
         }
-        let ema_spec = self.ema_spec.as_mut()?;
+        let blend = |avg: &mut super::symspec::S1, new: &super::symspec::S1, u: f32| {
+            if avg.iz == new.iz && avg.jz == new.jz {
+                for (e, s) in avg.data.iter_mut().zip(&new.data) {
+                    *e = u * *s + (1.0 - u) * *e;
+                }
+            }
+            // (else: dimension mismatch, keep the prior average)
+        };
+        let u = 1.0_f32 / ((i + 1).min(4) as f32);
+        match self.s1a.as_mut() {
+            Some(a) => {
+                blend(a, &s1, u);
+                if let (Some(ra), Some(r)) = (self.raw_a.as_mut(), raw.as_ref()) {
+                    blend(ra, r, u);
+                }
+            }
+            None => {
+                self.s1a = Some(s1);
+                self.raw_a = raw;
+            }
+        }
+
+        if legacy {
+            if self.ema_spec.is_none() {
+                // Initialise the average from the first period.
+                let spec = build_spectrogram::<P>(audio, sample_rate);
+                if spec.n_time > 0 {
+                    self.ema_spec = Some(spec);
+                }
+            } else if i > 0
+                && let Some(ema_spec) = self.ema_spec.as_mut()
+            {
+                let slot_spec = build_spectrogram::<P>(audio, sample_rate);
+                // EMA update: weight = 1 / min(navg, 4), the same accumulator as `s1a`.
+                if slot_spec.n_time == ema_spec.n_time
+                    && slot_spec.n_freq == ema_spec.n_freq
+                    && slot_spec.mags_sqr.len() == ema_spec.mags_sqr.len()
+                {
+                    let one_minus = 1.0 - u;
+                    for (e, s) in ema_spec.mags_sqr.iter_mut().zip(&slot_spec.mags_sqr) {
+                        *e = u * *s + one_minus * *e;
+                    }
+                    ema_spec.noise_per_bin =
+                        u * slot_spec.noise_per_bin + one_minus * ema_spec.noise_per_bin;
+                }
+            }
+        }
         let b90_ladder = [3.0_f32, 8.0, 15.0];
         let fading_models = [FadingModel::Gaussian, FadingModel::Lorentzian];
         if q3.is_some() && self.q3_avg.is_none() {
             self.q3_avg = Some(super::q3::AveragedSpectra::new());
         }
 
-        if i > 0 {
-            let slot_spec = build_spectrogram::<P>(audio, sample_rate);
-            // EMA update: weight = 1 / min(navg, 4) — matches WSJT-X's
-            // `ntc = min(navg, 4); u = 1.0/ntc` accumulator. After the
-            // 4th slot the time constant saturates, so older history
-            // decays at a fixed rate (~25%/slot).
-            if slot_spec.n_time == ema_spec.n_time
-                && slot_spec.n_freq == ema_spec.n_freq
-                && slot_spec.mags_sqr.len() == ema_spec.mags_sqr.len()
-            {
-                let weight = 1.0_f32 / ((i + 1).min(4) as f32);
-                let one_minus = 1.0 - weight;
-                for (e, s) in ema_spec.mags_sqr.iter_mut().zip(&slot_spec.mags_sqr) {
-                    *e = weight * *s + one_minus * *e;
-                }
-                ema_spec.noise_per_bin =
-                    weight * slot_spec.noise_per_bin + one_minus * ema_spec.noise_per_bin;
-            }
-            // (else: dimension mismatch, keep prior EMA — this slot
-            // still contributes to per-candidate energy averaging.)
-        }
-
         // `iavg=1` (`q65_decode.f90:263-272`): once two periods are in, the
         // q3 decode on the averaged `s1a` at the Rx frequency, before the
-        // rest of the ladder. One result a slot, as everywhere below.
+        // rest of the ladder.
         let mut slot_decode: Option<Q65Result> = None;
         if let (Some(codewords), Some(q3p), Some(avg)) = (ap_codewords, q3, self.q3_avg.as_mut()) {
             avg.push::<P>(audio, sample_rate, q3p.slot_start);
             slot_decode =
                 super::q3::decode_q3_averaged::<P>(avg, audio, sample_rate, q3p, codewords, ctx);
         }
-
-        let candidates = if slot_decode.is_some() {
-            Vec::new()
-        } else {
-            let found =
-                coarse_search_on_spec_for::<P>(ema_spec, sample_rate, nominal_start_sample, params);
-            self.last_candidates = Some(u32::try_from(found.len()).unwrap_or(u32::MAX));
-            found
-        };
-
         self.history.push(audio.to_vec());
+        if let Some(d) = slot_decode {
+            return vec![d];
+        }
+
+        // `iavg=2`: sync and `q012` on `s1a`, the candidates' `q65_loops` on this period.
+        let gate = crate::engine::pipeline::BudgetGate::new(None);
+        let found = decode_scan_inner::<P>(
+            audio,
+            sample_rate,
+            nominal_start_sample,
+            params,
+            opts.depth,
+            &opts.scan,
+            opts.ap_hint,
+            None,
+            None,
+            ctx,
+            &gate,
+            self.s1a.as_ref().map(|a| (a, self.raw_a.as_ref())),
+        );
+        self.last_candidates = gate.candidates();
+        if !found.is_empty() || !legacy {
+            return found;
+        }
+
+        let Some(ema_spec) = self.ema_spec.as_ref() else {
+            return Vec::new();
+        };
+        let candidates =
+            coarse_search_on_spec_for::<P>(ema_spec, sample_rate, nominal_start_sample, params);
         let history_refs: Vec<&[f32]> = self.history.iter().map(Vec::as_slice).collect();
         let history = history_refs.as_slice();
 
@@ -2124,7 +2207,7 @@ impl MultiPeriod {
             let mut energies_narrow: Option<Option<Vec<f32>>> = None;
 
             // Stage B — AP-list decode on averaged narrow energies.
-            if let Some(codewords) = ap_codewords
+            if let Some(codewords) = ap_codewords.filter(|_| opts.averaged_ap_list)
                 && let Some(energies) = energies_narrow
                     .get_or_insert_with(|| {
                         averaged_data_energies::<P>(
@@ -2158,12 +2241,14 @@ impl MultiPeriod {
             // `decode_fading_with_energies` on every one of the 6 sweep
             // calls below — see that function's doc comment for why
             // this is deliberate, not an oversight.
-            if let Some(energies) = averaged_data_energies_wide::<P>(
-                history,
-                sample_rate,
-                cand.start_sample,
-                cand.freq_hz,
-            ) {
+            if opts.averaging_ladder
+                && let Some(energies) = averaged_data_energies_wide::<P>(
+                    history,
+                    sample_rate,
+                    cand.start_sample,
+                    cand.freq_hz,
+                )
+            {
                 for &b90 in &b90_ladder {
                     for &model in &fading_models {
                         if let Some(d) = decode_fading_with_energies::<P>(
@@ -2188,16 +2273,17 @@ impl MultiPeriod {
             // or computes it fresh here on first use otherwise (never
             // computed at all if Stage B or Stage C-fading already
             // succeeded above, since this line is then unreached).
-            if let Some(energies) = energies_narrow
-                .get_or_insert_with(|| {
-                    averaged_data_energies::<P>(
-                        history,
-                        sample_rate,
-                        cand.start_sample,
-                        cand.freq_hz,
-                    )
-                })
-                .as_deref()
+            if opts.averaging_ladder
+                && let Some(energies) = energies_narrow
+                    .get_or_insert_with(|| {
+                        averaged_data_energies::<P>(
+                            history,
+                            sample_rate,
+                            cand.start_sample,
+                            cand.freq_hz,
+                        )
+                    })
+                    .as_deref()
                 && let Some(d) = decode_averaged_plain_for::<P>(
                     energies,
                     history,
@@ -2212,7 +2298,7 @@ impl MultiPeriod {
             }
         }
 
-        slot_decode
+        slot_decode.into_iter().collect()
     }
 }
 
@@ -2253,6 +2339,7 @@ pub(crate) fn decode_multi_period_for<P: ModulationParams + FrameLayout>(
     params: &super::search::SearchParams,
     ap_codewords: Option<&[[i32; 63]]>,
     q3: Option<super::q3::Q3Params>,
+    opts: &AvgOptions<'_>,
     on_result: Option<&(dyn Fn(&Q65Result) + Sync)>,
     ctx: &DecodeContext,
 ) -> Vec<Q65Result> {
@@ -2266,13 +2353,14 @@ pub(crate) fn decode_multi_period_for<P: ModulationParams + FrameLayout>(
             params,
             ap_codewords,
             q3,
+            opts,
             ctx,
         );
-        if mp.ema_spec.is_none() {
+        if mp.s1a.is_none() {
             // The first period has no usable spectrogram: nothing to average.
             break;
         }
-        if let Some(d) = step {
+        for d in step {
             let dup = output
                 .iter()
                 .any(|prev| prev.message == d.message && (prev.freq_hz - d.freq_hz).abs() <= 4.0);

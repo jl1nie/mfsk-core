@@ -800,6 +800,14 @@ pub struct MultiPeriodRequest<'a, P: Q65SubMode> {
     on_result: Option<&'a (dyn Fn(&Q65Result) + Sync)>,
     /// See [`DecodeRequest::hash_table`].
     hash_table: Option<Arc<CallsignHashTable>>,
+    /// See [`MultiPeriodRequest::averaged_ap_list`].
+    averaged_ap_list: bool,
+    /// See [`MultiPeriodRequest::averaging_ladder`].
+    averaging_ladder: bool,
+    /// See [`DecodeRequest::unsmoothed_sync`].
+    unsmoothed_sync: bool,
+    /// See [`DecodeRequest::admit_sync_peak`].
+    admit_sync_peak: bool,
     _marker: PhantomData<P>,
 }
 
@@ -821,8 +829,38 @@ impl<'a, P: Q65SubMode> MultiPeriodRequest<'a, P> {
             ftol: DEFAULT_FTOL_HZ,
             on_result: None,
             hash_table: None,
+            averaged_ap_list: false,
+            averaging_ladder: false,
+            unsmoothed_sync: false,
+            admit_sync_peak: false,
             _marker: PhantomData,
         }
+    }
+
+    /// DIVERGENCE from WSJT-X (not in `q65_decode.f90`): with [`Self::ap_list`], the AP-list decode on narrow
+    /// energies averaged over the periods, at each candidate of the averaged sync. Off by default.
+    pub fn averaged_ap_list(mut self, on: bool) -> Self {
+        self.averaged_ap_list = on;
+        self
+    }
+
+    /// DIVERGENCE from WSJT-X (not in `q65_decode.f90`): fast-fading {3, 8, 15} x {Gaussian, Lorentzian} and plain
+    /// BP over narrow energies averaged over the periods, at each candidate of the averaged sync. Off by default.
+    pub fn averaging_ladder(mut self, on: bool) -> Self {
+        self.averaging_ladder = on;
+        self
+    }
+
+    /// See [`DecodeRequest::unsmoothed_sync`].
+    pub fn unsmoothed_sync(mut self, on: bool) -> Self {
+        self.unsmoothed_sync = on;
+        self
+    }
+
+    /// See [`DecodeRequest::admit_sync_peak`].
+    pub fn admit_sync_peak(mut self, on: bool) -> Self {
+        self.admit_sync_peak = on;
+        self
     }
 
     /// WSJT-X's **EME delay** ("Decode at 52 s", `emedelay=2.5`): the
@@ -925,6 +963,19 @@ impl<'a, P: Q65SubMode> MultiPeriodRequest<'a, P> {
                     late_sec: self.search_params().time_tolerance_late_sec,
                     drift_hz: 0.0,
                 }),
+            &super::rx::AvgOptions {
+                scan: super::dec0::ScanOptions {
+                    rx: self.rx_freq.map(|nfqso| super::dec0::RxWindow {
+                        nfqso,
+                        ntol: self.ftol,
+                    }),
+                    unsmoothed_sync: self.unsmoothed_sync,
+                    admit_sync_peak: self.admit_sync_peak,
+                },
+                averaged_ap_list: self.averaged_ap_list,
+                averaging_ladder: self.averaging_ladder,
+                ..Default::default()
+            },
             on_result,
             &ctx,
         );

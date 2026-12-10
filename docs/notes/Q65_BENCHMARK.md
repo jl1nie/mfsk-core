@@ -430,3 +430,27 @@ with it the real recordings in `q65_wsjtx_samples` and `iq_receiver_modes`.
 E-120 below the crossing is the one case still slower than `jt9`, at about
 1.2×. It is not profiled yet. The E sub-mode's 128 smoothing passes for the
 second sync are the obvious suspect.
+
+## The receiver as `q65_dec0` (#796, 2026-12-11)
+
+The scan, the averaging and their options follow `q65_decode.f90` / `q65.f90` of v3.3.0-beta13; the sections above
+that describe the crate's two-stage sync (#551), the highest-point admission (#552) and the averaged-energy ladder
+describe what are now the options `unsmoothed_sync`, `admit_sync_peak`, `averaged_ap_list` and `averaging_ladder`
+(default off). Where each lead over `jt9` came from, measured one stage at a time on the AWGN sweep (770 files,
+B/C/D/E-60, D/E-120, `jt9` b13): D/E the unsmoothed first sync; B60 decoding on unsmoothed spectra; averaging the
+AP list on averaged narrow energies (0 of 3 000 noise-only groups decoded). q3 alone and q3 on averaged spectra
+already equalled `jt9`.
+
+**Result, 50 % crossings (dB), literal path against `jt9` b13**, `jt9 -f 1500 -F 20` as `.rx_freq(1500).ftol(20)`:
+equal on every cell, 0 unexpected decodes. Without an Rx frequency (`jt9 -f 2400`, signal not at `nfqso`), plain /
+cq: B60 -26.61 / -27.36 against -26.46 / -27.44; C60 -22.61 / -24.25 against -22.50 / -24.08; D60 -25.50 / -25.56
+against -25.58 / -25.64; D120 -29.17 / -29.25 both; E120 -27.50 both; **E60 -23.50 / -24.07 against -22.31**
+(1.2 dB ahead, not explained). The pre-port crate: D60 -27.5 / -28.4, E60 -27.1 / -28.3, E120 -30.8 / -32.4.
+
+**Real recordings**: 60A EME 6 m, `jt9 -3 -p 60 -b A` at `-d 1` 3 stations, `-d 2` and `-d 3` 4; the literal scan
+at `GridDepth::Normal` with the EME delay 4 of 4 (the earlier test's +-30 s window added noise lags and lost
+`N0TB`). 60B 1296 troposcatter, averaged: `q65_dec_q012` on `s1a` at the Rx frequency decodes `VK7MO VK7PD QE38`;
+without an Rx frequency, only with `averaging_ladder`.
+
+Timing is not measured here (`MFSK_Q65_SWEEP` times are in the CSVs, not compared); the candidate lists are no
+longer capped at 8.
