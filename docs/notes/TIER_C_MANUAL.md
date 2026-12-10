@@ -230,7 +230,16 @@ to WAVs that carry no stamp or another seed.
 | `jt65_sweep` | `scripts/build_jt65sim.sh; scripts/gen_jt65_sweep_wavs.sh target/jt65sim/jt65sim` | 300 | 372 M |
 | `q65_sweep` | `scripts/gen_q65_sweep_wavs.sh $HOME/wsjtx-build/q65sim` | 1320 | 2.0 G |
 | `q65_fading_sweep` | `for f in 5 20; do FDOP=$f SUBMODES="d60 e60 d120 e120" OFFSETS="6 4 2 0 -2 -4 -6 -8" scripts/gen_q65_sweep_wavs.sh $HOME/wsjtx-build/q65sim embedded-poc/assets/q65_fading_sweep; done` | 640 | 1.1 G |
+| `q65_u1_sweep` .. `q65_u5_sweep` | `scripts/gen_q65_usecase_wavs.sh <u1\|u2\|u3\|u5>` and `scripts/gen_q65_averaging_wavs.sh` (u4); `q65sim` from `scripts/build_jt9_upstream.sh` | 1353 + 1152 + 720 + 1080 + 495 | 5.5 G |
 | `jtty_sweep` | `scripts/gen_jtty_sweep_wavs.sh <WSJT-X clone>` (builds `sjtty` from `v3.2.0-rc1`) | 360 | 34 M |
+
+**Q65 by use case (#796).** `q65_sweep` is one station on the Rx frequency; Q65 is used for EME, ionoscatter, with and without an Rx
+frequency, averaging periods. `q65/u1`..`u5` in `scripts/upstream_tasks.json` give `jt9` b13 and the crate the same conditions per use
+(`docs/notes/Q65_BENCHMARK.md`, "Q65 by use case"): u1 Rx known, signal 13 Hz off it; u2 EME (QSO message, AP list, DT 2.5 s, spread);
+u3 ionoscatter / rainscatter; u4 averaging (5-period sequences, one `jt9` process each); u5 a crowded band, no Rx frequency. `jt9`'s
+command line sets `emedelay = 2.5` for a 60 s Q65 only, so the crate is given `eme_delay` at 60 s, and u2 runs the oracle build
+(`JT9_ORACLE_EME_DELAY=1 JT9_ORACLE_MAX_DRIFT=1 scripts/build_jt9_upstream.sh ../WSJT-X v3.3.0-beta13`, `MFSK_ORACLE_EME_DELAY=1`
+per run). `upstream-baseline.py compare` refuses a baseline written at another release than the task's `upstream_tag`.
 
 `jt65_sweep` and `fst4_sweep` have a few upstream bookkeeping files
 tracked in git (`avemsg.txt`, `decoded.txt`, …). Move the WAVs, not

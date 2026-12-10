@@ -59,6 +59,11 @@ CI does run some `--ignored` suites, but always scoped per binary
 push-only (or on a PR carrying the `run-full-sweep` label). If you want a
 specific ignored test, name its binary the same way.
 
+**Tier C for Q65 is one task per use** (`q65/t1`-`t3` and `q65/u1`-`u5` in `scripts/upstream_tasks.json`, `docs/notes/Q65_BENCHMARK.md`
+"Q65 by use case"): Rx frequency known, EME with a QSO, ionoscatter, averaging, a crowded band with none. A Q65 comparison with `jt9` gives
+both sides the same Rx frequency, F Tol, depth, AP and EME search, and reads the baseline CSV's `upstream=` tag first (`compare` refuses a
+mismatch).
+
 **Tier C** belongs to two moments only: before a release tag, and
 after a change that plausibly moves sensitivity. It has its own
 runner, which checks the corpora are present up front instead of

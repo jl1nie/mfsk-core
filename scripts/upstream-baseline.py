@@ -130,7 +130,8 @@ def upstream_args(t, group):
 # ── upstream output ────────────────────────────────────────────────────────
 
 _JT9 = re.compile(r"\s*\d+\s+-?\d+\s+(-?[\d.]+)\s+(\d+)\s+\S\s+(.*?)\s*$")
-_TAIL = re.compile(r"(\s+\?)?(\s+a\d+)?(\s+(q\d))?\s*$")
+# `q<type>` and, for an averaged decode (q3), the number of periods after it: `q32` is type 3 over 2 periods
+_TAIL = re.compile(r"(\s+\?)?(\s+a\d+)?(\s+(q\d)\d*)?\s*$")
 _WSPRD = re.compile(r"\s*\S+\s+-?\d+\s+(-?[\d.]+)\s+([\d.]+)\s+-?\d+\s+(.*?)\s*$")
 
 
@@ -157,8 +158,16 @@ def parse(stdout, fmt):
     return out
 
 
-def score(t, decodes, qtypes=None):
+def score(t, decodes, qtypes=None, group=None):
     s = t["score"]
+    if "station_template" in s:
+        # a crowded file (q65 u5): the file passes when EVERY station's message is decoded; `n<k>` in the group's channel
+        # says how many stations `q65sim` put in it, and it names them `CQ JL1N<AA|BB|CC...> PM95`
+        n = int(re.search(r"n(\d+)", group["chan"])[1])
+        want = [s["station_template"].format(pair=chr(65 + i) * 2) for i in range(n)]
+        got = {msg for _dt, _f, msg, q in decodes if qtypes is None or q in qtypes}
+        others = {msg for _dt, _f, msg, _q in decodes if msg not in want}
+        return all(m in got for m in want), len(others)
     hit = any(
         msg == s["msg"]
         and (s.get("freq") is None or abs(f - s["freq"]) <= s["freq_tol"])
@@ -172,22 +181,58 @@ def score(t, decodes, qtypes=None):
     return hit, len(others) if s.get("count_frames") else len(set(others))
 
 
-def run_upstream(binary, args, wav, cwd):
+def run_upstream(binary, args, wav, cwd, env=None):
     shutil.copy(wav, os.path.join(cwd, "000000_0000.wav"))
     t0 = time.perf_counter()
-    r = subprocess.run([binary, *args, "000000_0000.wav"], cwd=cwd, capture_output=True, text=True)
+    r = subprocess.run([binary, *args, "000000_0000.wav"], cwd=cwd, capture_output=True, text=True,
+                       env=dict(os.environ, **(env or {})))
     return r.stdout, time.perf_counter() - t0
+
+
+_JT9_UTC = re.compile(r"\s*(\d+)\s+-?\d+\s+(-?[\d.]+)\s+(\d+)\s+\S\s+(.*?)\s*$")
+
+
+def _gen_sequence(t, wav, group):
+    """A sequence task (q65 u4): one `jt9` process over the files of a sequence, in order, so its averaging carries over.
+    The corpus names the periods `..._s<seq>_p<k>.wav`; `jt9` wants `<yymmdd>_<hhmm>.wav` slots of the same parity, which
+    is what `q65sim` itself names them (the period in minutes /30 apart). Rows: `k<k>` passes when the message is in the
+    decodes of period 1..k; `extra` is the distinct other messages over the whole sequence. `jt9` prints the time as `hhmmss`
+    below 60 s and `hhmm` from 60 s up, so a 30 s period's is divided by 100 to meet the file name's."""
+    n, s = t["sequence"]["periods"], t["score"]
+    period = int(group["submode"][1:])
+    step = period // 30
+    with tempfile.TemporaryDirectory() as d:
+        names = []
+        for k in range(1, n + 1):
+            names.append(f"260101_{(k - 1) * step:04d}.wav")
+            shutil.copy(wav.replace("_p1.wav", f"_p{k}.wav"), os.path.join(d, names[-1]))
+        r = subprocess.run([upstream_binary(t), *upstream_args(t, group), *names], cwd=d, capture_output=True, text=True,
+                           env=dict(os.environ, **(t.get("upstream_env") or {})))
+    period_of = {int(nm[7:11]): i + 1 for i, nm in enumerate(names)}
+    first, other = None, set()
+    for line in r.stdout.splitlines():
+        m = _JT9_UTC.match(line)
+        if not m:
+            continue
+        msg, f = _TAIL.sub("", m[4]), float(m[3])
+        if msg == s["msg"] and abs(f - s["freq"]) <= s["freq_tol"]:
+            first = min(first or 99, period_of.get(int(m[1]) // (100 if period < 60 else 1), 99))
+        else:
+            other.add(msg)
+    return {f"k{k}": (first is not None and first <= k, len(other)) for k in range(1, n + 1)}
 
 
 def _gen_one(a):
     task, wav, group = a
     t = tasks()[task]
+    if "sequence" in t:
+        return _gen_sequence(t, wav, group)
     with tempfile.TemporaryDirectory() as d:
-        stdout, _ = run_upstream(upstream_binary(t), upstream_args(t, group), wav, d)
+        stdout, _ = run_upstream(upstream_binary(t), upstream_args(t, group), wav, d, t.get("upstream_env"))
     dec = parse(stdout, t["score"].get("format", "jt9"))
     if "modes" in t:
-        return {m: score(t, dec, set(q)) for m, q in t["modes"].items()}
-    return {None: score(t, dec)}
+        return {m: score(t, dec, set(q), group) for m, q in t["modes"].items()}
+    return {None: score(t, dec, None, group)}
 
 
 def cmd_generate(task, jobs):
@@ -435,13 +480,13 @@ def cmd_time(task, per_cell):
 
     binary = upstream_binary(t)
     wd = tempfile.mkdtemp()
-    run_upstream(binary, upstream_args(t, pick["crossing"][0][1]), pick["crossing"][0][0], wd)  # warm wisdom
+    run_upstream(binary, upstream_args(t, pick["crossing"][0][1]), pick["crossing"][0][0], wd, t.get("upstream_env"))  # warm wisdom
     exe = crate_test_binary(t)
     print(f"{task}: ms per file, one file at a time, single-threaded")
     for kind, fs in pick.items():
         up_ms = []
         for f in fs:
-            _stdout, wall = run_upstream(binary, upstream_args(t, f[1]), f[0], wd)
+            _stdout, wall = run_upstream(binary, upstream_args(t, f[1]), f[0], wd, t.get("upstream_env"))
             if t["upstream_bin"] == "jt9":
                 with open(os.path.join(wd, "timer.out")) as fh:
                     wall = next(float(l.split()[1]) for l in fh if l.split()[:1] == ["jt9"])

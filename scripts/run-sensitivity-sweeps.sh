@@ -347,6 +347,20 @@ for k in "${want[@]}"; do
           MFSK_Q65_FADING_SUMMARY_CSV="$CSV_DIR/q65_fading_norx.csv" \
           cargo test --release -p mfsk-core --features "$FEATURES" \
           --test "$b" q65_awgn_snr_sweep -- --ignored --nocapture || fail=1
+      # The use cases (#796), each against `jt9` b13 under the same conditions (scripts/upstream_tasks.json q65/u1..u5):
+      # u1 Rx frequency known and the signal off it, u2 EME (QSO, DT 2.5 s, spread), u3 ionoscatter / rainscatter,
+      # u4 averaging sequences, u5 a crowded band with no Rx frequency. Corpora: scripts/gen_q65_usecase_wavs.sh <u>,
+      # scripts/gen_q65_averaging_wavs.sh. A task whose corpus is not here is skipped by its test.
+      for u in u1 u2 u3 u5; do
+        echo "───── $k / q65_usecase_sweep ($u) ─────"
+        run env MFSK_Q65_UC_SUMMARY_CSV="$CSV_DIR/q65_$u.csv" \
+            cargo test --release -p mfsk-core --features "$FEATURES" \
+            --test q65_usecase_sweep "q65_uc_$u" -- --ignored --nocapture || fail=1
+      done
+      echo "───── $k / q65_averaging_sweep (u4) ─────"
+      run env MFSK_Q65_UC_SUMMARY_CSV="$CSV_DIR/q65_u4.csv" \
+          cargo test --release -p mfsk-core --features "$FEATURES" \
+          --test q65_averaging_sweep q65_uc_u4 -- --ignored --nocapture || fail=1
     fi
   done
 

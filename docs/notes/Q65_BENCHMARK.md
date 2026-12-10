@@ -467,3 +467,38 @@ frequency, only with `averaging_ladder`.
 **Time** (`q65/t1`, one file at a time, single thread): the crate 0.32-0.39 of `jt9`'s (47 / 41 ms against 148 / 106 ms
 a file); `q65/t2` 0.40-0.41. DT: the lag grid is `nsps / 8`, so a noise-free frame between two columns is reported up
 to a column off (Q65-60: +0.075 s), as `jt9`'s `xdt` is.
+
+## Q65 by use case, against `jt9` b13 under the same conditions (#796, 2026-12-11)
+
+`q65_sweep` is one station, always `CQ JL1NIE PM95`, always on the Rx frequency to the hertz, DT 0: one use. Twice in #796 a
+comparison went wrong from the environment, not the decoder: the crate swept without an Rx frequency against `jt9 -f 1500` (a false
+1-1.8 dB deficit and a proposed divergence), and the stored `jt9` CSV was rc1 (a false E60 lead). Now one task per use
+(`scripts/upstream_tasks.json`, corpora `q65_u1_sweep`..`q65_u5_sweep`, 5.5 GB, `q65sim` of b13 -- its WAVs equal the older build's byte
+for byte on AWGN, spread, drift, three signals and a QSO message), both sides given the same Rx frequency (1500 Hz, F Tol 20), depth,
+AP and EME search; the signal is NOT on the Rx frequency (-13 / 0 / +7 Hz):
+
+| task | use | `jt9` b13 | files | result |
+|---|---|---|---|---|
+| `q65/u1` | Rx known, CQ, AWGN, 10 sub-modes | `-d 1 -f 1500 -F 20` | 1353 | equal in every group (E60 2 files crate-only), 0 unexpected |
+| `q65/u2` | EME: `K1ABC JA1ABC -15`, DT 2.5 s (0.5 s at 120 s), spread 0.3x and 1.0x the tone spacing, A/B/D/E 60, D/E 120 | `-d 3 -c K1ABC -x JA1ABC -g PM95`, EME search on | 1152 | equal in every group, 0 unexpected |
+| `q65/u3` | ionoscatter / rainscatter: A30, C60, D60, spread | `-d 2` | 720 | equal (D60 f13.3 2 files jt9-only, +0.21 dB), 0 unexpected |
+| `q65/u4` | averaging: 5-period sequences, 2-12 dB under the single-period threshold (A30, A60, D60, D60 f4) | `-d 17`, one process per sequence | 216 sequences | equal at every period k = 1..5 (A60 -30.7 -> -34.0 dB, A30 -27.1 -> -31.1, D60 -30.8 at k5), 0 unexpected |
+| `q65/u5` | a crowded band, no Rx frequency: A60 6 stations, B60 4, D60 2 | `-d 1 -f 3500` | 495 | equal (D60: 3 files jt9-only, +0.38 dB, p 0.25), 0 unexpected |
+
+The crate runs the four options of #796 off (`unsmoothed_sync`, `admit_sync_peak`, `averaged_ap_list`, `averaging_ladder`).
+
+**What the new corpora found about `jt9` b13 itself** (not the crate; recorded so that nobody compares through it again):
+- `jt9`'s command line sets `emedelay = 2.5` for a 60 s Q65 and 0 otherwise (`jt9_params_init.f90`, `apply_per_mode_policy`), so a 60 s
+  comparison needs the crate's `eme_delay(true)` (the window is -1..+5.5 s, not -1..+1 s); a 120 s EME signal needs the oracle build.
+- A 120 s slot's data is cut short: E120 at -30 dB with the EME search on decodes 23/24 at DT 0, 21/24 at DT 1.0, 3/24 at DT 1.5, none at
+  2.0 (24 files each). The crate reads the whole slot and decodes them, so the 120 s cells of u2 use DT 0.5 s; a later DT would measure
+  the cut.
+- A Q65 whose top tone is above about 3.1 kHz is decoded only at the Rx frequency: D60 at 2400 Hz decodes with `-f 2400` and never with
+  `-f 1500`, at 0 dB too (`-L` / `-H` do not change it; D60 at 2200 Hz and A60 at 2800 Hz decode). The crate decodes them (u5 with
+  three D60 stations: 43 of 165 files crate-only). Not traced to a line of `q65.f90`; u5's D60 has 2 stations (1050 and 1950 Hz), so
+  the corpus does not depend on it.
+- `jt9` prints an averaged decode as `q3<n>` (`q32`: type 3 over 2 periods) and 30 s times as `hhmmss`; `upstream-baseline.py` read
+  neither at first, which showed as a 2-4 dB crate lead and 43-51 `jt9` "unexpected" decodes that were its own correct decodes.
+
+Not done: drift (`q65/u6`; the oracle build takes `MFSK_ORACLE_MAX_DRIFT`, no corpus yet), the old `q65_sweep` / `q65_fading_sweep` are
+kept (their tasks `q65/t1`..`t3` still run).
