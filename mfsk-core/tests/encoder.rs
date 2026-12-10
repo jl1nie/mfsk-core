@@ -42,8 +42,8 @@ fn expected_dt_sec(mode: Mode, synth_len: usize) -> f32 {
 fn dt_tol_sec(mode: Mode) -> f32 {
     let sixteenth = (mode.meta().symbol_dt / 16.0).max(0.03);
     // Q65's start is `q65_ccf_22`'s lag on the `nsps / 8` grid (`q65_dec0`), and `q65_loops` takes the first cell
-    // that decodes: a noise-free frame between two columns lands up to a column and a cell off (measured
-    // 2026-12-11: Q65-60A +0.05 s, Q65-300A -0.352 s; a symbol is 0.6 and 3.456 s). One eighth of a symbol.
+    // that decodes: a noise-free frame between two columns lands up to a column off (measured 2026-12-11, start as
+    // `(xdt + 0.5) * fs`: Q65-60A..E +0.075 s, Q65-30A +0.0375 s). One eighth of a symbol.
     if mode.name().starts_with("Q65") {
         return sixteenth.max(mode.meta().symbol_dt / 8.0);
     }

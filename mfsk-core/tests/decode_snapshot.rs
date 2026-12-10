@@ -1066,10 +1066,10 @@ mod via_decoder {
                 .with_extras(x(None))
                 .decode(&SlotInput::f32(&a))
                 .rows;
-            // The two requests lay the `q65_ccf_22` columns (every `nsps / 8`) on the audio at different phases
-            // (nominal 0 padded by 6 s, against 1.0 s padded by 7 s), so their lags are quantised apart: a
-            // column step (0.075 s at 60D) and a half is the bound, not 1e-3.
-            check_q65("q65_60d_plain", rows, -1.0, 0.15, 0.5);
+            // The lag grid (`nsps / 8`, 0.075 s at 60D) is anchored at the request's nominal start (`q65_dec0`'s
+            // `(xdt + 0.5) * fs`), which is 0 here and 1.0 s there: the two requests land on grids a fraction
+            // of a column apart, so dt differs by up to a column and the SNR (measured at the start) by 0.8 dB.
+            check_q65("q65_60d_plain", rows, -1.0, 0.15, 1.0);
             let rows = Decoder::<Q65d60>::new(params.clone())
                 .with_extras(x(Some((FadingModel::Gaussian, 10.0))))
                 .decode(&SlotInput::f32(&a))

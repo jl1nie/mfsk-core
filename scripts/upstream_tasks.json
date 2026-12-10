@@ -59,7 +59,7 @@
     "modes": {"plain": ["q0"], "cq": ["q0", "q1", "q2", "q3"]},
     "crate_modes": {"plain": ["plain"], "cq": ["plain", "cq"]},
     "sweep_test": "q65_sim_sweep", "sweep_filter": "q65_awgn_snr_sweep",
-    "sweep_env": {},
+    "sweep_env": {"MFSK_Q65_SWEEP_RX": "1500"},
     "sweep_csv_env": "MFSK_Q65_SWEEP_SUMMARY_CSV", "sweep_dir_env": "MFSK_Q65_SWEEP_DIR"
   },
   "q65/t2": {
@@ -75,7 +75,7 @@
     "modes": {"plain": ["q0"], "cq": ["q0", "q1", "q2", "q3"]},
     "crate_modes": {"plain": ["plain"], "cq": ["plain", "cq"]},
     "sweep_test": "q65_sim_sweep", "sweep_filter": "q65_fading_snr_sweep",
-    "sweep_env": {},
+    "sweep_env": {"MFSK_Q65_SWEEP_RX": "1500"},
     "sweep_csv_env": "MFSK_Q65_FADING_SUMMARY_CSV", "sweep_dir_env": "MFSK_Q65_FADING_DIR"
   },
   "jt9/t1": {

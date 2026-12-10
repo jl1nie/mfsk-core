@@ -1,7 +1,7 @@
 # task=q65/t2
-# upstream=jt9 v3.3.0-beta13 sha256=207515736ab1a0c6072361b4174c2884b61e17490c79e31a094e44e322cdd946
+# upstream=jt9 v3.3.0-beta13 sha256=579e1cb359824ff749de1440bc052482a4e53ba38066378e13479a8bfb5cdab0
 # upstream_args=-3 -p {period} -b {letter} -d 1 -f 1500 -F 20
-# corpus=q65_fading_sweep seed=- simulator_sha256=5f373b311766607e021c1cc4d83cf58b4babfe9ed94333bbc14a3e056420c40e stamp_commit=cc2542d52514c1ec23fede5e632d3ff7874fdbda
+# corpus=q65_fading_sweep seed=- simulator_sha256=b5d15db8a01ff7cd66738359487a058f9daec8b4fe433893fdcabbbee6bfd428 stamp_commit=7b65f67d0a424e798d66708d2ab5d9eb6858f456
 # written by scripts/upstream-baseline.py generate; machine=x86_64
 submode,channel,mode,snr_db,trial,pass,extra
 d120,f20,plain,-24,1,1,0

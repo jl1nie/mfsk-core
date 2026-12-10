@@ -111,7 +111,7 @@ pub(super) fn scan_literal<P: ModulationParams + FrameLayout>(
     gate.note_candidates(sync.candidates.len());
 
     let istep = (nsps / NSTEP) as i64;
-    let start_of = |lag: i64| (slot_start + (timing.j0 + lag) * istep).max(0) as usize;
+    let start_of = |lag: i64| (nominal_start_sample as i64 + lag * istep).max(0) as usize;
     let mut seen: Vec<Q65Result> = Vec::new();
     let tol = dedup_freq_tol_hz::<P>();
     let inside_decoded = |seen: &[Q65Result], f: f32| {
