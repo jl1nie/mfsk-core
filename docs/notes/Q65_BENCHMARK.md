@@ -446,8 +446,12 @@ files and 640 Doppler-spread files, **no file `jt9` decodes is missed**; 4 files
 unexpected decodes either side. The first sweep of this port was 1.0-1.6 dB behind on C/D/E and 0.4 dB on A15 (6
 files of `a15/cq`): the start sample was `(j0 + lag) * istep` with `j0` truncated, up to a third of a column before
 `q65_dec0`'s `(xdt + 0.5) * fs`; with the latter the `(0,0)` cell of `q65_loops` finds them. Without an Rx frequency
-the crate is behind `jt9 -f 1500` by 1-1.8 dB on C/D/E (`jt9` then decodes at `nfqso`, which the crate has no
-equivalent of: wide-band sync and `q65_loops` only), and equal to `jt9 -f 2400` (signal not at `nfqso`) within 0.2 dB.
+the crate is behind `jt9 -f 1500` (the signal at `nfqso`) by 1-1.8 dB on C/D/E, and equal to `jt9 -f 2400` (the signal
+away from `nfqso`, the same condition: upstream decodes only the `nfqso` signal with `q65_dec_q012` and a sync window of
+its own, every other candidate with SNR >= 6 and `q65_loops`) within 0.2 dB. Measured, not adopted: `q012` on every
+candidate plus the sync peak admitted below SNR 6 equals `jt9 -f 1500` with no Rx frequency (no group behind, 0
+unexpected decodes, same sweep time); that gives every signal `nfqso`'s treatment, which upstream does not, so it is
+not the default.
 The E60 lead measured with the old rc1 CSV was that CSV's age, not a lead.
 
 **The options on** (`MFSK_Q65_SWEEP_OPTIONS=unsmoothed,admit`, same files, 0 unexpected decodes): D60 plain -26.44 ->
