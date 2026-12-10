@@ -21,7 +21,7 @@ use crate::q65::rx::MultiPeriod;
 use crate::q65::{DecodeRequest, Q65Result, Q65SubMode};
 
 /// The periods whose audio an averaging decoder keeps. The spectra average
-/// saturates at `min(navg, 4)` (`q65.f90:300-304`), so a period older than
+/// saturates at `min(navg, 4)` (`q65.f90:669-674`), so a period older than
 /// this has a weight of `0.75^8` (10 %) or less in it.
 pub const MAX_AVERAGED_PERIODS: usize = 8;
 
@@ -50,7 +50,8 @@ pub struct Q65Extras {
     /// Frequency drift search, in bins (`max_drift`).
     pub max_drift: u32,
     /// DIVERGENCE from WSJT-X (#551): a first sync on the unsmoothed spectrogram, before `q65_ccf_22`'s smoothed one.
-    /// Finds weak D/E signals a smoothed sync misses on a clean channel (0.9-3.5 dB on AWGN); no gain under spread.
+    /// Finds weak D/E signals a smoothed sync misses on a clean channel (0.8-3.6 dB on AWGN); no gain under spread.
+    /// Plain and AP-hint scans only: the fading and AP-list scans always run their own two-stage sync.
     pub unsmoothed_sync: bool,
     /// DIVERGENCE from WSJT-X (#552): the sync curve's highest point is a candidate even below `q65_ccf_22`'s SNR 6.
     pub admit_sync_peak: bool,
@@ -172,6 +173,7 @@ fn decode<P: Q65SubMode>(
             .map(|nfqso| crate::q65::dec0::RxWindow { nfqso, ntol: ftol }),
         unsmoothed_sync: extras.unsmoothed_sync,
         admit_sync_peak: extras.admit_sync_peak,
+        ..Default::default()
     };
     let (results, exhausted, candidates): (Vec<Q65Result>, bool, Option<u32>) =
         match (params.averaging, slot.period) {

@@ -45,7 +45,8 @@ fn dt_tol_sec(mode: Mode) -> f32 {
     // that decodes: a noise-free frame between two columns lands up to a column off (measured 2026-12-11, start as
     // `(xdt + 0.5) * fs`: Q65-60A..E +0.075 s, Q65-30A +0.0375 s). One eighth of a symbol.
     if mode.name().starts_with("Q65") {
-        return sixteenth.max(mode.meta().symbol_dt / 8.0);
+        // plus a 10 % margin: the measured +0.075 s is exactly one column.
+        return sixteenth.max(mode.meta().symbol_dt / 8.0 * 1.1);
     }
     sixteenth
 }

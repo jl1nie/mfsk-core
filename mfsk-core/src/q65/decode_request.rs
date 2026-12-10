@@ -299,7 +299,9 @@ impl<'a, P: Q65SubMode> DecodeRequest<'a, P> {
         self
     }
 
-    fn scan_options(&self) -> super::dec0::ScanOptions {
+    /// `q3_hit`: the frequency of a q3 decode made first. Upstream then skips `q65_dec0`'s `q012` and `q65_loops` at
+    /// `nfqso` (`idec >= 0`, `go to 100`) and the candidates inside that decode's band.
+    fn scan_options<'h>(&self, q3_hit: &'h [f32]) -> super::dec0::ScanOptions<'h> {
         super::dec0::ScanOptions {
             rx: self.rx_freq.map(|nfqso| super::dec0::RxWindow {
                 nfqso,
@@ -307,11 +309,15 @@ impl<'a, P: Q65SubMode> DecodeRequest<'a, P> {
             }),
             unsmoothed_sync: self.unsmoothed_sync,
             admit_sync_peak: self.admit_sync_peak,
+            skip_rx_stage: !q3_hit.is_empty(),
+            decoded_freqs: q3_hit,
+            ..Default::default()
         }
     }
 
-    /// The Rx frequency (tone 0), WSJT-X's `nfqso`: where
-    /// [`Self::ap_list`]'s q3 decode looks.
+    /// The Rx frequency (tone 0), WSJT-X's `nfqso`: where [`Self::ap_list`]'s q3 decode looks and where `q65_dec0`
+    /// first decodes: `q65_dec_q012`, then `q65_loops`, at the best `q65_ccf_22` point within [`Self::ftol`] of it,
+    /// before the candidate list (about 1-1.8 dB on C/D/E against no Rx frequency). Not setting it is the wide-band scan.
     pub fn rx_freq(mut self, hz: f32) -> Self {
         self.rx_freq = Some(hz);
         self
@@ -512,7 +518,16 @@ impl<'a, P: Q65SubMode> DecodeRequest<'a, P> {
             if let (Some(r), Some(cb)) = (&q3, on_result) {
                 cb(r);
             }
-            let rest = self.scan(audio, nominal_start_sample, drift, on_result, ctx, gate);
+            let hit: Vec<f32> = q3.iter().map(|r| r.freq_hz).collect();
+            let rest = self.scan(
+                audio,
+                nominal_start_sample,
+                drift,
+                &hit,
+                on_result,
+                ctx,
+                gate,
+            );
             // The "w3sz" stage 5 (`q65_decode.f90:296-307`, `q65.f90:211-250`):
             // at Max Drift 50, when nothing decoded at the Rx frequency, the
             // q3 decode again on spectra with the drift `q65_ccf_22` found
@@ -580,7 +595,15 @@ impl<'a, P: Q65SubMode> DecodeRequest<'a, P> {
                 gate,
             );
         }
-        self.scan(audio, nominal_start_sample, drift, on_result, ctx, gate)
+        self.scan(
+            audio,
+            nominal_start_sample,
+            drift,
+            &[],
+            on_result,
+            ctx,
+            gate,
+        )
     }
 
     /// The per-candidate scan: fading, AP hint or plain.
@@ -589,6 +612,7 @@ impl<'a, P: Q65SubMode> DecodeRequest<'a, P> {
         audio: &[f32],
         nominal_start_sample: usize,
         drift: Option<MaxDrift>,
+        q3_hit: &[f32],
         on_result: Option<&(dyn Fn(&Q65Result) + Sync)>,
         ctx: &DecodeContext,
         gate: &crate::engine::pipeline::BudgetGate<'_>,
@@ -614,7 +638,7 @@ impl<'a, P: Q65SubMode> DecodeRequest<'a, P> {
                 nominal_start_sample,
                 &self.search_params(),
                 self.depth,
-                &self.scan_options(),
+                &self.scan_options(q3_hit),
                 hint,
                 drift,
                 on_result,
@@ -627,7 +651,7 @@ impl<'a, P: Q65SubMode> DecodeRequest<'a, P> {
                 nominal_start_sample,
                 &self.search_params(),
                 self.depth,
-                &self.scan_options(),
+                &self.scan_options(q3_hit),
                 drift,
                 on_result,
                 ctx,
@@ -895,7 +919,7 @@ impl<'a, P: Q65SubMode> MultiPeriodRequest<'a, P> {
 
     /// The Rx frequency (tone 0), WSJT-X's `nfqso`. With
     /// [`Self::ap_list`] it turns on WSJT-X's **`iavg=1` q3 decode**
-    /// (`q65_decode.f90:263-272`): from the second slot on, the 85-symbol
+    /// (`q65_decode.f90:520-533`): from the second slot on, the 85-symbol
     /// sync of every candidate message against the running average of the
     /// slots' symbol spectra (`s1a`, weight `1/min(navg, 4)`) within
     /// [`Self::ftol`] of this frequency (`q65_ccf_85`), then list decoding
@@ -971,6 +995,7 @@ impl<'a, P: Q65SubMode> MultiPeriodRequest<'a, P> {
                     }),
                     unsmoothed_sync: self.unsmoothed_sync,
                     admit_sync_peak: self.admit_sync_peak,
+                    ..Default::default()
                 },
                 averaged_ap_list: self.averaged_ap_list,
                 averaging_ladder: self.averaging_ladder,

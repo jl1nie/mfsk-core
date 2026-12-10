@@ -62,6 +62,22 @@
     "sweep_env": {"MFSK_Q65_SWEEP_RX": "1500"},
     "sweep_csv_env": "MFSK_Q65_SWEEP_SUMMARY_CSV", "sweep_dir_env": "MFSK_Q65_SWEEP_DIR"
   },
+  "q65/t3": {
+    "runner_csv": "q65_norx.csv",
+    "task": "q65/t1 with no Rx frequency given to either side: `jt9 -3 -d 1 -f 2400 -F 20` against signals at 1500 Hz, so the `nfqso` stage of `q65_dec0` finds nothing and every decode is a candidate of `q65_ccf_22` and `q65_loops`: the wide-band path. The crate is given no `rx_freq`.",
+    "upstream_bin": "jt9",
+    "upstream_args": ["-3", "-p", "{period}", "-b", "{letter}", "-d", "1", "-f", "2400", "-F", "20"],
+    "crate": "q65::DecodeRequest::<P>::new(audio, 12000, nominal, default_search_params()).ap_hint(CQ), no rx_freq: as q65/t1 without the Rx frequency",
+    "score": {"msg": "CQ JL1NIE PM95", "freq": 1500, "freq_tol": 4, "dt_tol": null},
+    "corpus": "q65_sweep",
+    "file_re": "^q65_(?P<submode>[a-e]\\d+)_awgn_(?P<tag>[mp]\\d+)_(?P<trial>\\d+)\\.wav$",
+    "groups": ["submode"],
+    "modes": {"plain": ["q0"], "cq": ["q0", "q1", "q2", "q3"]},
+    "crate_modes": {"plain": ["plain"], "cq": ["plain", "cq"]},
+    "sweep_test": "q65_sim_sweep", "sweep_filter": "q65_awgn_snr_sweep",
+    "sweep_env": {},
+    "sweep_csv_env": "MFSK_Q65_SWEEP_SUMMARY_CSV", "sweep_dir_env": "MFSK_Q65_SWEEP_DIR"
+  },
   "q65/t2": {
     "runner_csv": "q65_fading.csv",
     "task": "q65/t1 over the Doppler-spread corpus (q65_fading_sweep: 5 and 20 Hz on D and E, `FDOP` of scripts/gen_q65_sweep_wavs.sh): the same `jt9 -3` command, the same scoring. Groups are submode and channel (f5, f20).",

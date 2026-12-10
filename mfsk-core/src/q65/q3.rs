@@ -161,7 +161,7 @@ pub(crate) fn decode_q3_for<P: ModulationParams + FrameLayout>(
     decode_q3_on_s1::<P>(s1, raw, audio, sample_rate, params, codewords, ctx)
 }
 
-/// The running `s1a` of `q65_symspec` (`q65.f90:300-304`), one per
+/// The running `s1a` of `q65_symspec` (`q65.f90:669-674`), one per
 /// sequence parity: [`Self::push`] each period's spectra, then
 /// [`decode_q3_averaged`] runs `iavg=1`'s q3 on the average.
 pub(crate) struct AveragedSpectra {

@@ -457,29 +457,8 @@ fn eme_10ghz_60d_decodes_with_fading_metric() {
         q65_view,
     );
 }
-
-/// Q65-60B 1296 MHz troposcatter recordings:
-/// `WSJT-X/samples/Q65/60B_1296_Troposcatter/*.wav` (3 of the 75 files
-/// in WSJT-X's own full test corpus — `WSJT-X/UnitTests.txt`'s
-/// "Q65-60B / 60B_1296_Troposcatter" entry documents the golden
-/// message).
-///
-/// WSJT-X UnitTests.txt golden: "VK7MO VK7PD QE38" near 1000 Hz.
-///
-/// Single-slot plain/AP-hint decode fails on all 3 files (this
-/// dataset sits below that threshold, same as
-/// `eme_10ghz_60d_decodes_with_fading_metric`'s plain path) — the
-/// multi-period EMA-on-spectrogram path
-/// (`MultiPeriodRequest`, same mechanism
-/// `ionoscatter_6m_full_stack_decodes_via_averaging` uses) recovers
-/// it cleanly, both with and without the AP-list.
-///
-/// Added 2026-07-19: this recording already existed in the vendored
-/// WSJT-X samples tree but had no corresponding test — Q65-60B was
-/// the only one of the six wired sub-modes with a real off-air
-/// recording available and not yet exercised.
 /// The same recordings, WSJT-X's own flow only (`q65_decode.f90` `iavg=2`: `q65_ccf_22` + `q65_dec_q012` on the
-/// averaged `s1a` at the Rx frequency, no crate-own ladder), which jt9 `-d 17` runs: what the flags above add to it.
+/// averaged `s1a` at the Rx frequency, no crate-own ladder), which `jt9 -d 17` runs: what the flags of `tropo_1296_60b_decodes_via_averaging` add to it.
 #[test]
 fn tropo_1296_60b_upstream_averaging_needs_the_rx_frequency() {
     let Some(dir) = samples_dir("60B_1296_Troposcatter") else {
@@ -516,6 +495,26 @@ fn tropo_1296_60b_upstream_averaging_needs_the_rx_frequency() {
     assert!(run(None).is_empty(), "no Rx frequency, no `q012` on `s1a`");
 }
 
+/// Q65-60B 1296 MHz troposcatter recordings:
+/// `WSJT-X/samples/Q65/60B_1296_Troposcatter/*.wav` (3 of the 75 files
+/// in WSJT-X's own full test corpus — `WSJT-X/UnitTests.txt`'s
+/// "Q65-60B / 60B_1296_Troposcatter" entry documents the golden
+/// message).
+///
+/// WSJT-X UnitTests.txt golden: "VK7MO VK7PD QE38" near 1000 Hz.
+///
+/// Single-slot plain/AP-hint decode fails on all 3 files (this
+/// dataset sits below that threshold, same as
+/// `eme_10ghz_60d_decodes_with_fading_metric`'s plain path) — the
+/// multi-period EMA-on-spectrogram path
+/// (`MultiPeriodRequest`, same mechanism
+/// `ionoscatter_6m_full_stack_decodes_via_averaging` uses) recovers
+/// it cleanly, both with and without the AP-list.
+///
+/// Added 2026-07-19: this recording already existed in the vendored
+/// WSJT-X samples tree but had no corresponding test — Q65-60B was
+/// the only one of the six wired sub-modes with a real off-air
+/// recording available and not yet exercised.
 #[test]
 fn tropo_1296_60b_decodes_via_averaging() {
     let Some(dir) = samples_dir("60B_1296_Troposcatter") else {

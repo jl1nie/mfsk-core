@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! The single-period scan as WSJT-X runs it: `q65_dec0` at the Rx frequency, then the candidate list. Ported from
-//! `lib/qra/q65/q65.f90` (v3.3.0-beta13) `q65_dec0` 372-536 and `lib/q65_decode.f90` `decode` 471-516 and 621-734.
+//! `lib/qra/q65/q65.f90` (v3.3.0-beta13) `q65_dec0` and `lib/q65_decode.f90` `decode` (the `iavg = 0` call at 471, the `ipass` loop at 485, the candidate loop at 621).
 //!
 //! 1. `q65_symspec`: the smoothed `s1` (`raw_prepared` for C, D, E too), once ([`super::symspec`]).
 //! 2. `q65_ccf_22` on `s1` ([`super::sync`]): the best point within `nfqso ± ntol`, and the candidate list.
 //! 3. At that best point, `q65_s1_to_s3` (from `raw_prepared` for C, D, E, else from `s1`) and `q65_dec_q012`: a
 //!    full, unpruned `ibwa..=ibwb` sweep of the AP passes on the cut spectra (`q65.f90:508-536`).
-//! 4. If that fails, `q65_loops` at the same `(f0, xdt)` (`q65_decode.f90:485-516`).
+//! 4. If that fails, `q65_loops` at the same `(f0, xdt)` (`q65_decode.f90:485-516`, from the `ipass` loop at 485).
 //! 5. Each other candidate gets `q65_loops` only (`q65_decode.f90:621-734`), skipped when it lies inside a decode
 //!    already made.
 //!
@@ -36,13 +36,22 @@ pub(crate) struct RxWindow {
 
 /// What the crate adds to upstream's scan. All off is `q65_dec0`'s flow.
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct ScanOptions {
+pub(crate) struct ScanOptions<'a> {
     /// The Rx frequency, for step 3-4 (`rx_freq_hz`, `tol_hz`).
     pub(crate) rx: Option<RxWindow>,
     /// DIVERGENCE (#551): a first sync on the unsmoothed spectrogram, before upstream's smoothed one.
     pub(crate) unsmoothed_sync: bool,
     /// DIVERGENCE (#552): the sync curve's highest point is a candidate even below SNR 6.
     pub(crate) admit_sync_peak: bool,
+    /// Skip step 3-4, `q65_dec0` at the Rx frequency (already done, by q3 or on this period's own `s1`).
+    pub(crate) skip_rx_stage: bool,
+    /// Step 3 without 4: `iavg=2` runs `q65_dec_q012` only (`q65.f90:535-537`), no `q65_loops` at `nfqso`.
+    pub(crate) skip_rx_loops: bool,
+    /// Skip step 5, the candidate list.
+    pub(crate) skip_candidates: bool,
+    /// Frequencies of decodes made earlier in the period: the candidate loop skips what lies inside their band
+    /// (`q65_decode.f90:629-630`).
+    pub(crate) decoded_freqs: &'a [f32],
 }
 
 /// `q65_dec0` and the candidate loop. `q012` decodes the cut spectra (`s3`, the frame at `start_sample`, `f0`);
@@ -58,7 +67,7 @@ pub(super) fn scan_literal<P: ModulationParams + FrameLayout>(
     on_result: Option<&(dyn Fn(&Q65Result) + Sync)>,
     gate: &BudgetGate<'_>,
     pre: &[(SyncCandidate, f32)],
-    avg: Option<(&S1, Option<&S1>)>,
+    avg: Option<&S1>,
     mut q012: impl FnMut(&[f32], usize, f32) -> Option<Q65Result>,
     mut loops: impl FnMut(&SyncCandidate, f32) -> Option<Q65Result>,
 ) -> Vec<Q65Result> {
@@ -76,8 +85,9 @@ pub(super) fn scan_literal<P: ModulationParams + FrameLayout>(
         nominal_start_sample as i64 - (P::TX_START_OFFSET_S * sample_rate as f32) as i64;
     // `iavg=2` (`q65_decode.f90:518-560`) syncs and cuts `s3` from the running average `s1a` instead of this period.
     let own;
+    // (`raw_prepared` is not averaged upstream and its branch needs `iavg == 0`, `q65.f90:508-513`: `s3` comes from `s1a`.)
     let (s1, raw): (&S1, Option<&S1>) = match avg {
-        Some((s1a, raw_a)) => (s1a, raw_a),
+        Some(s1a) => (s1a, None),
         None => {
             own = symspec::<P>(audio, sample_rate, slot_start);
             (&own.0, own.1.as_ref())
@@ -115,15 +125,16 @@ pub(super) fn scan_literal<P: ModulationParams + FrameLayout>(
     let mut seen: Vec<Q65Result> = Vec::new();
     let tol = dedup_freq_tol_hz::<P>();
     let inside_decoded = |seen: &[Q65Result], f: f32| {
-        // `q65_decode.f90:375-377`: `-baud*mode_q65 < f0 - f0dec < 65*baud*mode_q65` (#555).
-        seen.iter().any(|r| {
-            let d = f - r.freq_hz;
+        // `q65_decode.f90:629-630`: `-baud*mode_q65 < f0 - f0dec < 65*baud*mode_q65` (#555).
+        let inside = |fd: f32| {
+            let d = f - fd;
             d > -baud * mode_q65 as f32 && d < 65.0 * baud * mode_q65 as f32
-        })
+        };
+        seen.iter().any(|r| inside(r.freq_hz)) || opts.decoded_freqs.iter().any(|&fd| inside(fd))
     };
 
     // Step 3-4: `q65_dec0` at the best point near `nfqso`.
-    if let (Some(rx), true) = (opts.rx, sync.found) {
+    if let (Some(rx), true, false) = (opts.rx, sync.found, opts.skip_rx_stage) {
         let i0 = (rx.nfqso / timing.df).round() as i64;
         // `q65.f90:508-516`: `raw_prepared` for C, D, E (`nsmo >= 8`), else `s1`.
         let src = raw.unwrap_or(s1);
@@ -136,7 +147,11 @@ pub(super) fn scan_literal<P: ModulationParams + FrameLayout>(
                     freq_hz: sync.f0,
                     score: 0.0,
                 };
-                loops(&c, sync.drift)
+                if opts.skip_rx_loops {
+                    None
+                } else {
+                    loops(&c, sync.drift)
+                }
             });
             if let Some(d) = got {
                 push_unique(&mut seen, d, tol, nsps as i64, on_result);
@@ -144,6 +159,9 @@ pub(super) fn scan_literal<P: ModulationParams + FrameLayout>(
         }
     }
 
+    if opts.skip_candidates {
+        return seen;
+    }
     // Step 5: the candidate list. DIVERGENCE (#552), when asked: the curve's highest point joins it.
     let mut cands: Vec<Sync22> = sync.candidates.clone();
     if opts.admit_sync_peak
@@ -199,7 +217,7 @@ pub(super) fn scan_literal<P: ModulationParams + FrameLayout>(
             continue;
         }
         // Upstream's candidate list carries no drift: `q65_loops` takes the module's `drift`, the one `q65_ccf_22` set
-        // for the best point near `nfqso` (`q65.f90:542`), for every candidate. Kept; it is what Max Drift's narrow
+        // for the best point near `nfqso` (`drift = df * idrift_best`, `q65.f90:946`), for every candidate. Kept; it is what Max Drift's narrow
         // `nfqso +- ntol` window assumes (one signal).
         if let Some(d) = loops(&cand, sync.drift) {
             push_unique(&mut seen, d, tol, nsps as i64, on_result);

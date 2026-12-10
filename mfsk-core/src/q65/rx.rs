@@ -1144,7 +1144,7 @@ fn scan_with<P: ModulationParams>(
     gate.note_candidates(cands.len());
     let mut seen: Vec<Q65Result> = Vec::new();
     // A candidate inside a signal already decoded is not tried:
-    // `q65_decode.f90:375-377` skips `f0` with
+    // `q65_decode.f90:629-630` skips `f0` with
     // `-baud*mode_q65 < f0-f0dec < 65*baud*mode_q65`, the decoded frame's
     // whole occupied band. Without it a strong signal's other tones each
     // ran the full grid to a failure: 50 BP calls and ~200 ms on a -12 to
@@ -1165,7 +1165,7 @@ fn scan_with<P: ModulationParams>(
         if inside_decoded(&seen, c.freq_hz) {
             continue;
         }
-        // `drift=df*idrift_best` (`q65.f90:542`).
+        // `drift=df*idrift_best` (`q65.f90:946`).
         let Some(decode) = decode(&c, df * idrift as f32) else {
             continue;
         };
@@ -1260,7 +1260,7 @@ pub(crate) fn decode_scan_for<P: ModulationParams + FrameLayout>(
     nominal_start_sample: usize,
     params: &super::search::SearchParams,
     depth: GridDepth,
-    opts: &super::dec0::ScanOptions,
+    opts: &super::dec0::ScanOptions<'_>,
     drift: Option<MaxDrift>,
     on_result: Option<&(dyn Fn(&Q65Result) + Sync)>,
     ctx: &DecodeContext,
@@ -1293,7 +1293,7 @@ pub(crate) fn decode_scan_with_ap_for<P: ModulationParams + FrameLayout>(
     nominal_start_sample: usize,
     params: &super::search::SearchParams,
     depth: GridDepth,
-    opts: &super::dec0::ScanOptions,
+    opts: &super::dec0::ScanOptions<'_>,
     ap_hint: Q65Ap<'_>,
     drift: Option<MaxDrift>,
     on_result: Option<&(dyn Fn(&Q65Result) + Sync)>,
@@ -1323,13 +1323,13 @@ fn decode_scan_inner<P: ModulationParams + FrameLayout>(
     nominal_start_sample: usize,
     params: &super::search::SearchParams,
     depth: GridDepth,
-    opts: &super::dec0::ScanOptions,
+    opts: &super::dec0::ScanOptions<'_>,
     ap_hint: Option<Q65Ap<'_>>,
     drift: Option<MaxDrift>,
     on_result: Option<&(dyn Fn(&Q65Result) + Sync)>,
     ctx: &DecodeContext,
     gate: &crate::engine::pipeline::BudgetGate<'_>,
-    avg: Option<(&super::symspec::S1, Option<&super::symspec::S1>)>,
+    avg: Option<&super::symspec::S1>,
 ) -> Vec<Q65Result> {
     let max_drift = drift.map_or(0, |d| d.max_bins);
     // `q65_loops` at a candidate, with the drift `q65_ccf_22` found for it.
@@ -1600,23 +1600,10 @@ fn decode_at_grid_for<P: ModulationParams>(
     let mut intrinsics = vec![0.0_f32; 64 * 63];
     let es_no = default_es_no_metric();
 
-    // Without drift: `q65_dec_q012`'s unpruned sweep at (0,0), then
-    // `q65_loops`' pruned cells around it. `q65_loops` revisits (0,0)
-    // pruned, a subset of what already failed there, so it is skipped. With
-    // drift, upstream still runs `q65_dec_q012` on the undrifted spectra
-    // first, and only `q65_loops` takes the drift out (`a(2)=-0.5*drift`) —
-    // over every cell, (0,0) included, pruned and capped like the rest.
-    // `(chirp, centre exempt from pruning, which cells)`:
-    #[derive(Clone, Copy, PartialEq)]
-    enum Cells {
-        Centre,
-        AroundCentre,
-        All,
-    }
-    // `q65_loops` itself (`q65_loops.f90:51-91`): every cell, (0,0) included, pruned by `maxdist`, with the
-    // drift (when there is one) taken out of the spectra. `q65_dec_q012`'s unpruned sweep at (0,0) is a stage of its
-    // own, [`decode_q012`], at the Rx frequency only.
-    let passes: &[(Option<Chirp>, bool, Cells)] = &[(chirp, false, Cells::All)];
+    // `q65_loops` itself (`q65_loops.f90:51-91`): every cell, (0,0) included, pruned by `maxdist` (not at (0,0) for
+    // D/E/F, `:72`), with the drift (when there is one) taken out of the spectra. `q65_dec_q012`'s unpruned sweep is a
+    // stage of its own, [`decode_q012`], at the Rx frequency only.
+    let passes: &[Option<Chirp>] = &[chirp];
     // With an AP hint, every stage is tried without AP first and then with
     // it: `q65_dec_q012`'s (`q65.f90:365`) and `q65_decode.f90:237,406`'s `do ipass=0,npasses`
     // loops, `apmask=0` at `ipass=0` (#555). Before, a hinted scan tried
@@ -1628,12 +1615,7 @@ fn decode_at_grid_for<P: ModulationParams>(
         &hyp_storage[1..]
     };
     let cells_n = (idfmax * idtmax) as usize;
-    for &(chirp, centre_exempt, which) in passes {
-        let (idfmax, idtmax) = if which == Cells::Centre {
-            (1, 1)
-        } else {
-            (idfmax, idtmax)
-        };
+    for &chirp in passes {
         // Each cell's spectra once per pass, shared by the hypotheses.
         let mut cache: Vec<Option<Option<Vec<f32>>>> = vec![None; cells_n];
         for &hyp in hyps {
@@ -1642,9 +1624,6 @@ fn decode_at_grid_for<P: ModulationParams>(
                 let freq_shift = base_freq_hz + 0.5 * baud * ndf as f32;
                 for idt in 1..=idtmax {
                     let ndt = zigzag_offset(idt);
-                    if which == Cells::AroundCentre && ndf == 0 && ndt == 0 {
-                        continue;
-                    }
                     let ndist_ft = ndf * ndf + ndt * ndt;
                     if ndist_ft > maxdist {
                         // Even the closest b90 (distance 0) can't satisfy the
@@ -1679,38 +1658,17 @@ fn decode_at_grid_for<P: ModulationParams>(
                     };
 
                     for ibw in ibwa..=ibwb {
-                        // At the unperturbed (Δf,Δt)=(0,0) cell, WSJT-X always
-                        // runs a full, UNPRUNED ibwa..=ibwb sweep first —
-                        // `q65_dec_q012` (`lib/qra/q65/q65.f90:381`), called
-                        // from `q65_dec0` before `q65_loops` ever runs. Only
-                        // once that full-range attempt fails does `q65_loops`
-                        // itself run, and *it* prunes by `maxdist` at every
-                        // (Δf,Δt) including (0,0) — but by then ibwa..ibwb at
-                        // (0,0) is already known to have failed, so the
-                        // pruning there is redundant, not restrictive. Pruning
-                        // it here too (as an earlier port did) silently drops
-                        // the low-ibw end for wide-ibwa submodes (C/D/E) that
-                        // matters most for near-zero-fading signals, producing
-                        // a measured ~4 dB sensitivity regression vs real jt9
-                        // (`-d 1`, `docs/notes/Q65_BENCHMARK.md`).
                         let ndist = ndist_ft + (ibw - ibw0) * (ibw - ibw0);
                         let centre = ndf == 0 && ndt == 0;
-                        // `q65_loops.f90:72` (beta13 `0e7e292d3`): the prune does
-                        // not apply at (0,0) for D/E/F (`mode_q65 >= 8`), in the
-                        // drift pass either; below that it is the q012 stage's
-                        // full sweep (`centre_exempt`) that covers (0,0).
-                        let unpruned = centre && (centre_exempt || submode >= 3);
+                        // `q65_loops.f90:72` (beta13 `0e7e292d3`): the prune does not apply at (0,0) for D/E/F
+                        // (`mode_q65 >= 8`), drift pass or not.
+                        let unpruned = centre && submode >= 3;
                         if !unpruned && ndist > maxdist {
                             continue;
                         }
                         let b90 = likelihood_width(submode, ibw);
-                        // `q65_loops.f90:74-75` caps b90 at 345 Hz for A-C and at
-                        // 700 Hz for every mode in the (Δf,Δt) retry cells;
-                        // `q65_dec_q012`'s full (0,0) sweep has no such cap, so
-                        // only apply it off-center.
-                        if !(centre_exempt && centre)
-                            && ((submode < 3 && b90 > 345.0) || b90 > 700.0)
-                        {
+                        // `q65_loops.f90:74-75`: b90 capped at 345 Hz for A-C and at 700 Hz for every mode.
+                        if (submode < 3 && b90 > 345.0) || b90 > 700.0 {
                             continue;
                         }
                         let b90_ts = b90 / baud;
@@ -2009,10 +1967,9 @@ fn decode_averaged_plain_for<P: ModulationParams>(
 /// (the narrow-band energies are re-extracted from all of them).
 #[derive(Default)]
 pub(crate) struct MultiPeriod {
-    /// `s1a` of `q65_decode.f90`: the running average of the smoothed `s1`, weight `1 / min(navg, 4)` (and of
-    /// `raw_prepared` for C, D, E): what `iavg=2` syncs and decodes on.
+    /// `s1a` of `q65_decode.f90`: the running average of the smoothed `s1`, weight `1 / min(navg, 4)`
+    /// (`q65.f90:669-674`; `raw_prepared` is not averaged): what `iavg=2` syncs and decodes on.
     s1a: Option<super::symspec::S1>,
-    raw_a: Option<super::symspec::S1>,
     /// The unsmoothed spectrogram's average, for the crate's own ladder ([`AvgOptions::averaging_ladder`],
     /// [`AvgOptions::averaged_ap_list`]) only.
     ema_spec: Option<super::search::Spectrogram>,
@@ -2026,7 +1983,7 @@ pub(crate) struct MultiPeriod {
 /// What one averaged period decodes with besides upstream's flow.
 #[derive(Clone, Copy)]
 pub(crate) struct AvgOptions<'a> {
-    pub(crate) scan: super::dec0::ScanOptions,
+    pub(crate) scan: super::dec0::ScanOptions<'a>,
     pub(crate) depth: GridDepth,
     pub(crate) ap_hint: Option<Q65Ap<'a>>,
     /// DIVERGENCE: Stage B, the AP-list decode on averaged narrow energies (not in `q65_decode.f90`).
@@ -2056,11 +2013,11 @@ impl MultiPeriod {
         self.history.drain(..extra);
     }
 
-    /// One more period: update the averages and decode against them. Upstream's flow first (`q65_decode.f90`
-    /// 263-272 and 518-560): `iavg=1`'s q3 decode on the averaged `s1a`; then `iavg=2`'s `q65_ccf_22` +
-    /// `q65_dec_q012` on `s1a` at the Rx frequency, and the candidate list of `s1a`, each decoded by `q65_loops` on
-    /// this period's audio (upstream's loops see the single period, not the average). The crate's own ladder over
-    /// averaged narrow energies runs after that, only when [`AvgOptions`] asks for it.
+    /// One more period: update `s1a` and decode in `q65_decode.f90`'s order (v3.3.0-beta13): `iavg=0` at the Rx
+    /// frequency on this period (q3, then `q65_dec_q012` and `q65_loops`); from the second period on, `iavg=1` (q3 on
+    /// `s1a`) and `iavg=2` (`q65_ccf_22` + `q65_dec_q012` on `s1a`, no loops); then the candidate loop, from `s1a`'s
+    /// candidates when `iavg=2` ran, each decoded by `q65_loops` on this period's audio and skipped inside a decoded
+    /// band. The crate's own ladder over averaged narrow energies runs after that, only when [`AvgOptions`] asks.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn step<P: ModulationParams + FrameLayout>(
         &mut self,
@@ -2079,10 +2036,10 @@ impl MultiPeriod {
         let i = self.history.len();
         let legacy = opts.averaged_ap_list || opts.averaging_ladder;
 
-        // `s1a` (`q65.f90:300-304`): `u = 1 / min(navg, 4)`; the first period is its own average.
+        // `s1a` (`q65.f90:669-674`): `u = 1 / min(navg, 4)`; the first period is its own average.
         let slot_start = nominal_start_sample as i64
             - (<P as FrameLayout>::TX_START_OFFSET_S * sample_rate as f32) as i64;
-        let (s1, raw) = super::symspec::symspec::<P>(audio, sample_rate, slot_start);
+        let (s1, _raw) = super::symspec::symspec::<P>(audio, sample_rate, slot_start);
         if s1.iz == 0 || s1.jz == 0 {
             return Vec::new();
         }
@@ -2098,13 +2055,9 @@ impl MultiPeriod {
         match self.s1a.as_mut() {
             Some(a) => {
                 blend(a, &s1, u);
-                if let (Some(ra), Some(r)) = (self.raw_a.as_mut(), raw.as_ref()) {
-                    blend(ra, r, u);
-                }
             }
             None => {
                 self.s1a = Some(s1);
-                self.raw_a = raw;
             }
         }
 
@@ -2139,41 +2092,106 @@ impl MultiPeriod {
             self.q3_avg = Some(super::q3::AveragedSpectra::new());
         }
 
-        // `iavg=1` (`q65_decode.f90:263-272`): once two periods are in, the
-        // q3 decode on the averaged `s1a` at the Rx frequency, before the
-        // rest of the ladder.
-        let mut slot_decode: Option<Q65Result> = None;
-        if let (Some(codewords), Some(q3p), Some(avg)) = (ap_codewords, q3, self.q3_avg.as_mut()) {
-            avg.push::<P>(audio, sample_rate, q3p.slot_start);
-            slot_decode =
-                super::q3::decode_q3_averaged::<P>(avg, audio, sample_rate, q3p, codewords, ctx);
-        }
-        self.history.push(audio.to_vec());
-        if let Some(d) = slot_decode {
-            return vec![d];
-        }
-
-        // `iavg=2`: sync and `q012` on `s1a`, the candidates' `q65_loops` on this period.
+        // `q65_decode.f90` `decode`, in its order (the line numbers are v3.3.0-beta13's):
+        //   iavg=0 (471-516): q3 and `q65_dec_q012` + `q65_loops` at `nfqso` on this period's `s1`;
+        //   iavg=1 (520-533): q3 on the averaged `s1a`, from the second period on, if nothing decoded yet;
+        //   iavg=2 (545-562): `q65_ccf_22` + `q65_dec_q012` on `s1a` (no loops at `nfqso`), if still nothing;
+        //   the candidate loop (621-734) on the candidates of the last `q65_dec0` call, skipping each decoded band.
         let gate = crate::engine::pipeline::BudgetGate::new(None);
-        let found = decode_scan_inner::<P>(
-            audio,
-            sample_rate,
-            nominal_start_sample,
-            params,
-            opts.depth,
-            &opts.scan,
-            opts.ap_hint,
-            None,
-            None,
-            ctx,
+        let mut found: Vec<Q65Result> = Vec::new();
+        let push = |found: &mut Vec<Q65Result>, d: Q65Result| {
+            if !found.iter().any(|f| f.message == d.message) {
+                found.push(d);
+            }
+        };
+        let scan =
+            |scan_opts: &super::dec0::ScanOptions<'_>, avg: Option<&super::symspec::S1>, gate| {
+                decode_scan_inner::<P>(
+                    audio,
+                    sample_rate,
+                    nominal_start_sample,
+                    params,
+                    opts.depth,
+                    scan_opts,
+                    opts.ap_hint,
+                    None,
+                    None,
+                    ctx,
+                    gate,
+                    avg,
+                )
+            };
+        if q3.is_some() && self.q3_avg.is_none() {
+            self.q3_avg = Some(super::q3::AveragedSpectra::new());
+        }
+        // iavg=0: this period alone.
+        if let (Some(codewords), Some(q3p)) = (ap_codewords, q3)
+            && let Some(d) = super::q3::decode_q3_for::<P>(audio, sample_rate, q3p, codewords, ctx)
+        {
+            push(&mut found, d);
+        }
+        if found.is_empty() {
+            let o = super::dec0::ScanOptions {
+                skip_candidates: true,
+                ..opts.scan
+            };
+            for d in scan(&o, None, &gate) {
+                push(&mut found, d);
+            }
+        }
+        // iavg=1 and iavg=2: the average, once there is one (`navg >= 2`).
+        let mut averaged_sync = false;
+        if found.is_empty() && i >= 1 {
+            if let (Some(codewords), Some(q3p), Some(avg)) =
+                (ap_codewords, q3, self.q3_avg.as_mut())
+            {
+                avg.push::<P>(audio, sample_rate, q3p.slot_start);
+                if let Some(d) =
+                    super::q3::decode_q3_averaged::<P>(avg, audio, sample_rate, q3p, codewords, ctx)
+                {
+                    push(&mut found, d);
+                }
+            }
+            if found.is_empty() {
+                averaged_sync = true;
+                let o = super::dec0::ScanOptions {
+                    skip_rx_loops: true,
+                    skip_candidates: true,
+                    ..opts.scan
+                };
+                for d in scan(&o, self.s1a.as_ref(), &gate) {
+                    push(&mut found, d);
+                }
+            }
+        } else if let (Some(q3p), Some(avg)) = (q3, self.q3_avg.as_mut()) {
+            // keep the averaged spectra current
+            avg.push::<P>(audio, sample_rate, q3p.slot_start);
+        }
+        // The candidate loop: the candidates of `s1a` when `iavg=2` ran, else of this period's `s1`.
+        let freqs: Vec<f32> = found.iter().map(|d| d.freq_hz).collect();
+        let o = super::dec0::ScanOptions {
+            skip_rx_stage: true,
+            decoded_freqs: &freqs,
+            ..opts.scan
+        };
+        for d in scan(
+            &o,
+            if averaged_sync {
+                self.s1a.as_ref()
+            } else {
+                None
+            },
             &gate,
-            self.s1a.as_ref().map(|a| (a, self.raw_a.as_ref())),
-        );
+        ) {
+            push(&mut found, d);
+        }
         self.last_candidates = gate.candidates();
+        self.history.push(audio.to_vec());
         if !found.is_empty() || !legacy {
             return found;
         }
 
+        let mut slot_decode: Option<Q65Result> = None;
         let Some(ema_spec) = self.ema_spec.as_ref() else {
             return Vec::new();
         };
@@ -2311,7 +2329,7 @@ impl MultiPeriod {
 /// The function processes the slots in order, maintaining an
 /// **exponential moving average** of the per-slot spectrogram with
 /// time constant `min(navg, 4)` (`u = 1.0 / min(i+1, 4)`, matching the
-/// `lib/qra/q65/q65.f90:300-304` accumulator). At each slot the
+/// `lib/qra/q65/q65.f90:669-674` accumulator). At each slot the
 /// running-average spectrogram drives a coarse sync search, and for
 /// every surviving candidate a 3-stage decode ladder is tried
 /// against energies averaged across all slots seen so far:

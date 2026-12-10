@@ -983,8 +983,11 @@ pub fn default_params(mode: Mode) -> DecodeParams {
 /// 7. WSPR searches the whole of wsprd's baseband (1500 ± 187.5 Hz). `wsprd` takes no band either:
 ///    its `fmin` / `fmax` are fixed at ±110 Hz (`wsprd.c:781`), a narrowing this port does not apply
 ///    (`wspr/decode.rs`, #697). `default_params` still sets a band for WSPR, which it ignores.
-/// 8. Q65: `rx_freq_hz` / `tol_hz` place the AP-list and averaged q3 decodes
-///    (`q65_decode.f90:263-272`), the plain decode searching `band_hz`; `station.call`, the QSO calls,
+/// 8. Q65: `rx_freq_hz` / `tol_hz` are `nfqso` / `ntol`: the AP-list and averaged q3 decodes
+///    (`q65_decode.f90:520-533`), and `q65_dec0`'s stage at the best sync point within `ntol` of it, `q65_dec_q012` and
+///    `q65_loops` (about 1-1.8 dB on C/D/E against a scan without it), before the candidate list, which searches
+///    `band_hz` (`score_threshold` is not read: `q65_ccf_22`'s SNR 6 admits; `max_candidates` is capped at its 20);
+///    `station.call`, the QSO calls,
 ///    `ap` and `contest` build the AP list only with `ap` not Off, a station call, and `rx_freq_hz`
 ///    set or `Contest::GridExchange` (the only contest that changes anything).
 /// 9. FT8 also reads `contest` for its message filter (`/R`, `TU; `, §2.6), with or without

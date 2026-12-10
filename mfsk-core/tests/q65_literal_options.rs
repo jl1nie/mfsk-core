@@ -106,3 +106,50 @@ fn every_averaging_option_on_decodes_nothing_in_noise() {
         );
     }
 }
+
+/// `q65_dec_q012` at the Rx frequency with an AP hint (CQ) is a new stage of the single-period scan: noise slots with
+/// the Rx frequency and the hint decode nothing, at the deepest depth too (unpruned `ibwa..=ibwb`, every pass).
+#[test]
+fn q012_at_the_rx_frequency_with_an_ap_hint_decodes_nothing_in_noise() {
+    use mfsk_core::msg::ApHint;
+    use mfsk_core::q65::rx::GridDepth;
+    let hint = ApHint::new().with_call1("CQ");
+    for seed in 0..16u64 {
+        let mut a = vec![0.0f32; 60 * FS as usize];
+        AwgnChannel::new(20.0, 100 + seed).apply(&mut a);
+        for depth in [GridDepth::Fast, GridDepth::Deep] {
+            let got = DecodeRequest::<Q65d60>::new(&a, FS, FS as usize, default_search_params())
+                .ap_hint(&hint)
+                .rx_freq(1500.0)
+                .ftol(20.0)
+                .depth(depth)
+                .decode();
+            assert!(
+                got.is_empty(),
+                "seed {seed} {depth:?}: {:?}",
+                got.iter().map(|r| &r.message).collect::<Vec<_>>()
+            );
+        }
+    }
+}
+
+/// The fading-metric scan and the AP-list scan still run the crate's own two-stage sync (`scan_with`), now with up to
+/// 20 candidates a stage (`maxcand`, was 8): noise slots decode nothing through either, with the default cap.
+#[test]
+fn the_fading_and_the_ap_list_scans_decode_nothing_in_noise() {
+    use mfsk_core::fec::qra::FadingModel;
+    use mfsk_core::q65::standard_qso_codewords;
+    let ap = standard_qso_codewords("K1JT", "K9AN", "");
+    for seed in 0..12u64 {
+        let mut a = vec![0.0f32; 60 * FS as usize];
+        AwgnChannel::new(20.0, 200 + seed).apply(&mut a);
+        let fading = DecodeRequest::<Q65d60>::new(&a, FS, FS as usize, default_search_params())
+            .fading(FadingModel::Gaussian, 10.0)
+            .decode();
+        assert!(fading.is_empty(), "fading, seed {seed}: {fading:?}");
+        let list = DecodeRequest::<Q65d60>::new(&a, FS, FS as usize, default_search_params())
+            .ap_list(&ap)
+            .decode();
+        assert!(list.is_empty(), "AP list, seed {seed}: {list:?}");
+    }
+}

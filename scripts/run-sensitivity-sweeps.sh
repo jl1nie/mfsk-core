@@ -339,6 +339,15 @@ for k in "${want[@]}"; do
       run cargo test --release -p mfsk-core --features "$FEATURES" \
           --test "$b" -- --ignored --nocapture || fail=1
     fi
+    # The wide-band path, which is what runs without an Rx frequency: task q65/t3 (`jt9 -f 2400`, the signal away from
+    # `nfqso`). The sweep above gives the Rx frequency and so exercises `q65_dec0`'s `nfqso` stage on every file.
+    if [ "$b" = q65_sim_sweep ]; then
+      echo "───── $k / $b (no Rx frequency, q65/t3) ─────"
+      run env -u MFSK_Q65_SWEEP_RX MFSK_Q65_SWEEP_SUMMARY_CSV="$CSV_DIR/q65_norx.csv" \
+          MFSK_Q65_FADING_SUMMARY_CSV="$CSV_DIR/q65_fading_norx.csv" \
+          cargo test --release -p mfsk-core --features "$FEATURES" \
+          --test "$b" q65_awgn_snr_sweep -- --ignored --nocapture || fail=1
+    fi
   done
 
   # There used to be a second FT8 pass here through `.sic_early()`, into
