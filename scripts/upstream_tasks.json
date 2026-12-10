@@ -553,7 +553,7 @@
   "q65/u6": {
     "upstream_tag": "v3.3.0-beta13-maxdrift-eme",
     "runner_csv": "q65_u6.csv",
-    "task": "Use case 6, drift (microwave EME): a linear drift of -8..+8 Hz/min (`hi` = 4 Hz/min or more), near the Rx frequency (upstream's Max Drift searches nfqso +- ntol). `jt9 -3 -d 1` on the oracle build with MFSK_ORACLE_MAX_DRIFT=10 (symbol-rate bins); the crate: max_drift(10) with the search window narrowed to 1500 +- 20.",
+    "task": "Use case 6, drift (microwave EME): a linear drift of -8..+8 Hz/min (`hi` = 4 Hz/min or more), near the Rx frequency (upstream's Max Drift searches nfqso +- ntol). `jt9 -3 -d 1` on the oracle build with MFSK_ORACLE_MAX_DRIFT=50 (symbol-rate bins); the crate: max_drift(50) with the search window narrowed to 1500 +- 20.",
     "upstream_bin": "jt9",
     "upstream_args": [
       "-3",
@@ -569,9 +569,9 @@
       "20"
     ],
     "upstream_env": {
-      "MFSK_ORACLE_MAX_DRIFT": "10"
+      "MFSK_ORACLE_MAX_DRIFT": "50"
     },
-    "crate": "q65::DecodeRequest::<P>::new(audio, 12000, nominal, default_search_params()).ap_hint(CQ).max_drift(10).rx_freq(1500).ftol(20), freq window 1480..1520",
+    "crate": "q65::DecodeRequest::<P>::new(audio, 12000, nominal, default_search_params()).ap_hint(CQ).max_drift(50).rx_freq(1500).ftol(20), freq window 1480..1520",
     "score": {
       "truth": true
     },

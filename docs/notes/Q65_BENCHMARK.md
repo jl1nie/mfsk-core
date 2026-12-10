@@ -486,11 +486,19 @@ Doppler spread, drift, its own noise (numpy, seeded by the file name; checked ag
 | `q65/u3` | ionoscatter / rainscatter: A30, C60, D60, spread 0.2-1.2x | `-d 2` | 288 | equal, 0 unexpected |
 | `q65/u4` | averaging: 162 five-period sequences, own calls / frequency / DT / spread each, 2-12 dB under the single-period threshold | `-d 17`, one process per sequence | 810 | equal at every period k = 1..5, 0 unexpected |
 | `q65/u5` | a crowded band, no Rx frequency: the weakest of 2-5 stations is the target | `-d 1 -f 3500` | 252 | equal, 0 unexpected |
-| `q65/u6` | drift -8..+8 Hz/min, near the Rx frequency | `-d 1 -f 1500 -F 20`, `MFSK_ORACLE_MAX_DRIFT=10` | 294 | **A60 hi (4 Hz/min or more): crate ahead**, 9 files crate-only against 0-1 jt9-only (p 0.008-0.02, +1.7..2.0 dB); other groups equal, 0 unexpected |
+| `q65/u6` | drift -8..+8 Hz/min, near the Rx frequency | `-d 1 -f 1500 -F 20`, `MFSK_ORACLE_MAX_DRIFT=50` | 294 | crate ahead in A60 at 4 Hz/min or more (9 files crate-only against 0-1, p 0.008-0.02, +1.7..2.0 dB); explained below: `jt9` b13's Max Drift does nothing; other groups equal, 0 unexpected |
 
-The crate runs the four options of #796 off (`unsmoothed_sync`, `admit_sync_peak`, `averaged_ap_list`, `averaging_ladder`). The u6 lead
-is not traced: `jt9` b13's Max Drift path (`q65_ccf_22`'s idrift search) and the crate's are meant to be the same port, so a lead in one
-group is a difference to explain, not a result to keep (Issue + the user's call before anything changes; not done).
+The crate runs the four options of #796 off (`unsmoothed_sync`, `admit_sync_peak`, `averaged_ap_list`, `averaging_ladder`).
+
+**u6: `jt9` b13's Max Drift has no effect (2026-12-11).** `jt9` gives byte-identical decodes with `MFSK_ORACLE_MAX_DRIFT` 0 and 50 on all 46
+A60 `hi` files, and its results equal the crate's with `max_drift(0)` file for file (A60 `hi`, `plain`: 0 0 1 5 7 4 4 of 8 6 8 7 8 4 5 from -29 to
+-17 dB), while the crate with `max_drift(10)` or `(50)` gets 0 0 5 7 8 4 5 (+2 dB). Cause, read in the b13 source: `q65_decode.f90:377`
+(`max_drift=max_drift0`) sets a variable local to `decode` (`q65_decode` imports nothing of that name from `q65`), while `q65_ccf_22`'s
+`do idrift=-max_drift,max_drift` (`q65.f90:910`), its window narrowing (`:877`) and the w3sz stage 5 (`:539`) read `state%max_drift`
+(`q65.f90:243`), which nothing ever assigns, so it stays 0. Only the call of stage 5 (`q65_decode.f90:551`, `max_drift.eq.50`) sees the
+value, and inside it the body is skipped. The crate's `max_drift` does what those lines intend (`q65_ccf_22`'s search and `twkfreq`), so it
+leads `jt9` wherever there is drift. Whether to keep that or make it a no-op like b13's is a divergence from WSJT-X in the other direction: an
+Issue and the user's call, not done. The `q65_max_drift.rs` gate (a synthetic drifting frame) is unaffected.
 
 **What the corpora found about `jt9` b13 itself** (not the crate; recorded so that nobody compares through it again):
 - `jt9`'s command line sets `emedelay = 2.5` for a 60 s Q65 and 0 otherwise (`jt9_params_init.f90`, `apply_per_mode_policy`), so a 60 s

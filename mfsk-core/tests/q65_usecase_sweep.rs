@@ -13,7 +13,7 @@
 //! | `q65_uc_u2` | EME: a QSO message to the Rx station, DT 1.5-3.2 s, spread | + the file's AP list, Deep (`-d 3 -c -x -g`) |
 //! | `q65_uc_u3` | ionoscatter / rainscatter: spread | Rx 1500, F Tol 20, Normal (`-d 2`) |
 //! | `q65_uc_u5` | a crowded band, the weakest station is the target | no Rx frequency (`jt9 -f 3500`), Fast |
-//! | `q65_uc_u6` | drift -8..+8 Hz/min | Rx 1500, F Tol 20, `max_drift(10)`, search window 1480..1520 |
+//! | `q65_uc_u6` | drift -8..+8 Hz/min | Rx 1500, F Tol 20, `max_drift(50)`, search window 1480..1520 |
 //!
 //! The EME search ("Decode at 52 s") is on for a 60 s Q65 only, as `jt9`'s command line sets it (`jt9_params_init.f90`,
 //! `apply_per_mode_policy`); u2 runs the oracle build that has it on for every period.
@@ -46,7 +46,7 @@ use common::{load_wav_f32_opt, parse_snr_tag};
 const RX_HZ: f32 = 1500.0;
 const FTOL_HZ: f32 = 20.0;
 /// `max_drift` of u6, in symbol-rate bins; the same value `MFSK_ORACLE_MAX_DRIFT` gives `jt9`.
-const MAX_DRIFT_BINS: u32 = 10;
+const MAX_DRIFT_BINS: u32 = 50;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Task {
@@ -120,7 +120,12 @@ fn decode_one(
                 req = req.ap_list(list);
             }
             if task == Task::U6 {
-                req = req.max_drift(MAX_DRIFT_BINS);
+                req = req.max_drift(
+                    std::env::var("MFSK_Q65_UC_MAX_DRIFT")
+                        .ok()
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(MAX_DRIFT_BINS),
+                );
             }
             // `jt9`'s command line turns the EME search on for a 60 s Q65 only (u2: every period, on the oracle build).
             if task == Task::U2 || submode.ends_with("60") {
