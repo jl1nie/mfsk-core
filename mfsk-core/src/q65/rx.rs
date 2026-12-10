@@ -1106,7 +1106,7 @@ pub(crate) fn decode_scan_with_ap_list_for<P: ModulationParams>(
 /// transmissions is not a realistic concern), so widening the
 /// frequency window carries negligible risk of merging genuinely
 /// distinct signals.
-fn dedup_freq_tol_hz<P: ModulationParams>() -> f32 {
+pub(super) fn dedup_freq_tol_hz<P: ModulationParams>() -> f32 {
     (2.0 * P::TONE_SPACING_HZ).max(4.0)
 }
 
@@ -1254,12 +1254,13 @@ impl ScanRow for Q65Result {
 /// [`decode_at_for`] on each candidate in score order, collapsing
 /// duplicate decodes (same message, frequency within
 /// [`dedup_freq_tol_hz`], start sample within ±1 symbol).
-pub(crate) fn decode_scan_for<P: ModulationParams>(
+pub(crate) fn decode_scan_for<P: ModulationParams + FrameLayout>(
     audio: &[f32],
     sample_rate: u32,
     nominal_start_sample: usize,
     params: &super::search::SearchParams,
     depth: GridDepth,
+    opts: &super::dec0::ScanOptions,
     drift: Option<MaxDrift>,
     on_result: Option<&(dyn Fn(&Q65Result) + Sync)>,
     ctx: &DecodeContext,
@@ -1271,6 +1272,7 @@ pub(crate) fn decode_scan_for<P: ModulationParams>(
         nominal_start_sample,
         params,
         depth,
+        opts,
         None,
         drift,
         on_result,
@@ -1284,12 +1286,13 @@ pub(crate) fn decode_scan_for<P: ModulationParams>(
 /// effective decode threshold by 2–4 dB on Q65-30A and is essential
 /// for EME on 6 m and above.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn decode_scan_with_ap_for<P: ModulationParams>(
+pub(crate) fn decode_scan_with_ap_for<P: ModulationParams + FrameLayout>(
     audio: &[f32],
     sample_rate: u32,
     nominal_start_sample: usize,
     params: &super::search::SearchParams,
     depth: GridDepth,
+    opts: &super::dec0::ScanOptions,
     ap_hint: Q65Ap<'_>,
     drift: Option<MaxDrift>,
     on_result: Option<&(dyn Fn(&Q65Result) + Sync)>,
@@ -1302,6 +1305,7 @@ pub(crate) fn decode_scan_with_ap_for<P: ModulationParams>(
         nominal_start_sample,
         params,
         depth,
+        opts,
         Some(ap_hint),
         drift,
         on_result,
@@ -1311,44 +1315,146 @@ pub(crate) fn decode_scan_with_ap_for<P: ModulationParams>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn decode_scan_inner<P: ModulationParams>(
+fn decode_scan_inner<P: ModulationParams + FrameLayout>(
     audio: &[f32],
     sample_rate: u32,
     nominal_start_sample: usize,
     params: &super::search::SearchParams,
     depth: GridDepth,
+    opts: &super::dec0::ScanOptions,
     ap_hint: Option<Q65Ap<'_>>,
     drift: Option<MaxDrift>,
     on_result: Option<&(dyn Fn(&Q65Result) + Sync)>,
     ctx: &DecodeContext,
     gate: &crate::engine::pipeline::BudgetGate<'_>,
 ) -> Vec<Q65Result> {
-    scan_with::<P>(
+    let max_drift = drift.map_or(0, |d| d.max_bins);
+    // `q65_loops` at a candidate, with the drift `q65_ccf_22` found for it.
+    let loops = |c: &crate::engine::search::SyncCandidate, drift_hz: f32| {
+        let chirp = drift.filter(|_| drift_hz != 0.0).map(|d| Chirp {
+            hz: drift_hz,
+            centre: d.period_centre,
+            len: d.period_len,
+        });
+        decode_at_grid_for::<P>(
+            audio,
+            sample_rate,
+            c.start_sample,
+            c.freq_hz,
+            depth,
+            ap_hint,
+            chirp,
+            ctx,
+        )
+    };
+    let nsps = (sample_rate as f32 * P::SYMBOL_DT).round() as usize;
+    let df = sample_rate as f32 / nsps as f32;
+    // DIVERGENCE (#551), when asked: the first sync on the unsmoothed spectrogram.
+    let pre: Vec<(crate::engine::search::SyncCandidate, f32)> = if opts.unsmoothed_sync {
+        let spec = super::search::build_spectrogram::<P>(audio, sample_rate);
+        super::search::coarse_search_drift_on_spec_for::<P>(
+            &spec,
+            sample_rate,
+            nominal_start_sample,
+            params,
+            max_drift,
+        )
+        .into_iter()
+        .map(|(c, idrift)| (c, df * idrift as f32))
+        .collect()
+    } else {
+        Vec::new()
+    };
+    super::dec0::scan_literal::<P>(
         audio,
         sample_rate,
         nominal_start_sample,
         params,
-        drift.map_or(0, |d| d.max_bins),
+        max_drift,
+        opts,
         on_result,
         gate,
-        |c, drift_hz| {
-            let chirp = drift.filter(|_| drift_hz != 0.0).map(|d| Chirp {
-                hz: drift_hz,
-                centre: d.period_centre,
-                len: d.period_len,
-            });
-            decode_at_grid_for::<P>(
-                audio,
-                sample_rate,
-                c.start_sample,
-                c.freq_hz,
-                depth,
-                ap_hint,
-                chirp,
-                ctx,
-            )
-        },
+        &pre,
+        |s3, start, f0| decode_q012::<P>(s3, audio, sample_rate, start, f0, depth, ap_hint, ctx),
+        loops,
     )
+}
+
+/// `q65_dec_q012` (`q65.f90:725-777`) on the spectra `q65_s1_to_s3` cut at the Rx frequency's best sync point: the AP
+/// passes (none, then the hint), each a full, unpruned and uncapped `ibwa..=ibwb` sweep with the fast-fading
+/// intrinsics (Lorentzian, `q65_dec2`, `q65.f90:1122-1150`). `s3` is not equalised or clipped: `q65_loops` does that to
+/// its own spectra (`spec64`), not this stage.
+#[allow(clippy::too_many_arguments)]
+fn decode_q012<P: ModulationParams>(
+    s3: &[f32],
+    audio: &[f32],
+    sample_rate: u32,
+    start_sample: usize,
+    base_freq_hz: f32,
+    depth: GridDepth,
+    ap_hint: Option<Q65Ap<'_>>,
+    ctx: &DecodeContext,
+) -> Option<Q65Result> {
+    let baud = 1.0 / P::SYMBOL_DT;
+    let submode = submode_index_from_params::<P>();
+    let mut ibwa = ibwa_for_submode(submode);
+    let mut ibwb = (ibwa + 6).min(15);
+    if depth == GridDepth::Deep {
+        ibwa = (ibwa - 2).max(1);
+        ibwb = (ibwb + 2).min(15);
+    }
+    let mut codec = Q65Codec::new(&QRA15_65_64_IRR_E23);
+    let mut info_syms = [0_i32; 13];
+    let mut intrinsics = vec![0.0_f32; 64 * 63];
+    let es_no = default_es_no_metric();
+    let hyp_storage = [None, ap_hint];
+    let hyps: &[Option<Q65Ap<'_>>] = if ap_used(ap_hint) {
+        &hyp_storage
+    } else {
+        &hyp_storage[1..]
+    };
+    for &hyp in hyps {
+        for ibw in ibwa..=ibwb {
+            let b90_ts = likelihood_width(submode, ibw) / baud;
+            let state = intrinsics_fast_fading(
+                &QRA15_65_64_IRR_E23,
+                &mut intrinsics,
+                s3,
+                submode,
+                b90_ts,
+                FadingModel::Lorentzian,
+                es_no,
+            );
+            if state.noise_var.is_nan() || state.noise_var <= 0.0 {
+                continue;
+            }
+            let Ok(iterations) = bp_decode(
+                &mut codec,
+                &intrinsics,
+                &mut info_syms,
+                hyp,
+                depth.maxiters(),
+            ) else {
+                continue;
+            };
+            let codeword = reencode(&mut codec, &info_syms);
+            if let Some(mut r) = finish::<P>(
+                &info_syms,
+                &codeword,
+                iterations,
+                Energies::Wide(s3),
+                SnrAudio::Slot(audio),
+                sample_rate,
+                start_sample,
+                base_freq_hz,
+                ctx,
+            ) {
+                r.ap = ap_used(hyp);
+                return Some(r);
+            }
+        }
+    }
+    None
 }
 
 /// WSJT-X's **Max Drift** for a scan: the search range in bins, and the
@@ -1503,13 +1609,10 @@ fn decode_at_grid_for<P: ModulationParams>(
         AroundCentre,
         All,
     }
-    let passes: &[(Option<Chirp>, bool, Cells)] = match chirp {
-        None => &[
-            (None, true, Cells::Centre),
-            (None, false, Cells::AroundCentre),
-        ],
-        Some(_) => &[(None, true, Cells::Centre), (chirp, false, Cells::All)],
-    };
+    // `q65_loops` itself (`q65_loops.f90:51-91`): every cell, (0,0) included, pruned by `maxdist`, with the
+    // drift (when there is one) taken out of the spectra. `q65_dec_q012`'s unpruned sweep at (0,0) is a stage of its
+    // own, [`decode_q012`], at the Rx frequency only.
+    let passes: &[(Option<Chirp>, bool, Cells)] = &[(chirp, false, Cells::All)];
     // With an AP hint, every stage is tried without AP first and then with
     // it: `q65_dec_q012`'s (`q65.f90:365`) and `q65_decode.f90:237,406`'s `do ipass=0,npasses`
     // loops, `apmask=0` at `ipass=0` (#555). Before, a hinted scan tried
@@ -2325,8 +2428,16 @@ mod tests {
     #[test]
     fn scan_recovers_clean_message_without_alignment_hint() {
         let freq = 1500.0;
-        let audio =
+        let sig =
             synthesize_standard("CQ", "JA1ABC", "PM95", 12_000, freq, 0.3).expect("pack + synth");
+        // The frame starts 137 samples after the nominal start, off the `nsps / 8` grid `q65_ccf_22` syncs on, in
+        // light noise: the scan must find it from the sync alone (a noise-free frame on the grid decodes by luck of
+        // the alignment, and one 150 samples off it does not at the default depth).
+        let noise = noise_audio(sig.len() + 6_000, 11);
+        let mut audio: Vec<f32> = noise.iter().map(|x| 0.02 * x).collect();
+        for (a, s) in audio[137..].iter_mut().zip(&sig) {
+            *a += s;
+        }
         let decodes = DecodeRequest::<Q65a30>::new(
             &audio,
             12_000,
@@ -2334,7 +2445,7 @@ mod tests {
             super::super::search::default_search_params(),
         )
         .decode();
-        assert!(!decodes.is_empty(), "scan must find a clean signal");
+        assert!(!decodes.is_empty(), "scan must find the signal");
         assert_eq!(decodes[0].message, "CQ JA1ABC PM95");
     }
 

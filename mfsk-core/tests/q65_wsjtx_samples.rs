@@ -262,13 +262,15 @@ fn eme_6m_sample_yields_decode_with_ap() {
         "WSJT-X 6m EME sample dir contains no .wav files"
     );
 
-    // The 60A frame can begin anywhere in a 60 s slot — wide tol.
-    let nominal_mid = 12_000 * 30; // 30 s into the 60 s slot
+    // The lag window `jt9` syncs over (`q65_dec0`: -1 s to +1 s about the nominal start, with the EME delay option the
+    // late edge is +5.5 s). This recording's frames arrive 2.8 s late. A +-30 s window, as this test had, adds
+    // 60 s of noise lags to every bin's maximum and loses `N0TB`.
+    let nominal_mid = 12_000; // `TX_START_OFFSET_S` of Q65-60A
     let params = SearchParams {
         freq_min_hz: 200.0,
         freq_max_hz: 3_000.0,
-        time_tolerance_early_sec: 30.0,
-        time_tolerance_late_sec: 30.0,
+        time_tolerance_early_sec: 1.0,
+        time_tolerance_late_sec: 1.0,
         score_threshold: 0.05,
         max_candidates: 16,
     };
@@ -289,7 +291,12 @@ fn eme_6m_sample_yields_decode_with_ap() {
             None => continue,
         };
         for (label, hint) in &hints {
-            let mut req = DecodeRequest::<Q65a60>::new(&audio, 12_000, nominal_mid, params);
+            // `jt9 -3 -p 60 -b A -d 2` (v3.3.0-beta13, 2026-12-11) decodes all four, `-d 1` three: this is that
+            // depth, `GridDepth::Normal` (3 x 3 cells). The scan is `q65_dec0`'s flow now, so at the default
+            // depth it finds what `-d 1` finds, and `N0TB` needs the retry cells.
+            let mut req = DecodeRequest::<Q65a60>::new(&audio, 12_000, nominal_mid, params)
+                .eme_delay(true)
+                .depth(mfsk_core::q65::rx::GridDepth::Normal);
             if hint.has_info() {
                 req = req.ap_hint(hint);
             }

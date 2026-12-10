@@ -158,9 +158,13 @@ fn decode_wav_q65(submode: &str, audio: &[f32], cq_hint: &ApHint) -> (bool, bool
             // One scan, as `jt9 -3` runs one: a hinted scan tries every
             // candidate without AP first (#555), so `plain` is a hit that
             // needed no AP (`q0`) and `cq` any hit (`q0` or `q1`).
-            let out = DecodeRequest::<$p>::new(audio, 12_000, nominal, params)
-                .ap_hint(cq_hint)
-                .decode();
+            // `MFSK_Q65_SWEEP_RX=1500`: the Rx frequency `jt9 -f 1500 -F 20` is given (`nfqso`, `ntol`), which is
+            // where `q65_dec0` decodes first.
+            let mut req = DecodeRequest::<$p>::new(audio, 12_000, nominal, params).ap_hint(cq_hint);
+            if let Some(f) = std::env::var("MFSK_Q65_SWEEP_RX").ok().and_then(|v| v.parse::<f32>().ok()) {
+                req = req.rx_freq(f).ftol(20.0);
+            }
+            let out = req.decode();
             let plain = out.iter().any(|d| !d.ap && hit(d.freq_hz, &d.message));
             let cq = out.iter().any(|d| hit(d.freq_hz, &d.message));
             let phantoms = |ap_too: bool| {

@@ -37,12 +37,18 @@ pub(crate) struct Timing {
 
 impl Timing {
     pub(crate) fn new(nsps: usize, sample_rate: u32, late_sec: f32) -> Self {
+        Self::with_early(nsps, sample_rate, 1.0, late_sec)
+    }
+
+    /// [`Self::new`] with the early edge of the lag window too: upstream's is a fixed 1 s, the crate's
+    /// `SearchParams::time_tolerance_early_sec` may be wider (a frame that starts before the buffer).
+    pub(crate) fn with_early(nsps: usize, sample_rate: u32, early_sec: f32, late_sec: f32) -> Self {
         let df = sample_rate as f32 / nsps as f32;
         let dtstep = nsps as f32 / (NSTEP as f32 * sample_rate as f32);
         Self {
             df,
             dtstep,
-            lag1: (-1.0 / dtstep) as i64,
+            lag1: (-early_sec / dtstep) as i64,
             lag2: (late_sec / dtstep + 0.9999) as i64,
             j0: if nsps >= 7200 {
                 (1.0 / dtstep) as i64
@@ -68,12 +74,16 @@ pub(crate) struct Ccf22Params {
     /// `mode_q65` (1, 2, 4, 8, 16) and `nsps`.
     pub(crate) mode_q65: i64,
     pub(crate) nsps: usize,
+    /// `maxcand = 20` upstream; a caller may ask for fewer (the strongest ones).
+    pub(crate) maxcand: usize,
 }
 
 /// One entry of `candidates(:, 1:3)`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SyncCandidate {
     pub(crate) snr: f32,
+    /// The lag (columns of `s1`) behind `xdt`.
+    pub(crate) lag: i64,
     pub(crate) xdt: f32,
     pub(crate) freq_hz: f32,
 }
@@ -81,6 +91,8 @@ pub(crate) struct SyncCandidate {
 /// `q65_ccf_22`'s outputs.
 #[derive(Clone, Debug)]
 pub(crate) struct Ccf22 {
+    /// Whether any bin within `nfqso ± ntol` had a positive correlation; upstream goes on with `f0 ~ 0` when none did.
+    pub(crate) found: bool,
     /// `ipk`, in bins from `nfqso`; `jpk`, the lag of the best point.
     pub(crate) ipk: i64,
     pub(crate) jpk: i64,
@@ -90,8 +102,9 @@ pub(crate) struct Ccf22 {
     pub(crate) drift: f32,
     /// The candidates, in frequency order.
     pub(crate) candidates: Vec<SyncCandidate>,
-    /// The sync curve, `ccf2(1..=iz)` stored `[i - 1]`.
+    /// The sync curve, `ccf2(1..=iz)` stored `[i - 1]`, and the lag that scored each bin.
     pub(crate) ccf2: Vec<f32>,
+    pub(crate) lags: Vec<i64>,
 }
 
 /// `q65_ccf_22` (`q65.f90:854-997`).
@@ -113,6 +126,7 @@ pub(crate) fn ccf_22(s1: &S1, p: &Ccf22Params) -> Ccf22 {
     ia = ia.max(1);
     ib = ib.min(iz);
     let mut out = Ccf22 {
+        found: false,
         ipk: 0,
         jpk: 0,
         f0: p.nfqso,
@@ -120,6 +134,7 @@ pub(crate) fn ccf_22(s1: &S1, p: &Ccf22Params) -> Ccf22 {
         drift: 0.0,
         candidates: Vec::new(),
         ccf2: vec![0.0; iz as usize],
+        lags: vec![0; iz as usize],
     };
     if ia > ib {
         return out;
@@ -165,6 +180,7 @@ pub(crate) fn ccf_22(s1: &S1, p: &Ccf22Params) -> Ccf22 {
         }
         out.ccf2[i as usize - 1] = ccfmax;
         xdt2[i as usize - 1] = lagpk as f32 * t.dtstep;
+        out.lags[i as usize - 1] = lagpk;
         if ccfmax > ccfbest && (i as f32 * df - p.nfqso).abs() <= p.ntol {
             ccfbest = ccfmax;
             ibest = i;
@@ -173,6 +189,7 @@ pub(crate) fn ccf_22(s1: &S1, p: &Ccf22Params) -> Ccf22 {
         }
     }
 
+    out.found = ibest > 0;
     out.ipk = ibest - i0;
     out.jpk = lagbest;
     out.f0 = p.nfqso + out.ipk as f32 * df;
@@ -206,7 +223,10 @@ pub(crate) fn ccf_22(s1: &S1, p: &Ccf22Params) -> Ccf22 {
             .partial_cmp(&out.ccf2[ia as usize - 1 + b])
             .unwrap_or(core::cmp::Ordering::Equal)
     });
-    const MAXCAND: usize = 20;
+    let maxcand = p.maxcand.min(20);
+    if maxcand == 0 {
+        return out;
+    }
     for jj in 1..=20i64 {
         let k = jzz as i64 - jj + 1;
         if k < 1 || k > iz {
@@ -229,10 +249,11 @@ pub(crate) fn ccf_22(s1: &S1, p: &Ccf22Params) -> Ccf22 {
         }
         out.candidates.push(SyncCandidate {
             snr,
+            lag: (xdt2[i as usize - 1] / t.dtstep).round() as i64,
             xdt: xdt2[i as usize - 1],
             freq_hz: f,
         });
-        if out.candidates.len() >= MAXCAND {
+        if out.candidates.len() >= maxcand {
             break;
         }
     }
@@ -355,6 +376,7 @@ mod tests {
             max_drift,
             mode_q65: 1,
             nsps,
+            maxcand: 20,
         }
     }
 

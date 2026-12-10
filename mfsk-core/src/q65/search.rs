@@ -144,7 +144,8 @@ pub const fn default_search_params() -> SearchParams {
         time_tolerance_early_sec: 1.0,
         time_tolerance_late_sec: 1.0,
         score_threshold: DEFAULT_SCORE_THRESHOLD,
-        max_candidates: 8,
+        // `q65_ccf_22`'s `maxcand = 20` (`q65.f90:975`); 8 until the literal `q65_dec0` flow (#796).
+        max_candidates: 20,
     }
 }
 

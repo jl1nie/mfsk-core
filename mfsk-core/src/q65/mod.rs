@@ -76,6 +76,8 @@ pub mod ap_list;
 mod candidate;
 pub mod contest;
 #[cfg(any(feature = "fft-rustfft", feature = "fft-extern"))]
+pub(crate) mod dec0;
+#[cfg(any(feature = "fft-rustfft", feature = "fft-extern"))]
 pub(crate) mod decode_request;
 pub mod hist;
 pub mod protocol;

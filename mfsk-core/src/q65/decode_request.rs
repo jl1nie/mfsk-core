@@ -127,6 +127,10 @@ pub struct DecodeRequest<'a, P: Q65SubMode> {
     pileup: bool,
     /// Set via [`DecodeRequest::max_drift`]; 0 is off.
     max_drift: u32,
+    /// Set via [`DecodeRequest::unsmoothed_sync`].
+    unsmoothed_sync: bool,
+    /// Set via [`DecodeRequest::admit_sync_peak`].
+    admit_sync_peak: bool,
     ap_list: Option<&'a [[i32; 63]]>,
     fading: Option<(FadingModel, f32)>,
     /// Set via [`DecodeRequest::on_result`] — see that method's doc
@@ -161,6 +165,8 @@ impl<'a, P: Q65SubMode> DecodeRequest<'a, P> {
             depth: super::rx::GridDepth::Fast,
             pileup: false,
             max_drift: 0,
+            unsmoothed_sync: false,
+            admit_sync_peak: false,
             ap_list: None,
             fading: None,
             on_result: None,
@@ -277,6 +283,31 @@ impl<'a, P: Q65SubMode> DecodeRequest<'a, P> {
     pub fn ap_list(mut self, candidates: &'a [[i32; 63]]) -> Self {
         self.ap_list = Some(candidates);
         self
+    }
+
+    /// DIVERGENCE from WSJT-X (#551), off by default: also sync on the unsmoothed spectrogram first, before the
+    /// smoothed one `q65_ccf_22` uses. Gains up to 3.5 dB on `q65sim` AWGN D/E; no gain on real recordings (#794).
+    pub fn unsmoothed_sync(mut self, on: bool) -> Self {
+        self.unsmoothed_sync = on;
+        self
+    }
+
+    /// DIVERGENCE from WSJT-X (#552), off by default: the sync curve's highest point is a candidate even when it is
+    /// below `q65_ccf_22`'s SNR 6.
+    pub fn admit_sync_peak(mut self, on: bool) -> Self {
+        self.admit_sync_peak = on;
+        self
+    }
+
+    fn scan_options(&self) -> super::dec0::ScanOptions {
+        super::dec0::ScanOptions {
+            rx: self.rx_freq.map(|nfqso| super::dec0::RxWindow {
+                nfqso,
+                ntol: self.ftol,
+            }),
+            unsmoothed_sync: self.unsmoothed_sync,
+            admit_sync_peak: self.admit_sync_peak,
+        }
     }
 
     /// The Rx frequency (tone 0), WSJT-X's `nfqso`: where
@@ -583,6 +614,7 @@ impl<'a, P: Q65SubMode> DecodeRequest<'a, P> {
                 nominal_start_sample,
                 &self.search_params(),
                 self.depth,
+                &self.scan_options(),
                 hint,
                 drift,
                 on_result,
@@ -595,6 +627,7 @@ impl<'a, P: Q65SubMode> DecodeRequest<'a, P> {
                 nominal_start_sample,
                 &self.search_params(),
                 self.depth,
+                &self.scan_options(),
                 drift,
                 on_result,
                 ctx,

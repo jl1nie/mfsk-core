@@ -162,10 +162,10 @@ fn q65_decode(
         .decode(&SlotInput::f32(audio))
 }
 
-/// Q65 counts the first `scan_with` list: after its sync threshold, capped at `max_candidates` (8 by
+/// Q65 counts the first `q65_ccf_22` list: after its sync threshold, capped at `max_candidates` (20 by
 /// default), before any decode. Five stations in a slot give a list of at least five, of which fewer
 /// decode: the count is the list, not the rows. Read at the cap's edge: `cap` below the list gives the cap,
-/// above it the list, and the default (8) gives `min(8, list)`. (The exact list length depends on the
+/// above it the list, and the default (20) gives `min(20, list)`. (The exact list length depends on the
 /// FFT's rounding, so the test asserts those relations and not a bare number.)
 #[test]
 fn q65_counts_the_capped_first_list_not_the_rows() {
@@ -190,8 +190,8 @@ fn q65_counts_the_capped_first_list_not_the_rows() {
     );
     assert_eq!(
         q65_decode(&audio, None).candidates,
-        Some(list.min(8) as u32),
-        "the default cap is 8"
+        Some(list.min(20) as u32),
+        "the default cap is 20 (`maxcand`)"
     );
 }
 

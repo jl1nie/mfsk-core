@@ -599,19 +599,23 @@ fn q65_request_shapes() {
     // Single period with an AP hint (60A 6 m EME, first recording).
     let eme = wavs_in("q65/60A_EME_6m");
     if let Some(a) = eme.first() {
+        // `jt9 -3 -p 60 -b A -d 2`'s window and depth (the sync is `q65_ccf_22`'s now, over -1 s..+5.5 s with the
+        // EME delay; the old +-30 s window added noise lags and lost `N0TB`): all four stations.
         let params = SearchParams {
             freq_min_hz: 200.0,
             freq_max_hz: 3_000.0,
-            time_tolerance_early_sec: 30.0,
-            time_tolerance_late_sec: 30.0,
+            time_tolerance_early_sec: 1.0,
+            time_tolerance_late_sec: 1.0,
             score_threshold: 0.05,
-            max_candidates: 16,
+            max_candidates: 20,
         };
         let hint = ApHint::new().with_call1("W7GJ");
         check_text(
             "q65_60a_ap_hint",
             text(
-                DecodeRequest::<Q65a60>::new(a, 12_000, 12_000 * 30, params)
+                DecodeRequest::<Q65a60>::new(a, 12_000, 12_000, params)
+                    .eme_delay(true)
+                    .depth(mfsk_core::q65::rx::GridDepth::Normal)
                     .ap_hint(&hint)
                     .decode(),
             ),
@@ -1054,7 +1058,10 @@ mod via_decoder {
                 .with_extras(x(None))
                 .decode(&SlotInput::f32(&a))
                 .rows;
-            check_q65("q65_60d_plain", rows, -1.0, 1e-3, 0.0);
+            // The two requests lay the `q65_ccf_22` columns (every `nsps / 8`) on the audio at different phases
+            // (nominal 0 padded by 6 s, against 1.0 s padded by 7 s), so their lags are quantised apart: a
+            // column step (0.075 s at 60D) and a half is the bound, not 1e-3.
+            check_q65("q65_60d_plain", rows, -1.0, 0.15, 0.5);
             let rows = Decoder::<Q65d60>::new(params.clone())
                 .with_extras(x(Some((FadingModel::Gaussian, 10.0))))
                 .decode(&SlotInput::f32(&a))
@@ -1064,17 +1071,18 @@ mod via_decoder {
             common::skip_or_fail("Q65 60D golden");
         }
 
-        // 60A EME with an AP hint; old nominal 30 s +-30 s, now 1.0 s.
+        // 60A EME with an AP hint at `jt9 -d 2`'s window and depth (-1 s..+5.5 s with the EME delay, 3 x 3 cells),
+        // the decoder's nominal 1.0 s as the request's: the fixture is that request's.
         let eme = wavs_in("q65/60A_EME_6m");
         if let Some(a) = eme.first() {
             let mut extras = Q65Extras::default();
-            extras.search = tune(1.0, 59.0, 16);
+            extras.search = tune(1.0, 1.0, 20);
             extras.ap_hint = Some(ApHint::new().with_call1("W7GJ"));
-            let rows = Decoder::<Q65a60>::new(params.clone())
+            let rows = Decoder::<Q65a60>::new(params.clone().depth(Depth::Normal).eme_delay(true))
                 .with_extras(extras)
                 .decode(&SlotInput::f32(a))
                 .rows;
-            check_q65("q65_60a_ap_hint", rows, 29.0, 1e-3, 0.0);
+            check_q65("q65_60a_ap_hint", rows, 0.0, 1e-3, 0.0);
         }
 
         // Averaging over the four periods of 30A ionoscatter: state in the
