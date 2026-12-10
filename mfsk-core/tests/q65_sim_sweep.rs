@@ -164,6 +164,12 @@ fn decode_wav_q65(submode: &str, audio: &[f32], cq_hint: &ApHint) -> (bool, bool
             if let Some(f) = std::env::var("MFSK_Q65_SWEEP_RX").ok().and_then(|v| v.parse::<f32>().ok()) {
                 req = req.rx_freq(f).ftol(20.0);
             }
+            // `MFSK_Q65_SWEEP_OPTIONS=unsmoothed,admit`: the crate's own additions to `q65_dec0`, measured on the same files.
+            if let Ok(o) = std::env::var("MFSK_Q65_SWEEP_OPTIONS") {
+                req = req
+                    .unsmoothed_sync(o.contains("unsmoothed"))
+                    .admit_sync_peak(o.contains("admit"));
+            }
             let out = req.decode();
             let plain = out.iter().any(|d| !d.ap && hit(d.freq_hz, &d.message));
             let cq = out.iter().any(|d| hit(d.freq_hz, &d.message));
