@@ -433,24 +433,33 @@ second sync are the obvious suspect.
 
 ## The receiver as `q65_dec0` (#796, 2026-12-11)
 
-The scan, the averaging and their options follow `q65_decode.f90` / `q65.f90` of v3.3.0-beta13; the sections above
+The scan, the averaging and their options follow `q65_decode.f90` / `q65.f90` of v3.3.0-beta13. The sections above
 that describe the crate's two-stage sync (#551), the highest-point admission (#552) and the averaged-energy ladder
 describe what are now the options `unsmoothed_sync`, `admit_sync_peak`, `averaged_ap_list` and `averaging_ladder`
-(default off). Where each lead over `jt9` came from, measured one stage at a time on the AWGN sweep (770 files,
-B/C/D/E-60, D/E-120, `jt9` b13): D/E the unsmoothed first sync; B60 decoding on unsmoothed spectra; averaging the
-AP list on averaged narrow energies (0 of 3 000 noise-only groups decoded). q3 alone and q3 on averaged spectra
-already equalled `jt9`.
+(default off). Where each lead over `jt9` came from, measured one stage at a time: D/E the unsmoothed first sync; B60
+decoding on unsmoothed spectra (gone: it is not an option); averaging the AP list on averaged narrow energies (0 of
+3 000 noise-only groups decoded). q3 alone and q3 on averaged spectra already equalled `jt9`.
 
-**Result, 50 % crossings (dB), literal path against `jt9` b13**, `jt9 -f 1500 -F 20` as `.rx_freq(1500).ftol(20)`:
-equal on every cell, 0 unexpected decodes. Without an Rx frequency (`jt9 -f 2400`, signal not at `nfqso`), plain /
-cq: B60 -26.61 / -27.36 against -26.46 / -27.44; C60 -22.61 / -24.25 against -22.50 / -24.08; D60 -25.50 / -25.56
-against -25.58 / -25.64; D120 -29.17 / -29.25 both; E120 -27.50 both; **E60 -23.50 / -24.07 against -22.31**
-(1.2 dB ahead, not explained). The pre-port crate: D60 -27.5 / -28.4, E60 -27.1 / -28.3, E120 -30.8 / -32.4.
+**Against `jt9` v3.3.0-beta13, file for file** (`scripts/upstream-baseline.py compare q65/t1`, `q65/t2`; `jt9 -3 -d 1
+-f 1500 -F 20`, the crate given `.rx_freq(1500).ftol(20)`, which the task says: the Rx frequency known): 1 320 AWGN
+files and 640 Doppler-spread files, **no file `jt9` decodes is missed**; 4 files only the crate decodes (E60); 0
+unexpected decodes either side. The first sweep of this port was 1.0-1.6 dB behind on C/D/E and 0.4 dB on A15 (6
+files of `a15/cq`): the start sample was `(j0 + lag) * istep` with `j0` truncated, up to a third of a column before
+`q65_dec0`'s `(xdt + 0.5) * fs`; with the latter the `(0,0)` cell of `q65_loops` finds them. Without an Rx frequency
+the crate is behind `jt9 -f 1500` by 1-1.8 dB on C/D/E (`jt9` then decodes at `nfqso`, which the crate has no
+equivalent of: wide-band sync and `q65_loops` only), and equal to `jt9 -f 2400` (signal not at `nfqso`) within 0.2 dB.
+The E60 lead measured with the old rc1 CSV was that CSV's age, not a lead.
 
-**Real recordings**: 60A EME 6 m, `jt9 -3 -p 60 -b A` at `-d 1` 3 stations, `-d 2` and `-d 3` 4; the literal scan
-at `GridDepth::Normal` with the EME delay 4 of 4 (the earlier test's +-30 s window added noise lags and lost
-`N0TB`). 60B 1296 troposcatter, averaged: `q65_dec_q012` on `s1a` at the Rx frequency decodes `VK7MO VK7PD QE38`;
-without an Rx frequency, only with `averaging_ladder`.
+**The options on** (`MFSK_Q65_SWEEP_OPTIONS=unsmoothed,admit`, same files, 0 unexpected decodes): D60 plain -26.44 ->
+-27.25, cq -27.12 -> -28.44; E60 plain -25.12 -> -27.25, cq -25.56 -> -28.30; D120 cq -29.75 -> -32.17; E120 cq
+-28.83 -> -32.38; B60 cq -27.44 -> -27.81. Against the baseline of 2026-11-14: D60 -2.0, D120 -4.0, E60 -0.8, E120
+-1.9 dB better (the beta13 port); B60 +1.5 dB worse (no option restores it).
 
-Timing is not measured here (`MFSK_Q65_SWEEP` times are in the CSVs, not compared); the candidate lists are no
-longer capped at 8.
+**Real recordings**: 60A EME 6 m, `jt9 -3 -p 60 -b A` at `-d 1` 3 stations, `-d 2` and `-d 3` 4; the literal scan at
+`GridDepth::Normal` with the EME delay 4 of 4 (the earlier test's +-30 s window added noise lags and lost `N0TB`).
+60B 1296 troposcatter, averaged: `q65_dec_q012` on `s1a` at the Rx frequency decodes `VK7MO VK7PD QE38`; without an Rx
+frequency, only with `averaging_ladder`.
+
+**Time** (`q65/t1`, one file at a time, single thread): the crate 0.32-0.39 of `jt9`'s (47 / 41 ms against 148 / 106 ms
+a file); `q65/t2` 0.40-0.41. DT: the lag grid is `nsps / 8`, so a noise-free frame between two columns is reported up
+to a column off (Q65-60: +0.075 s), as `jt9`'s `xdt` is.

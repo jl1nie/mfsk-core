@@ -1327,12 +1327,23 @@ extras（`Q65Extras`）を持つ:
 | 複数周期にまたがる微弱・電離層散乱信号 | シンボルスペクトルの移動平均（`averaging`） | `params.averaging = true` と連続する `SlotInput::period` | 単一周期のどの戦略でも取れない信号を拾う |
 
 **Q65 の平均**は、別個のリクエスト（0.12 の `MultiPeriodRequest`）ではなくデコーダの状態
-である: `averaging` を有効にすると、各周期が移動平均（`s1a`、重み `1/min(navg, 4)`、3 段
-カスケード。直近 `decoder::MAX_AVERAGED_PERIODS` = 8 周期を保持し、それより古いものの重みは
+である: `averaging` を有効にすると、各周期が移動平均（`s1a`、重み `1/min(navg, 4)`。
+直近 `decoder::MAX_AVERAGED_PERIODS` = 8 周期を保持し、それより古いものの重みは
 `0.75^8` ≈ 10 % 以下）に加えられ、`period` に欠落があるか `None` だと平均はやり直しになる。
-1 周期につき結果は 1 つで、q3 が当たった周期ではラダーを飛ばす（本家は続けて候補ループに入る）。
-平均経路が取るのは探索チューニングと AP リスト / q3 で、`ap_hint`・`fading`・`pileup`・
-`max_drift` は取らない。
+流れは `q65_decode.f90` のとおり: `iavg=1` の `s1a` 上の q3 復号、次に `iavg=2` として
+`s1a` 上で `q65_ccf_22` と `q65_dec_q012`（受信周波数）、そして `s1a` の候補を、**その周期の
+音声**に対する `q65_loops` で復号する（本家のループは平均ではなく単一周期を見る）。受信周波数が
+なければ候補だけが走る。平均経路が取るのは探索チューニング、受信周波数、AP ヒントと
+リスト / q3 で、`fading`・`pileup`・`max_drift` は取らない。crate 独自の 2 段（既定オフ）は
+`extras.averaged_ap_list`（周期をまたいで平均した狭帯域エネルギー上の AP リスト復号）と
+`extras.averaging_ladder`（その上のフェージング・通常 BP）で、下記参照。
+
+**`q65_dec0` への crate の追加**（`Q65Extras`、すべて `false` = 本家の流れ。
+`MfskExtras::q65_options`、`MFSK_Q65_*` も同じ）: `unsmoothed_sync`（#551: 平滑化しない
+スペクトログラム上の最初の同期。AWGN で D/E が 0.8〜3.6 dB 上、スプレッド下では差なし）、
+`admit_sync_peak`（#552: 同期曲線の最高点を SNR 6 未満でも候補にする）、`averaged_ap_list`、
+`averaging_ladder`。同じファイルでの `jt9` b13 との比較は `Q65_BENCHMARK.md` の
+「The receiver as `q65_dec0`」。`max_candidates` の既定は `q65_ccf_22` の `maxcand` と同じ 20。
 
 **Q65 の q3 リスト復号。** `rx_freq_hz` とリスト（`station` と `qso` から作るか、
 `extras.ap_list`）があるとき、`tol_hz`（既定は `jt9` CLI と同じ 10 Hz）は WSJT-X の q3

@@ -1408,12 +1408,24 @@ paths, chosen by the block:
 
 **Q65 averaging** is decoder state, not a separate request (0.12's
 `MultiPeriodRequest`): with `averaging` on, each period is added to the
-running average (`s1a`, weight `1/min(navg, 4)`, 3-stage cascade; the last
+running average (`s1a`, weight `1/min(navg, 4)`; the last
 `decoder::MAX_AVERAGED_PERIODS` = 8 periods are kept, older ones weigh
-`0.75^8` ≈ 10 % or less), and a gap in `period`, or `None`, restarts it. It
-yields one result a period; a q3 hit skips that period's ladder (upstream
-goes on to its candidate loop). The averaged path takes the search tuning
-and the AP list / q3, not `ap_hint`, `fading`, `pileup` or `max_drift`.
+`0.75^8` ≈ 10 % or less), and a gap in `period`, or `None`, restarts it. It is
+`q65_decode.f90`'s flow: `iavg=1`'s q3 decode on `s1a`; then `iavg=2`, `q65_ccf_22` and
+`q65_dec_q012` on `s1a` at the Rx frequency, and the candidates of `s1a`, each decoded by
+`q65_loops` on **this period's audio** (upstream's loops see the single period). Without an
+Rx frequency only the candidates run. The averaged path takes the search tuning, the Rx
+frequency, the AP hint and list / q3, not `fading`, `pileup` or `max_drift`. The crate's
+own two stages, off by default, are `extras.averaged_ap_list` (AP-list decode on narrow
+energies averaged over the periods) and `extras.averaging_ladder` (the fading and plain BP
+over them): see below.
+
+**The crate's additions to `q65_dec0`** (`Q65Extras`, all `false` = WSJT-X's flow; also
+`MfskExtras::q65_options`, `MFSK_Q65_*`): `unsmoothed_sync` (#551: a first sync on the
+unsmoothed spectrogram, D/E 0.8-3.6 dB ahead on AWGN, none under spread), `admit_sync_peak`
+(#552: the sync curve's highest point is a candidate below SNR 6), `averaged_ap_list`,
+`averaging_ladder`. Measured against `jt9` b13 on the same files: `Q65_BENCHMARK.md`,
+"The receiver as `q65_dec0`". `max_candidates` defaults to 20, `q65_ccf_22`'s `maxcand`.
 
 **Q65 q3 list decoding.** With `rx_freq_hz` and a list (built from `station`
 and `qso`, or `extras.ap_list`), `tol_hz` (default 10 Hz, the `jt9` CLI's) is

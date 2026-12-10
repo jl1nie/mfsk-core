@@ -49,9 +49,8 @@ refuses it, 64 bins lower than before (Q65-15A: above about 4.71 kHz, was 5.14 k
 
 ## Not ported
 
-- `q65_ccf_22_wide` (`82d56ac1f`): the wide acquisition is tied to `nfqso +/- ntol`; a plain scan has no Rx frequency
-  (`q65::search::select_candidates` already takes the best over the window instead). Deferred until a tier C sweep says
-  how much of its gain the scan's second, smoothed sync (a standing divergence, `Q65_BENCHMARK.md`) already holds.
+- `q65_ccf_22_wide` (`82d56ac1f`): ported on 2026-12-11 with the rest of `q65_dec0` (`q65::sync::ccf_22_wide`, #796; the scan
+  uses `ccf_22`'s own window as `q65_dec0` does). It was listed here as not ported until then.
 - Sub-mode F in `q65_dec_q012` (`e7cf287ec`): there is no F sub-mode here. The metric accepts submode index 5.
 - The candidate lists (`q65_set_list`, `stdcall_suffix`): step 2.
 

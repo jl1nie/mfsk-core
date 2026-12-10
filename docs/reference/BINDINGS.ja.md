@@ -288,6 +288,7 @@ NULL を渡せば `_init` の値になる。
 | `pileup` | **Q65 Pileup**: 両コールサインだけを指す AP ヒントは余りの78ビット目を空けておくので、"copied last Tx" フラグつきの返信もマッチする。AP ヒントが要る | Q65 |
 | `max_drift` | **Max Drift**、スペクトルビン 0..=50: フレーム全体にわたる線形のトーンドリフトを探して除去する。素の探索の `2*bins+1` 倍のコスト。0 はオフ | Q65 |
 | `fading_b90_ts`, `fading_model` | 高速フェージングのメトリック: 拡がり帯域幅×シンボル周期（NaN は素の AWGN）。モデル 0 Gaussian、1 Lorentzian（`fading_b90_ts` と併せてのみ読む） | Q65 |
+| `q65_options` | `MFSK_Q65_*` のビット。WSJT-X の `q65_dec0` の流れへの crate 独自の追加で、すべて既定オフ: `UNSMOOTHED_SYNC`（#551）、`ADMIT_SYNC_PEAK`（#552）、`AVERAGED_AP_LIST`、`AVERAGING_LADDER`（平均時）。Kotlin / Swift のラッパーにはまだない | Q65 |
 
 Pileup の返信は `MfskDecode::flags` に `MFSK_DECODE_FLAG_COPIED_LAST_TX` が
 立って返る。WSJT-X ではこれが `#` と表示される。送るには、
