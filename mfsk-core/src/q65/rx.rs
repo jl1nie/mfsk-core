@@ -214,7 +214,7 @@ fn condition_symbol_spectra(energies: &mut [f32], row_len: usize, nsps: usize) {
     for e in energies.iter_mut() {
         *e = (*e / base).min(S3LIM);
     }
-    super::q3::bzap(energies, ll);
+    super::symspec::bzap(energies, ll);
 }
 
 /// A linear frequency drift to take out before the symbol FFTs:

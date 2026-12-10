@@ -97,7 +97,7 @@ pub(crate) fn smoothed_for_sync<P: ModulationParams>(
         for row in mags_sqr.chunks_exact_mut(spec.n_freq) {
             let part = &mut row[lo..=hi];
             for _ in 0..nsmo {
-                super::q3::smo121(part);
+                super::symspec::smo121(part);
             }
         }
     }

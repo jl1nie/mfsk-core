@@ -89,6 +89,8 @@ pub mod search;
 pub(crate) mod snr;
 #[cfg(any(feature = "fft-rustfft", feature = "fft-extern"))]
 mod stream;
+#[cfg(any(feature = "fft-rustfft", feature = "fft-extern"))]
+pub(crate) mod symspec;
 pub mod sync_pattern;
 pub mod tx;
 #[cfg(any(feature = "fft-rustfft", feature = "fft-extern"))]
