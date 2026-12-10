@@ -84,7 +84,7 @@ def out_path(task):
 def upstream_binary(t):
     if "upstream_path" in t:  # built by its own script, e.g. rjtty by build_jttysim.sh; `upstream_tag` names its release
         return os.path.join(ROOT, t["upstream_path"])
-    return os.path.join(ROOT, "target", "upstream", f"build-{UPSTREAM_TAG}", t["upstream_bin"])
+    return os.path.join(ROOT, "target", "upstream", f"build-{t.get('upstream_tag', UPSTREAM_TAG)}", t["upstream_bin"])
 
 
 def sha256(path):
@@ -254,6 +254,9 @@ def header(path):
             if body.startswith("upstream_args="):
                 out["upstream_args"] = body.split("=", 1)[1]
                 continue
+            if body.startswith("upstream="):  # `upstream=<bin> <tag> sha256=<hex>`
+                words = body.split()
+                out["upstream_tag"] = words[1] if len(words) > 1 and "=" not in words[1] else None
             for part in body.split():
                 if "=" in part:
                     k, v = part.split("=", 1)
@@ -284,6 +287,13 @@ def cmd_compare(task, crate_csv, alpha, extra_tol):
     if not os.path.exists(up_path):
         sys.exit(f"{up_path}: missing -- run `generate {task}` first")
     h = header(up_path)
+    # A task names the release it is measured against (`upstream_tag`); a baseline written at another one is not
+    # comparable (#796: an rc1 CSV was read as b13's, and gave a false E60 lead).
+    want = t.get("upstream_tag", UPSTREAM_TAG)
+    got = h.get("upstream_tag")
+    if got != want:
+        sys.exit(f"{up_path} was generated with {got or '?'}, the task is measured against {want} -- "
+                 f"regenerate it (MFSK_UPSTREAM_TAG={want} upstream-baseline.py generate {task})")
     stamp = corpus_stamp(t)
     if h.get("seed") != stamp.get("seed") or h.get("simulator_sha256") != stamp.get("simulator_sha256"):
         sys.exit(f"{up_path} was generated on another corpus (seed {h.get('seed')}, simulator "

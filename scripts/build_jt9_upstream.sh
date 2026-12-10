@@ -19,7 +19,8 @@
 #     MFSK_ORACLE_MAX_DRIFT when it is set. Nothing in the decoder changes; it is the only
 #     way to drive stage 5 from jt9, for comparing mfsk-core's `max_drift` with upstream's.
 #
-# Output: target/upstream/build-<tag>/{jt9,wsprd}, and their sha256 on stdout.
+# Output: target/upstream/build-<tag>/{jt9,wsprd,q65sim}, and their sha256 on stdout. (`q65sim` is the tag's own simulator:
+# 2026-12-11 its output was byte-identical to the older ~/wsjtx-build one on AWGN / spread / drift / multi-signal / QSO cases.)
 # The source is exported with `git archive`, so the clone is not touched.
 #
 # WHY A SCRIPT
@@ -189,8 +190,8 @@ PY
 ( cd "$BUILD" && cmake -DCMAKE_BUILD_TYPE=Release -DWSJT_SKIP_MAP65=ON -DWSJT_SKIP_QMAP=ON \
     -DWSJT_GENERATE_DOCS=OFF -DWSJT_SKIP_MANPAGES=ON \
     -DWSJTX_QT_MAJOR=5 "$SRC" > cmake.log 2>&1 ) || true
-( cd "$BUILD" && make -j"$(nproc)" jt9 wsprd > make.log 2>&1 ) || {
+( cd "$BUILD" && make -j"$(nproc)" jt9 wsprd q65sim > make.log 2>&1 ) || {
   echo "error: build failed, see $BUILD/make.log" >&2
   exit 1
 }
-sha256sum "$BUILD/jt9" "$BUILD/wsprd"
+sha256sum "$BUILD/jt9" "$BUILD/wsprd" "$BUILD/q65sim"
