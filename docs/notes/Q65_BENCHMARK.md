@@ -497,8 +497,7 @@ A60 `hi` files, and its results equal the crate's with `max_drift(0)` file for f
 `do idrift=-max_drift,max_drift` (`q65.f90:910`), its window narrowing (`:877`) and the w3sz stage 5 (`:539`) read `state%max_drift`
 (`q65.f90:243`), which nothing ever assigns, so it stays 0. Only the call of stage 5 (`q65_decode.f90:551`, `max_drift.eq.50`) sees the
 value, and inside it the body is skipped. The crate's `max_drift` does what those lines intend (`q65_ccf_22`'s search and `twkfreq`), so it
-leads `jt9` wherever there is drift. Whether to keep that or make it a no-op like b13's is a divergence from WSJT-X in the other direction: an
-Issue and the user's call, not done. The `q65_max_drift.rs` gate (a synthetic drifting frame) is unaffected.
+leads `jt9` wherever there is drift. Decision (the user's, 2026-12-11, Issue #797): keep it, a deliberate divergence from b13's actual behaviour; default off. The `q65_max_drift.rs` gate (a synthetic drifting frame) is unaffected.
 
 **What the corpora found about `jt9` b13 itself** (not the crate; recorded so that nobody compares through it again):
 - `jt9`'s command line sets `emedelay = 2.5` for a 60 s Q65 and 0 otherwise (`jt9_params_init.f90`, `apply_per_mode_policy`), so a 60 s

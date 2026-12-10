@@ -233,6 +233,10 @@ impl<'a, P: Q65SubMode> DecodeRequest<'a, P> {
     /// narrows its window to `nfqso ± ntol` when this is on, so narrow
     /// [`SearchParams`]' frequency window to match. Applies to the plain
     /// and [`Self::ap_hint`] scans; `.ap_list()` and `.fading()` ignore it.
+    ///
+    /// **Deliberate divergence from WSJT-X v3.3.0-beta13 (Issue #797):** there `q65_decode.f90:377` sets a local
+    /// variable, so `state%max_drift` stays 0 and `jt9`'s Max Drift does nothing; this search runs as the lines intend
+    /// (about 2 dB ahead on A60 at 4 Hz/min or more, `q65/u6`).
     pub fn max_drift(mut self, bins: u32) -> Self {
         self.max_drift = bins;
         self
