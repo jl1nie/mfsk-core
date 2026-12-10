@@ -1,24 +1,26 @@
 //! Tier C (`#[ignore]`d): the Q65 receiver by use case (#796), against `jt9` b13 through `scripts/upstream-baseline.py`
-//! (tasks `q65/u1`, `u2`, `u3`, `u5` in `scripts/upstream_tasks.json`).
+//! (tasks `q65/u1`, `u2`, `u3`, `u5`, `u6` in `scripts/upstream_tasks.json`; u4, averaging, is `q65_averaging_sweep`).
 //!
-//! WHY NOT `q65_sim_sweep` ALONE. That sweep is one station, always `CQ JL1NIE PM95`, always on the Rx frequency to the
-//! hertz, always DT 0, always AWGN or one spread: one use. Q65 is used for EME (an echo 2.5 s late, a QSO message,
-//! Doppler spread), for ionoscatter and rainscatter (spread, CQ), and by a skimmer that listens to a band with no Rx
-//! frequency. Each is a task here, both sides given the same conditions (Rx frequency, F Tol, depth, AP, EME delay):
+//! WHY NOT ONE SIGNAL 15 TIMES. A corpus of one message at three offsets repeated per SNR says little about the next message. Every
+//! file of `scripts/gen_q65_usecase_wavs.py` is its own pattern -- message (CQ, a QSO between others, the QSO's own steps), frequency
+//! (80 % within the Rx window = `near`, 20 % elsewhere = `far`), DT, Doppler spread, drift, its own stations in u5, its own noise --
+//! and says what it holds in `truth.tsv`, which this test and `scripts/upstream-baseline.py` both read. Both sides are given the same
+//! conditions (Rx frequency, F Tol, depth, AP, EME search, Max Drift):
 //!
-//! | test | corpus (`scripts/gen_q65_usecase_wavs.sh`) | request, as `jt9` b13 is run |
+//! | test | use | request, as `jt9` b13 is run |
 //! |---|---|---|
-//! | `q65_uc_u1` | `q65_u1_sweep`: CQ, AWGN, off the Rx frequency by -13 / 0 / +7 Hz | Rx 1500, F Tol 20, depth Fast (`-d 1`), CQ hint, `eme_delay` at 60 s (what `jt9`'s command line does) |
-//! | `q65_uc_u2` | `q65_u2_sweep`: `K1ABC JA1ABC -15`, DT 2.5 s, spread | + the QSO's AP list, `eme_delay`, Deep (`-d 3 -c -x -g`) |
-//! | `q65_uc_u3` | `q65_u3_sweep`: CQ, spread (A30, C60, D60) | Rx 1500, F Tol 20, Normal (`-d 2`), CQ hint |
-//! | `q65_uc_u5` | `q65_u5_sweep`: 3-6 stations in one file | no Rx frequency (`jt9 -f 3500`, away from every station), Fast |
+//! | `q65_uc_u1` | Rx known, CQ / others' messages, AWGN | Rx 1500, F Tol 20, depth Fast (`-d 1`), CQ hint |
+//! | `q65_uc_u2` | EME: a QSO message to the Rx station, DT 1.5-3.2 s, spread | + the file's AP list, Deep (`-d 3 -c -x -g`) |
+//! | `q65_uc_u3` | ionoscatter / rainscatter: spread | Rx 1500, F Tol 20, Normal (`-d 2`) |
+//! | `q65_uc_u5` | a crowded band, the weakest station is the target | no Rx frequency (`jt9 -f 3500`), Fast |
+//! | `q65_uc_u6` | drift -8..+8 Hz/min | Rx 1500, F Tol 20, `max_drift(10)`, search window 1480..1520 |
 //!
-//! A trial's signal sits at `1500 + delta`, `delta = -13, 0, +7` for the first, second, third third of a cell's trials
-//! (`gen_q65_usecase_wavs.sh`). A hit is the expected message within 4 Hz of that frequency (u5: every station's
-//! message); "unexpected" is any other decode. `MFSK_Q65_UC_SUMMARY_CSV` is the summary the baseline script reads:
-//! two rows per trial (`plain`: a decode without AP, `cq`: any decode), as `q65_sim_sweep`'s.
+//! The EME search ("Decode at 52 s") is on for a 60 s Q65 only, as `jt9`'s command line sets it (`jt9_params_init.f90`,
+//! `apply_per_mode_policy`); u2 runs the oracle build that has it on for every period.
 //!
-//! Output is a recall table; the comparison with `jt9` and the verdict are `scripts/upstream-baseline.py compare`'s.
+//! A hit is the file's message within its `tol_hz` of its frequency; "unexpected" is any other decode that is not one of the file's
+//! other stations. `MFSK_Q65_UC_SUMMARY_CSV` is the summary the baseline script reads: two rows per file (`plain`: a decode without
+//! AP, `cq`: any decode). Output is a recall table; the comparison with `jt9` and the verdict are `upstream-baseline.py compare`'s.
 
 #![cfg(all(feature = "q65", any(feature = "fft-rustfft", feature = "fft-extern")))]
 
@@ -38,14 +40,13 @@ use mfsk_core::q65::{
 
 #[allow(dead_code)]
 mod common;
+use common::q65_truth::{self, Truth};
 use common::{load_wav_f32_opt, parse_snr_tag};
 
 const RX_HZ: f32 = 1500.0;
 const FTOL_HZ: f32 = 20.0;
-/// How far a decode may be from the signal's frequency and still be the signal.
-const HIT_TOL_HZ: f32 = 4.0;
-/// `gen_q65_usecase_wavs.sh`: the signal's offset from the Rx frequency in each third of a cell's trials.
-const DELTAS_HZ: [f32; 3] = [-13.0, 0.0, 7.0];
+/// `max_drift` of u6, in symbol-rate bins; the same value `MFSK_ORACLE_MAX_DRIFT` gives `jt9`.
+const MAX_DRIFT_BINS: u32 = 10;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Task {
@@ -53,6 +54,7 @@ enum Task {
     U2,
     U3,
     U5,
+    U6,
 }
 
 impl Task {
@@ -62,6 +64,7 @@ impl Task {
             Task::U2 => "u2",
             Task::U3 => "u3",
             Task::U5 => "u5",
+            Task::U6 => "u6",
         }
     }
     fn depth(self) -> GridDepth {
@@ -71,57 +74,21 @@ impl Task {
             _ => GridDepth::Fast,
         }
     }
-    /// The Rx frequency the request names; u5 is the band with none.
+    /// u5 is the band with no Rx frequency.
     fn rx(self) -> Option<f32> {
         (self != Task::U5).then_some(RX_HZ)
     }
-    /// The CSV's channel column: u5's is `awgn_n<stations>`, the others' `awgn` / `f<spread>`.
-    fn chan_column(self) -> &'static str {
-        if self == Task::U5 { "chan" } else { "channel" }
-    }
 }
 
-/// Per `(submode, channel, snr)` cell: `(plain hits, any hits, trials, unexpected)`.
+/// Per `(submode, where, snr)` cell: `(plain hits, any hits, files, unexpected)`.
 type Cell = (u32, u32, u32, u32);
 
 struct Job {
     submode: String,
-    chan: String,
+    where_: String,
     snr: i32,
-    trial: u32,
+    file: String,
     path: PathBuf,
-}
-
-/// What a file is expected to decode to: the messages, and for a single-station file the frequency.
-fn expected(task: Task, chan: &str, trial: u32, per_block: u32) -> (Vec<String>, Option<f32>) {
-    match task {
-        Task::U2 => (
-            vec!["K1ABC JA1ABC -15".into()],
-            Some(freq_of(trial, per_block)),
-        ),
-        Task::U5 => {
-            // q65sim names station k `CQ JL1N<KK> PM95`
-            let n: u8 = chan
-                .rsplit_once("_n")
-                .and_then(|(_, n)| n.parse().ok())
-                .unwrap_or(1);
-            (
-                (0..n)
-                    .map(|i| format!("CQ JL1N{0}{0} PM95", (b'A' + i) as char))
-                    .collect(),
-                None,
-            )
-        }
-        _ => (
-            vec!["CQ JL1NIE PM95".into()],
-            Some(freq_of(trial, per_block)),
-        ),
-    }
-}
-
-fn freq_of(trial: u32, per_block: u32) -> f32 {
-    let block = ((trial - 1) / per_block.max(1)).min(2) as usize;
-    RX_HZ + DELTAS_HZ[block]
 }
 
 /// `(plain hit, any hit, (unexpected without AP, unexpected))` for one file.
@@ -129,26 +96,33 @@ fn decode_one(
     task: Task,
     submode: &str,
     audio: &[f32],
-    want: &(Vec<String>, Option<f32>),
+    t: &Truth,
     cq: &ApHint,
-    qso: &[[i32; 63]],
 ) -> (bool, bool, (u32, u32)) {
+    let qso = (task == Task::U2).then(|| standard_qso_codewords(&t.my, &t.his, &t.grid));
     macro_rules! go {
         ($p:ty) => {{
-            // As `q65sim` places the frame (`gen_q65_sweep_wavs.sh`): the search is around the nominal start.
+            // As `q65sim` places the frame: the search is around the nominal start.
             let nominal = (<$p as FrameLayout>::TX_START_OFFSET_S * 12_000.0) as usize;
-            let mut req = DecodeRequest::<$p>::new(audio, 12_000, nominal, default_search_params())
+            let mut params = default_search_params();
+            if task == Task::U6 {
+                // upstream's Max Drift narrows the search to nfqso +- ntol
+                params.freq_min_hz = RX_HZ - FTOL_HZ;
+                params.freq_max_hz = RX_HZ + FTOL_HZ;
+            }
+            let mut req = DecodeRequest::<$p>::new(audio, 12_000, nominal, params)
                 .ap_hint(cq)
                 .depth(task.depth());
             if let Some(f) = task.rx() {
                 req = req.rx_freq(f).ftol(FTOL_HZ);
             }
-            // `jt9`'s command line turns the EME search ("Decode at 52 s", `emedelay = 2.5`) on for a 60 s Q65 and off for the
-            // other periods (`jt9_params_init.f90`, `apply_per_mode_policy`); u2 runs the oracle build that has it on for
-            // every period. The crate is given the same window.
-            if task == Task::U2 {
-                req = req.ap_list(qso);
+            if let Some(list) = qso.as_deref() {
+                req = req.ap_list(list);
             }
+            if task == Task::U6 {
+                req = req.max_drift(MAX_DRIFT_BINS);
+            }
+            // `jt9`'s command line turns the EME search on for a 60 s Q65 only (u2: every period, on the oracle build).
             if task == Task::U2 || submode.ends_with("60") {
                 req = req.eme_delay(true);
             }
@@ -168,24 +142,18 @@ fn decode_one(
         "a300" => go!(Q65a300),
         _ => return (false, false, (0, 0)),
     };
-    let (msgs, freq) = want;
     let is_want = |d: &mfsk_core::q65::Q65Result| {
-        msgs.contains(&d.message) && freq.is_none_or(|f| (d.freq_hz - f).abs() <= HIT_TOL_HZ)
+        d.message == t.msg && (d.freq_hz - t.freq_hz).abs() <= t.tol_hz
     };
-    let found = |ap_too: bool| {
-        msgs.iter().all(|m| {
-            out.iter()
-                .any(|d| (ap_too || !d.ap) && d.message == *m && is_want(d))
-        })
-    };
+    let known = |d: &mfsk_core::q65::Q65Result| d.message == t.msg || t.others.contains(&d.message);
     let unexpected = |ap_too: bool| {
         out.iter()
-            .filter(|d| (ap_too || !d.ap) && !is_want(d))
+            .filter(|d| (ap_too || !d.ap) && !known(d))
             .count() as u32
     };
     (
-        found(false),
-        found(true),
+        out.iter().any(|d| !d.ap && is_want(d)),
+        out.iter().any(is_want),
         (unexpected(false), unexpected(true)),
     )
 }
@@ -195,13 +163,14 @@ fn run(task: Task) {
     let dir = common::sweep_dir("MFSK_Q65_UC_DIR", &sub);
     let Ok(entries) = std::fs::read_dir(&dir) else {
         eprintln!(
-            "skipping q65_uc_{}: corpus dir not found at {:?}\nRun scripts/gen_q65_usecase_wavs.sh {}",
+            "skipping q65_uc_{}: corpus dir not found at {:?}\nRun scripts/gen_q65_usecase_wavs.py {}",
             task.tag(),
             dir,
             task.tag()
         );
         return;
     };
+    let truth = q65_truth::load(&dir);
     let prefix = format!("q65_{}_", task.tag());
     let mut jobs = Vec::new();
     for e in entries.flatten() {
@@ -212,20 +181,23 @@ fn run(task: Task) {
         let Some(rest) = stem.strip_prefix(&prefix) else {
             continue;
         };
-        // <submode>_<channel...>_<snr tag>_<trial>
+        // <submode>[_<near|far|lo|hi>]_<snr tag>_<NN>
         let t: Vec<&str> = rest.split('_').collect();
-        if t.len() < 4 {
+        if t.len() < 3 {
             continue;
         }
-        let (Some(snr), Ok(trial)) = (parse_snr_tag(t[t.len() - 2]), t[t.len() - 1].parse::<u32>())
-        else {
+        let Some(snr) = parse_snr_tag(t[t.len() - 2]) else {
             continue;
         };
         jobs.push(Job {
             submode: t[0].to_string(),
-            chan: t[1..t.len() - 2].join("_"),
+            where_: if t.len() > 3 {
+                t[1].to_string()
+            } else {
+                String::new()
+            },
             snr,
-            trial,
+            file: stem.to_string(),
             path,
         });
     }
@@ -233,18 +205,8 @@ fn run(task: Task) {
         eprintln!("skipping q65_uc_{}: no files in {:?}", task.tag(), dir);
         return;
     }
-    // Trials per cell -> the size of each offset's third.
-    let mut cell_trials: BTreeMap<(String, String, i32), u32> = BTreeMap::new();
-    for j in &jobs {
-        let n = cell_trials
-            .entry((j.submode.clone(), j.chan.clone(), j.snr))
-            .or_insert(0);
-        *n = (*n).max(j.trial);
-    }
 
     let cq = ApHint::new().with_call1("CQ");
-    let qso = standard_qso_codewords("K1ABC", "JA1ABC", "PM95");
-
     #[cfg(feature = "parallel")]
     use rayon::prelude::*;
     #[cfg(feature = "parallel")]
@@ -254,40 +216,41 @@ fn run(task: Task) {
     let results: Vec<_> = it
         .filter_map(|j| {
             let audio = load_wav_f32_opt(&j.path)?;
-            let per = cell_trials[&(j.submode.clone(), j.chan.clone(), j.snr)] / 3;
-            let want = expected(task, &j.chan, j.trial, per);
-            let (plain, any, extra) = decode_one(task, &j.submode, &audio, &want, &cq, &qso);
-            Some((
-                j.submode.clone(),
-                j.chan.clone(),
-                j.snr,
-                j.trial,
-                plain,
-                any,
-                extra,
-            ))
+            let t = truth.get(&j.file)?;
+            let (plain, any, extra) = decode_one(task, &j.submode, &audio, t, &cq);
+            Some((j, plain, any, extra))
         })
         .collect();
 
-    let header = format!(
-        "submode,{},mode,snr_db,trial,pass,extra",
-        task.chan_column()
-    );
-    if let Some(mut f) = common::sweep_csv_writer("MFSK_Q65_UC_SUMMARY_CSV", &header) {
-        for (sm, ch, snr, trial, plain, any, extra) in &results {
+    let has_where = task != Task::U5;
+    let header = if has_where {
+        "submode,where,mode,snr_db,trial,pass,extra"
+    } else {
+        "submode,mode,snr_db,trial,pass,extra"
+    };
+    if let Some(mut f) = common::sweep_csv_writer("MFSK_Q65_UC_SUMMARY_CSV", header) {
+        for (j, plain, any, extra) in &results {
+            let trial: u32 = j.file.rsplit('_').next().unwrap().parse().unwrap();
+            let g = if has_where {
+                format!("{},{}", j.submode, j.where_)
+            } else {
+                j.submode.clone()
+            };
             writeln!(
                 f,
-                "{sm},{ch},plain,{snr},{trial},{},{}",
-                *plain as u8, extra.0
+                "{g},plain,{},{trial},{},{}",
+                j.snr, *plain as u8, extra.0
             )
             .unwrap();
-            writeln!(f, "{sm},{ch},cq,{snr},{trial},{},{}", *any as u8, extra.1).unwrap();
+            writeln!(f, "{g},cq,{},{trial},{},{}", j.snr, *any as u8, extra.1).unwrap();
         }
     }
 
     let mut cells: BTreeMap<(String, String, i32), Cell> = BTreeMap::new();
-    for (sm, ch, snr, _t, plain, any, extra) in &results {
-        let c = cells.entry((sm.clone(), ch.clone(), *snr)).or_default();
+    for (j, plain, any, extra) in &results {
+        let c = cells
+            .entry((j.submode.clone(), j.where_.clone(), j.snr))
+            .or_default();
         c.0 += *plain as u32;
         c.1 += *any as u32;
         c.2 += 1;
@@ -299,13 +262,13 @@ fn run(task: Task) {
         cells.values().map(|c| c.3).sum::<u32>()
     );
     let mut last = (String::new(), String::new());
-    for ((sm, ch, snr), (plain, any, n, _)) in &cells {
-        if (sm.clone(), ch.clone()) != last {
+    for ((sm, wh, snr), (plain, any, n, _)) in &cells {
+        if (sm.clone(), wh.clone()) != last {
             println!(
-                "\n-- Q65-{sm} {ch} --\n{:>6}  {:>10}  {:>10}",
+                "\n-- Q65-{sm} {wh} --\n{:>6}  {:>10}  {:>10}",
                 "SNR", "plain", "any"
             );
-            last = (sm.clone(), ch.clone());
+            last = (sm.clone(), wh.clone());
         }
         println!(
             "{snr:>+5}dB  {:>10}  {:>10}",
@@ -337,4 +300,10 @@ fn q65_uc_u3() {
 #[ignore]
 fn q65_uc_u5() {
     run(Task::U5);
+}
+
+#[test]
+#[ignore]
+fn q65_uc_u6() {
+    run(Task::U6);
 }

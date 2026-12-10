@@ -1,16 +1,14 @@
-//! Tier C (`#[ignore]`d): Q65 averaging against `jt9` b13, task `q65/u4` (#796). `scripts/gen_q65_averaging_wavs.sh` writes
-//! sequences of 5 periods of one QSO message (`K1ABC JA1ABC -15`), each period with its own noise, a few dB under the
-//! single-period threshold; `jt9 -3 -d 17 -c K1ABC -x JA1ABC -g PM95 -f 1500 -F 20` is run over the 5 files of a
-//! sequence in order (one process, so its averaging state carries over), and this test runs the crate's
-//! [`MultiPeriodRequest`] over the same sequence with the same Rx frequency, F Tol and the QSO's AP list.
+//! Tier C (`#[ignore]`d): Q65 averaging against `jt9` b13, task `q65/u4` (#796). `scripts/gen_q65_usecase_wavs.py u4` writes
+//! sequences of 5 periods of one QSO message, each sequence its own calls, grid, report, frequency (`near` / `far`), DT and
+//! Doppler spread, each period its own noise, 2-12 dB under the single-period threshold; `truth.tsv` says what a sequence holds.
+//! `jt9 -3 -d 17 -c <my> -x <his> -g <grid> -f 1500 -F 20` is run over the 5 files of a sequence in order (one process, so its
+//! averaging state carries over), and this test runs the crate's [`MultiPeriodRequest`] over the same sequence with the same Rx
+//! frequency, F Tol and the QSO's AP list.
 //!
-//! The metric is "decoded by period k" for k = 1..5: the message is in the decodes of period 1..k (either side's single
-//! period decode counts, as it does in WSJT-X's window). The crate side runs the prefix of k periods for each k and
-//! takes the union. Rows: `submode,chan,mode=k<k>,snr_db,trial=<sequence>,pass,extra` -- `extra` is the number of
-//! distinct other messages decoded in any period (there are none in the files).
-//!
-//! A sequence's first third sits at 1500-13 Hz, the second at 1500, the last at 1500+7 Hz (`gen_q65_averaging_wavs.sh`);
-//! a decode counts when its frequency is within 4 Hz of that.
+//! The metric is "decoded by period k" for k = 1..5: the message is in the decodes of period 1..k (either side's single period
+//! decode counts, as it does in WSJT-X's window). The crate side runs the prefix of k periods for each k and takes the union.
+//! Rows: `submode,where,mode=k<k>,snr_db,trial=<sequence>,pass,extra` -- `extra` is the number of distinct other messages decoded
+//! in any period (there are none in the files).
 
 #![cfg(all(feature = "q65", any(feature = "fft-rustfft", feature = "fft-extern")))]
 
@@ -25,33 +23,25 @@ use mfsk_core::q65::{Q65a30, Q65a60, Q65d60, standard_qso_codewords};
 
 #[allow(dead_code)]
 mod common;
+use common::q65_truth::{self, Truth};
 use common::{load_wav_f32_opt, parse_snr_tag};
 
-const MSG: &str = "K1ABC JA1ABC -15";
 const PERIODS: usize = 5;
-const PER_DELTA: u32 = 3;
-const DELTAS_HZ: [f32; 3] = [-13.0, 0.0, 7.0];
-const HIT_TOL_HZ: f32 = 4.0;
 
 /// `(submode, channel, snr, sequence)` -> the sequence's `(period, path)` files.
-type SeqKey = (String, String, i32, u32);
+type SeqKey = (String, String, i32, String);
 
 struct Seq {
     submode: String,
     chan: String,
     snr: i32,
-    seq: u32,
+    base: String,
     paths: Vec<PathBuf>,
 }
 
 /// The prefix-union decode of one sequence: `(first period by which MSG was decoded, distinct unexpected messages)`.
-fn decode_sequence(
-    submode: &str,
-    audio: &[Vec<f32>],
-    seq: u32,
-    qso: &[[i32; 63]],
-) -> (Option<usize>, u32) {
-    let freq = 1500.0 + DELTAS_HZ[(((seq - 1) / PER_DELTA) as usize).min(2)];
+fn decode_sequence(submode: &str, audio: &[Vec<f32>], t: &Truth) -> (Option<usize>, u32) {
+    let qso = standard_qso_codewords(&t.my, &t.his, &t.grid);
     macro_rules! go {
         ($p:ty) => {{
             let nominal = (<$p as FrameLayout>::TX_START_OFFSET_S * 12_000.0) as usize;
@@ -60,14 +50,14 @@ fn decode_sequence(
             for k in 1..=audio.len() {
                 let slots: Vec<&[f32]> = audio[..k].iter().map(|a| a.as_slice()).collect();
                 let out = MultiPeriodRequest::<$p>::new(&slots, 12_000, nominal, default_search_params())
-                    .ap_list(qso)
+                    .ap_list(&qso)
                     // `jt9`'s command line: the EME search on for a 60 s Q65 only (`jt9_params_init.f90`)
                     .eme_delay(stringify!($p).ends_with("60"))
                     .rx_freq(1500.0)
                     .ftol(20.0)
                     .decode();
                 for d in &out {
-                    if d.message == MSG && (d.freq_hz - freq).abs() <= HIT_TOL_HZ {
+                    if d.message == t.msg && (d.freq_hz - t.freq_hz).abs() <= t.tol_hz {
                         first.get_or_insert(k);
                     } else {
                         other.insert(d.message.clone());
@@ -91,11 +81,12 @@ fn q65_uc_u4() {
     let dir = common::sweep_dir("MFSK_Q65_UC_DIR", "q65_u4_sweep");
     let Ok(entries) = std::fs::read_dir(&dir) else {
         eprintln!(
-            "skipping q65_uc_u4: corpus dir not found at {dir:?}\nRun scripts/gen_q65_averaging_wavs.sh"
+            "skipping q65_uc_u4: corpus dir not found at {dir:?}\nRun scripts/gen_q65_usecase_wavs.py u4"
         );
         return;
     };
-    // q65_u4_<submode>_<chan>_<snr>_s<seq>_p<period>
+    let truth = q65_truth::load(&dir);
+    // q65_u4_<submode>_<where>_<snr>_s<seq>_p<period>
     let mut groups: BTreeMap<SeqKey, Vec<(usize, PathBuf)>> = BTreeMap::new();
     for e in entries.flatten() {
         let path = e.path();
@@ -109,7 +100,7 @@ fn q65_uc_u4() {
         if t.len() < 5 {
             continue;
         }
-        let (Some(snr), Some(seq), Some(p)) = (
+        let (Some(snr), Some(_seq), Some(p)) = (
             parse_snr_tag(t[t.len() - 3]),
             t[t.len() - 2]
                 .strip_prefix('s')
@@ -121,19 +112,24 @@ fn q65_uc_u4() {
             continue;
         };
         groups
-            .entry((t[0].to_string(), t[1..t.len() - 3].join("_"), snr, seq))
+            .entry((
+                t[0].to_string(),
+                t[1..t.len() - 3].join("_"),
+                snr,
+                format!("q65_u4_{}", t[..t.len() - 1].join("_")),
+            ))
             .or_default()
             .push((p, path));
     }
     let seqs: Vec<Seq> = groups
         .into_iter()
-        .filter_map(|((submode, chan, snr, seq), mut v)| {
+        .filter_map(|((submode, chan, snr, base), mut v)| {
             v.sort();
             (v.len() == PERIODS).then(|| Seq {
                 submode,
                 chan,
                 snr,
-                seq,
+                base,
                 paths: v.into_iter().map(|(_, p)| p).collect(),
             })
         })
@@ -142,8 +138,6 @@ fn q65_uc_u4() {
         eprintln!("skipping q65_uc_u4: no complete sequences in {dir:?}");
         return;
     }
-    let qso = standard_qso_codewords("K1ABC", "JA1ABC", "PM95");
-
     #[cfg(feature = "parallel")]
     use rayon::prelude::*;
     #[cfg(feature = "parallel")]
@@ -153,12 +147,19 @@ fn q65_uc_u4() {
     let results: Vec<_> = it
         .filter_map(|s| {
             let audio: Option<Vec<Vec<f32>>> = s.paths.iter().map(load_wav_f32_opt).collect();
-            let (first, extra) = decode_sequence(&s.submode, &audio?, s.seq, &qso);
+            let t = truth.get(&s.base)?;
+            let (first, extra) = decode_sequence(&s.submode, &audio?, t);
             Some((
                 s.submode.clone(),
                 s.chan.clone(),
                 s.snr,
-                s.seq,
+                s.base
+                    .rsplit('_')
+                    .next()
+                    .unwrap()
+                    .trim_start_matches('s')
+                    .parse::<u32>()
+                    .unwrap(),
                 first,
                 extra,
             ))
@@ -167,7 +168,7 @@ fn q65_uc_u4() {
 
     if let Some(mut f) = common::sweep_csv_writer(
         "MFSK_Q65_UC_SUMMARY_CSV",
-        "submode,chan,mode,snr_db,trial,pass,extra",
+        "submode,where,mode,snr_db,trial,pass,extra",
     ) {
         for (sm, ch, snr, seq, first, extra) in &results {
             for k in 1..=PERIODS {

@@ -1518,7 +1518,7 @@ fn q65_fading_candidate_score_calibration_diag() {
         println!("== {label} — {} total candidates ==", cands.len());
 
         // Per-candidate decode attempts are independent — parallelize
-        // over rayon (same convention as tests/q65_sim_sweep.rs)
+        // over rayon (same convention as tests/q65_usecase_sweep.rs)
         // rather than the sequential loop an earlier version of this
         // diagnostic used; the 300A file alone has 3094 candidates.
         let decode_one = |(rank, c): (usize, &mfsk_core::q65::search::SyncCandidate)| {

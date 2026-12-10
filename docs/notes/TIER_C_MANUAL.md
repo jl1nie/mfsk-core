@@ -182,7 +182,7 @@ cmake --build ~/wsjtx-build --target jt65sim q65sim -j"$(nproc)"
 
 scripts/build_jt65sim.sh            # re-link against the seeding stub
 scripts/gen_jt65_sweep_wavs.sh target/jt65sim/jt65sim
-scripts/gen_q65_sweep_wavs.sh  ~/wsjtx-build/q65sim
+scripts/gen_q65_usecase_wavs.py <u1..u6>   # q65sim of v3.3.0-beta13 (scripts/build_jt9_upstream.sh)
 ```
 
 `q65sim` is used straight from the CMake tree; `jt65sim` is not. CMake's
@@ -228,18 +228,19 @@ to WAVs that carry no stamp or another seed.
 | `wspr_sweep` | `scripts/gen_wspr_sweep_wavs.sh <wsprsim>` | 260 | 716 M |
 | `jt9_sweep` | `scripts/gen_jt9_sweep_wavs.sh <jt9sim>` | 300 | 372 M |
 | `jt65_sweep` | `scripts/build_jt65sim.sh; scripts/gen_jt65_sweep_wavs.sh target/jt65sim/jt65sim` | 300 | 372 M |
-| `q65_sweep` | `scripts/gen_q65_sweep_wavs.sh $HOME/wsjtx-build/q65sim` | 1320 | 2.0 G |
-| `q65_fading_sweep` | `for f in 5 20; do FDOP=$f SUBMODES="d60 e60 d120 e120" OFFSETS="6 4 2 0 -2 -4 -6 -8" scripts/gen_q65_sweep_wavs.sh $HOME/wsjtx-build/q65sim embedded-poc/assets/q65_fading_sweep; done` | 640 | 1.1 G |
-| `q65_u1_sweep` .. `q65_u5_sweep` | `scripts/gen_q65_usecase_wavs.sh <u1\|u2\|u3\|u5>` and `scripts/gen_q65_averaging_wavs.sh` (u4); `q65sim` from `scripts/build_jt9_upstream.sh` | 1353 + 1152 + 720 + 1080 + 495 | 5.5 G |
+| `q65_u1_sweep` .. `q65_u6_sweep` | `scripts/gen_q65_usecase_wavs.py <u1..u6>` (numpy noise per file, `q65sim` of b13 for the signal; `truth.tsv` names what each file holds) | 816 + 540 + 288 + 810 (162 sequences x 5) + 252 + 294 | 4.2 G |
 | `jtty_sweep` | `scripts/gen_jtty_sweep_wavs.sh <WSJT-X clone>` (builds `sjtty` from `v3.2.0-rc1`) | 360 | 34 M |
 
-**Q65 by use case (#796).** `q65_sweep` is one station on the Rx frequency; Q65 is used for EME, ionoscatter, with and without an Rx
-frequency, averaging periods. `q65/u1`..`u5` in `scripts/upstream_tasks.json` give `jt9` b13 and the crate the same conditions per use
-(`docs/notes/Q65_BENCHMARK.md`, "Q65 by use case"): u1 Rx known, signal 13 Hz off it; u2 EME (QSO message, AP list, DT 2.5 s, spread);
-u3 ionoscatter / rainscatter; u4 averaging (5-period sequences, one `jt9` process each); u5 a crowded band, no Rx frequency. `jt9`'s
-command line sets `emedelay = 2.5` for a 60 s Q65 only, so the crate is given `eme_delay` at 60 s, and u2 runs the oracle build
-(`JT9_ORACLE_EME_DELAY=1 JT9_ORACLE_MAX_DRIFT=1 scripts/build_jt9_upstream.sh ../WSJT-X v3.3.0-beta13`, `MFSK_ORACLE_EME_DELAY=1`
-per run). `upstream-baseline.py compare` refuses a baseline written at another release than the task's `upstream_tag`.
+**Q65 by use case (#796).** Q65 is used for EME, ionoscatter, drift, with and without an Rx frequency, averaging periods. `q65/u1`..`u6`
+in `scripts/upstream_tasks.json` give `jt9` b13 and the crate the same conditions per use (`docs/notes/Q65_BENCHMARK.md`, "Q65 by use
+case"). A corpus is NOT one signal repeated: every file is its own message, frequency (80 % within the Rx window, 20 % `far`), DT,
+Doppler spread, drift and noise, drawn from its own name, and `truth.tsv` says what it holds (the baseline script and the tests read it:
+`jt9` gets that file's `-c -x -g`, the crate that file's AP list). u1 Rx known; u2 EME (a QSO message to the Rx station, DT 1.5-3.2 s,
+spread); u3 ionoscatter / rainscatter; u4 averaging (5-period sequences, one `jt9` process each); u5 a crowded band, no Rx frequency,
+the weakest station is the target; u6 drift -8..+8 Hz/min. `jt9`'s command line sets `emedelay = 2.5` for a 60 s Q65 only, so the crate
+is given `eme_delay` at 60 s, and u2 / u6 run the oracle build (`JT9_ORACLE_EME_DELAY=1 JT9_ORACLE_MAX_DRIFT=1
+scripts/build_jt9_upstream.sh ../WSJT-X v3.3.0-beta13`, `MFSK_ORACLE_EME_DELAY=1` / `MFSK_ORACLE_MAX_DRIFT=10` per run).
+`upstream-baseline.py compare` refuses a baseline written at another release than the task's `upstream_tag`.
 
 `jt65_sweep` and `fst4_sweep` have a few upstream bookkeeping files
 tracked in git (`avemsg.txt`, `decoded.txt`, …). Move the WAVs, not
@@ -333,7 +334,6 @@ Counts and sizes as generated 2026-09-23 at each script's default
 | corpus | simulator | build via | WAVs | size |
 |---|---|---|---|---|
 | `fst4_sweep` | `fst4sim` | `scripts/build_fst4sim.sh` | 5120 | 13 G |
-| `q65_sweep` | `q65sim` | WSJT-X CMake | 1320 | 2.0 G |
 | `wspr_sweep` | `wsprsim` | `scripts/build_wsprsim.sh` | 260 | 716 M |
 | `ft8_sweep` | `ft8sim` | `scripts/build_ft8sim.sh` | 1040 | 358 M |
 | `jt9_sweep` | `jt9sim` | `scripts/build_jt9sim.sh` | 300 | 372 M |
@@ -345,15 +345,9 @@ All seven regenerate byte-identically from the same simulator build and
 WAVs, and end to end by rebuilding the whole 1040-file FT4 corpus and
 finding it identical to the one on disk.
 
-`q65_fading_sweep` (2026-12-09) is `q65sim`'s Doppler spread, 5 and 20 Hz, on D and E at 60 and 120 s: read by `q65_fading_snr_sweep`
-(groups `q65/<submode>/f<spread>`, `MFSK_Q65_FADING_SUMMARY_CSV`) and scored against `jt9 -3` as `q65/t2` in `scripts/upstream-baseline.py`. The sweep
-CSVs now carry the unexpected decodes per trial (`extra`: `plain` without AP, `cq` all), so the `q65/t1` and `q65/t2` comparisons check precision too.
 The upstream binary for a tag other than v3.2.0-rc1: `scripts/build_jt9_upstream.sh ../WSJT-X v3.3.0-beta13` (it passes `-DWSJTX_QT_MAJOR=5`: beta13
-defaults to Qt 6 and CMake 3.25), then `MFSK_UPSTREAM_TAG=v3.3.0-beta13 scripts/upstream-baseline.py generate q65/t2`.
-
-`q65_sweep`'s 120 s and 300 s sub-modes carry 5 trials per cell rather
-than 15 — `gen_q65_sweep_wavs.sh` scales them down on purpose, since both
-disk and decode cost grow with the T/R period.
+defaults to Qt 6 and CMake 3.25), then `MFSK_UPSTREAM_TAG=v3.3.0-beta13 scripts/upstream-baseline.py generate q65/u1`. The Q65 corpora's 120 s and
+300 s sub-modes carry half the files per cell (`gen_q65_usecase_wavs.py`), since disk and decode cost grow with the T/R period.
 
 Generating all seven is minutes of wall clock. *Running* the sweeps is
 not: `fst4_sweep` over all five sub-modes was 8 h+ on the 3700X box

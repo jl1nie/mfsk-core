@@ -7,6 +7,7 @@ pub mod channel;
 pub mod corpus;
 #[allow(dead_code)]
 pub mod iq;
+pub mod q65_truth;
 // The CoreS3 FT4 receiver reproduced on the host. Gated the way it
 // compiles: `ft4` for the protocol, and one FFT backend because
 // `engine::sync2d` needs one.
@@ -152,7 +153,7 @@ pub fn sweep_csv_writer(env_var: &str, header: &str) -> Option<std::fs::File> {
 /// every sweep test in this suite already hand-rolls at its own call
 /// site (`ft8_sweep.rs`, `ft4_sweep.rs`, `fst4_sweep.rs`,
 /// `wspr_sweep.rs`, `jt65_sweep.rs`, `jt9_sweep.rs`,
-/// `q65_sim_sweep.rs`). Pulled out so a *new* diagnostic doesn't have
+/// `q65_usecase_sweep.rs`). Pulled out so a *new* diagnostic doesn't have
 /// to re-derive it — the reason to bother: the one-off diagnostic
 /// probes accumulated in `fst4_sweep.rs` (#306-#312) mostly don't use
 /// this pattern at all and pay for it. `fst4_60_diag_sniper_cap_near_threshold`
@@ -281,7 +282,7 @@ pub fn distinct_extras<S: AsRef<str>>(decoded: &[S], injected: &str) -> u32 {
 /// Parses a corpus filename's SNR tag (`m05` → `-5`, `p03` → `3`) into
 /// its signed dB value. Pulled out of the per-protocol sweep tests
 /// (#421) — `ft8_sweep.rs`, `ft4_sweep.rs`, `fst4_sweep.rs`,
-/// `wspr_sweep.rs`, `jt9_sweep.rs`, `jt65_sweep.rs`, `q65_sim_sweep.rs`
+/// `wspr_sweep.rs`, `jt9_sweep.rs`, `jt65_sweep.rs`, `q65_usecase_sweep.rs`
 /// and the FST4 DDC sniper probes each carried a byte-identical copy.
 #[allow(dead_code)]
 pub fn parse_snr_tag(tag: &str) -> Option<i32> {

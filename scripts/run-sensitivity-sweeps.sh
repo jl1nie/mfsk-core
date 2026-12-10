@@ -103,7 +103,9 @@ declare -A SUITES=(
   [wspr]="wspr_sweep"
   [jt65]="jt65_sweep"
   [jt9]="jt9_sweep"
-  [q65]="q65_sim_sweep q65_snr_sweep q65_ap_sweep"
+  # q65: the use cases (#796), each against `jt9` b13 under the same conditions (scripts/upstream_tasks.json q65/u1..u6; corpora:
+  # scripts/gen_q65_usecase_wavs.py <u>); a task whose corpus is not here is skipped by its test.
+  [q65]="q65_usecase_sweep:q65_uc_u1 q65_usecase_sweep:q65_uc_u2 q65_usecase_sweep:q65_uc_u3 q65_averaging_sweep:q65_uc_u4 q65_usecase_sweep:q65_uc_u5 q65_usecase_sweep:q65_uc_u6 q65_snr_sweep q65_ap_sweep"
   [msk144]="msk144_snr_sweep"
   # jtty: the JTTY receiver on the generated corpus, groups `jtty/<channel>`
   # (recall crossing + unexpected decodes per cell; `scripts/gen_jtty_sweep_wavs.sh`).
@@ -120,7 +122,7 @@ want=("$@")
 # than as a wall of silent skips.
 declare -A CORPUS=(
   [ft8]=ft8_sweep [ft8_itu]=ft8_itu_sweep [ft8_itu_ap]=ft8_itu_sweep [ft8_busy]=ft8_busy_sweep [ft4]=ft4_sweep [fst4]=fst4_sweep [fst4w]=fst4w_sweep [wspr]=wspr_sweep
-  [jt65]=jt65_sweep [jt9]=jt9_sweep [jtty]=jtty_sweep [q65]=q65_sweep [bench]=fst4_sweep
+  [jt65]=jt65_sweep [jt9]=jt9_sweep [jtty]=jtty_sweep [q65]=q65_u1_sweep [bench]=fst4_sweep
 )
 
 echo "== tier C sensitivity sweeps =="
@@ -158,7 +160,7 @@ source "$REPO_ROOT/scripts/lib/corpus-stamp.sh"
 declare -A CORPUS_RNG=(
   [ft8_sweep]=seeded [ft8_itu_sweep]=seeded [ft8_busy_sweep]=seeded [ft4_sweep]=seeded
   [wspr_sweep]=seeded [jt65_sweep]=seeded [jt9_sweep]=seeded
-  [fst4_sweep]=deterministic [fst4w_sweep]=deterministic [q65_sweep]=deterministic [jtty_sweep]=deterministic
+  [fst4_sweep]=deterministic [fst4w_sweep]=deterministic [q65_u1_sweep]=deterministic [q65_u2_sweep]=deterministic [q65_u3_sweep]=deterministic [q65_u4_sweep]=deterministic [q65_u5_sweep]=deterministic [q65_u6_sweep]=deterministic [jtty_sweep]=deterministic
 )
 stale=()
 declare -A seen_corpus=()
@@ -255,7 +257,7 @@ for k in "${want[@]}"; do
           MFSK_FT8_SWEEP_CSV MFSK_FT4_SWEEP_CSV MFSK_FST4_SWEEP_CSV MFSK_FST4W_SWEEP_CSV \
           MFSK_WSPR_SWEEP_SUMMARY_CSV MFSK_JT65_SWEEP_SUMMARY_CSV \
           MFSK_JT65_CHASE_SWEEP_SUMMARY_CSV MFSK_JT9_SWEEP_SUMMARY_CSV \
-          MFSK_Q65_SWEEP_SUMMARY_CSV MFSK_MSK144_SWEEP_SUMMARY_CSV MFSK_JTTY_SWEEP_CSV
+          MFSK_Q65_UC_SUMMARY_CSV MFSK_MSK144_SWEEP_SUMMARY_CSV MFSK_JTTY_SWEEP_CSV
     # FT8, FT4 and FST4 sweep as their upstream-baseline task T1
     # (scripts/upstream_tasks.json), so one sweep serves both checks below:
     # against this crate's past and against upstream. ft8_itu and ft8_busy
@@ -275,12 +277,7 @@ for k in "${want[@]}"; do
         export MFSK_JT65_CHASE_SWEEP_SUMMARY_CSV="$CSV_DIR/jt65_chase.csv"
         ;;
       jt9_sweep:) export MFSK_JT9_SWEEP_SUMMARY_CSV="$CSV_DIR/jt9.csv" ;;
-      q65_sim_sweep:)
-        # The Rx frequency `jt9 -f 1500 -F 20` is given (tasks q65/t1, q65/t2; `sweep-baseline.json` is this run's).
-        export MFSK_Q65_SWEEP_RX="${MFSK_Q65_SWEEP_RX:-1500}"
-        export MFSK_Q65_SWEEP_SUMMARY_CSV="$CSV_DIR/q65.csv"
-        export MFSK_Q65_FADING_SUMMARY_CSV="$CSV_DIR/q65_fading.csv"
-        ;;
+      q65_usecase_sweep:q65_uc_*|q65_averaging_sweep:q65_uc_u4) export MFSK_Q65_UC_SUMMARY_CSV="$CSV_DIR/q65_${filt#q65_uc_}.csv" ;;
       msk144_snr_sweep:) export MFSK_MSK144_SWEEP_SUMMARY_CSV="$CSV_DIR/msk144.csv" ;;
       jtty_sweep:jtty_snr_sweep) export MFSK_JTTY_SWEEP_CSV="$CSV_DIR/jtty.csv" ;;
       ft8_busy_sweep:ft8_busy_sweep) export MFSK_FT8_BUSY_CSV="$CSV_DIR/ft8_busy.csv" ;;
@@ -338,29 +335,6 @@ for k in "${want[@]}"; do
       echo "───── $k / $b ─────"
       run cargo test --release -p mfsk-core --features "$FEATURES" \
           --test "$b" -- --ignored --nocapture || fail=1
-    fi
-    # The wide-band path, which is what runs without an Rx frequency: task q65/t3 (`jt9 -f 2400`, the signal away from
-    # `nfqso`). The sweep above gives the Rx frequency and so exercises `q65_dec0`'s `nfqso` stage on every file.
-    if [ "$b" = q65_sim_sweep ]; then
-      echo "───── $k / $b (no Rx frequency, q65/t3) ─────"
-      run env -u MFSK_Q65_SWEEP_RX MFSK_Q65_SWEEP_SUMMARY_CSV="$CSV_DIR/q65_norx.csv" \
-          MFSK_Q65_FADING_SUMMARY_CSV="$CSV_DIR/q65_fading_norx.csv" \
-          cargo test --release -p mfsk-core --features "$FEATURES" \
-          --test "$b" q65_awgn_snr_sweep -- --ignored --nocapture || fail=1
-      # The use cases (#796), each against `jt9` b13 under the same conditions (scripts/upstream_tasks.json q65/u1..u5):
-      # u1 Rx frequency known and the signal off it, u2 EME (QSO, DT 2.5 s, spread), u3 ionoscatter / rainscatter,
-      # u4 averaging sequences, u5 a crowded band with no Rx frequency. Corpora: scripts/gen_q65_usecase_wavs.sh <u>,
-      # scripts/gen_q65_averaging_wavs.sh. A task whose corpus is not here is skipped by its test.
-      for u in u1 u2 u3 u5; do
-        echo "───── $k / q65_usecase_sweep ($u) ─────"
-        run env MFSK_Q65_UC_SUMMARY_CSV="$CSV_DIR/q65_$u.csv" \
-            cargo test --release -p mfsk-core --features "$FEATURES" \
-            --test q65_usecase_sweep "q65_uc_$u" -- --ignored --nocapture || fail=1
-      done
-      echo "───── $k / q65_averaging_sweep (u4) ─────"
-      run env MFSK_Q65_UC_SUMMARY_CSV="$CSV_DIR/q65_u4.csv" \
-          cargo test --release -p mfsk-core --features "$FEATURES" \
-          --test q65_averaging_sweep q65_uc_u4 -- --ignored --nocapture || fail=1
     fi
   done
 

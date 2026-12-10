@@ -136,7 +136,7 @@ fn jt9_awgn_snr_sweep() {
     // Corpus is small enough that a sequential run finishes in
     // seconds, but the load+decode step parallelizes for free with
     // the same rayon pattern the larger sweeps use (`ft8_sweep.rs`,
-    // `q65_sim_sweep.rs`).
+    // `q65_usecase_sweep.rs`).
     #[cfg(feature = "parallel")]
     use rayon::prelude::*;
 

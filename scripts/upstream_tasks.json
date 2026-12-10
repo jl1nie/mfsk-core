@@ -4,95 +4,322 @@
     "runner_csv": "ft8.csv",
     "task": "Wideband monitoring, 200-3000 Hz, no callsign known. WSJT-X Deep with AP enabled, which with no callsigns tries only the CQ hypothesis.",
     "upstream_bin": "jt9",
-    "upstream_args": ["-8", "-d", "3", "-L", "200", "-H", "3000"],
+    "upstream_args": [
+      "-8",
+      "-d",
+      "3",
+      "-L",
+      "200",
+      "-H",
+      "3000"
+    ],
     "crate": "DecodeRequest::<Ft8>::wsjtx_depth(audio, 200, 3000, 1.3, 1000, WsjtxDepth::D3, Some(CQ hint))",
-    "score": {"msg": "CQ JL1NIE PM95", "freq": 1500, "freq_tol": 5, "dt_tol": 0.6},
+    "score": {
+      "msg": "CQ JL1NIE PM95",
+      "freq": 1500,
+      "freq_tol": 5,
+      "dt_tol": 0.6
+    },
     "corpus": "ft8_sweep",
     "file_re": "^ft8_(?P<channel>awgn|ccir_\\w+?)_(?P<tag>[mp]\\d+)_(?P<trial>\\d+)\\.wav$",
-    "groups": ["channel"],
+    "groups": [
+      "channel"
+    ],
     "time_per_cell": 5,
-    "sweep_test": "ft8_sweep", "sweep_filter": "ft8_snr_sweep",
-    "sweep_env": {"MFSK_FT8_SWEEP_TASK": "t1"},
-    "sweep_csv_env": "MFSK_FT8_SWEEP_CSV", "sweep_dir_env": "MFSK_FT8_SWEEP_DIR"
+    "sweep_test": "ft8_sweep",
+    "sweep_filter": "ft8_snr_sweep",
+    "sweep_env": {
+      "MFSK_FT8_SWEEP_TASK": "t1"
+    },
+    "sweep_csv_env": "MFSK_FT8_SWEEP_CSV",
+    "sweep_dir_env": "MFSK_FT8_SWEEP_DIR"
   },
   "ft4/t1": {
     "runner_csv": "ft4.csv",
     "task": "Wideband monitoring, 200-3000 Hz, no callsign known. ft4_decode at ndepth=3: three subtraction passes, BP+OSD, syncmin 1.18, MAXCAND 200, AP on (CQ only with no callsigns).",
     "upstream_bin": "jt9",
-    "upstream_args": ["-5", "-d", "3", "-L", "200", "-H", "3000"],
+    "upstream_args": [
+      "-5",
+      "-d",
+      "3",
+      "-L",
+      "200",
+      "-H",
+      "3000"
+    ],
     "crate": "DecodeRequest::<Ft4>::new(audio, 200, 3000, 1.18, 200).ap_hint(CQ).sic_rounds(3)",
-    "score": {"msg": "CQ JL1NIE PM95", "freq": 1500, "freq_tol": 5, "dt_tol": 0.6},
+    "score": {
+      "msg": "CQ JL1NIE PM95",
+      "freq": 1500,
+      "freq_tol": 5,
+      "dt_tol": 0.6
+    },
     "corpus": "ft4_sweep",
     "file_re": "^ft4_(?P<channel>awgn|ccir_\\w+?)_(?P<tag>[mp]\\d+)_(?P<trial>\\d+)\\.wav$",
-    "groups": ["channel"],
+    "groups": [
+      "channel"
+    ],
     "time_per_cell": 5,
-    "sweep_test": "ft4_sweep", "sweep_filter": "ft4_snr_sweep",
-    "sweep_env": {"MFSK_FT4_SWEEP_TASK": "t1"},
-    "sweep_csv_env": "MFSK_FT4_SWEEP_CSV", "sweep_dir_env": "MFSK_FT4_SWEEP_DIR"
+    "sweep_test": "ft4_sweep",
+    "sweep_filter": "ft4_snr_sweep",
+    "sweep_env": {
+      "MFSK_FT4_SWEEP_TASK": "t1"
+    },
+    "sweep_csv_env": "MFSK_FT4_SWEEP_CSV",
+    "sweep_dir_env": "MFSK_FT4_SWEEP_DIR"
   },
   "fst4/t1": {
     "runner_csv": "fst4.csv",
     "task": "Wideband monitoring, 200-3000 Hz, no callsign known, every sub-mode. fst4_decode at ndepth=3 with AP (CQ only with no callsigns), single decode off.",
     "upstream_bin": "jt9",
-    "upstream_args": ["-7", "-p", "{mode}", "-d", "3", "-L", "200", "-H", "3000"],
+    "upstream_args": [
+      "-7",
+      "-p",
+      "{mode}",
+      "-d",
+      "3",
+      "-L",
+      "200",
+      "-H",
+      "3000"
+    ],
     "crate": "DecodeRequest::<Fst4sN>::new(audio, 200, 3000, minsync, 200).ap_hint(CQ), minsync 1.20 (1.15 for FST4-15) as fst4_decode.f90:308-309",
-    "score": {"msg": "CQ JL1NIE PM95", "freq": 1500, "freq_tol": 5, "dt_tol": 0.6},
+    "score": {
+      "msg": "CQ JL1NIE PM95",
+      "freq": 1500,
+      "freq_tol": 5,
+      "dt_tol": 0.6
+    },
     "corpus": "fst4_sweep",
     "file_re": "^fst4_(?P<mode>\\d+)_(?P<channel>awgn|ccir_\\w+?)_(?P<tag>[mp]\\d+)_(?P<trial>\\d+)\\.wav$",
-    "groups": ["mode", "channel"],
+    "groups": [
+      "mode",
+      "channel"
+    ],
     "narrow": "fst4",
     "time_per_cell": 1,
-    "sweep_test": "fst4_sweep", "sweep_filter": "fst4_snr_sweep",
-    "sweep_env": {"MFSK_FST4_SWEEP_TASK": "t1"},
-    "sweep_csv_env": "MFSK_FST4_SWEEP_CSV", "sweep_dir_env": "MFSK_FST4_SWEEP_DIR"
+    "sweep_test": "fst4_sweep",
+    "sweep_filter": "fst4_snr_sweep",
+    "sweep_env": {
+      "MFSK_FST4_SWEEP_TASK": "t1"
+    },
+    "sweep_csv_env": "MFSK_FST4_SWEEP_CSV",
+    "sweep_dir_env": "MFSK_FST4_SWEEP_DIR"
   },
-  "q65/t1": {
-    "upstream_tag": "v3.3.0-beta13",
-    "runner_csv": "q65.csv",
-    "task": "Monitoring with the Rx frequency known (1500 Hz, F Tol 20), no callsign: what `jt9 -3` does by default (depth 1, AP passes on, which with no callsigns means CQ). `plain` counts a decode without AP (jt9 q0); `cq` counts any decode (jt9 q0 or q1; this crate's one CQ-hinted scan, which tries each candidate without AP first).",
+  "jt9/t1": {
+    "runner_csv": "jt9.csv",
+    "task": "Wideband monitoring, 200-3000 Hz, no callsign known. jt9 -9 at depth 3.",
     "upstream_bin": "jt9",
-    "upstream_args": ["-3", "-p", "{period}", "-b", "{letter}", "-d", "1", "-f", "1500", "-F", "20"],
-    "crate": "q65::DecodeRequest::<P>::new(audio, 12000, nominal, default_search_params()).ap_hint(CQ): one scan, each candidate without AP first (plain = a hit with ap == false)",
-    "score": {"msg": "CQ JL1NIE PM95", "freq": 1500, "freq_tol": 4, "dt_tol": null},
-    "corpus": "q65_sweep",
-    "file_re": "^q65_(?P<submode>[a-e]\\d+)_awgn_(?P<tag>[mp]\\d+)_(?P<trial>\\d+)\\.wav$",
-    "groups": ["submode"],
-    "modes": {"plain": ["q0"], "cq": ["q0", "q1", "q2", "q3"]},
-    "crate_modes": {"plain": ["plain"], "cq": ["plain", "cq"]},
-    "sweep_test": "q65_sim_sweep", "sweep_filter": "q65_awgn_snr_sweep",
-    "sweep_env": {"MFSK_Q65_SWEEP_RX": "1500"},
-    "sweep_csv_env": "MFSK_Q65_SWEEP_SUMMARY_CSV", "sweep_dir_env": "MFSK_Q65_SWEEP_DIR"
-  },
-  "q65/t3": {
-    "upstream_tag": "v3.3.0-beta13",
-    "runner_csv": "q65_norx.csv",
-    "task": "q65/t1 with no Rx frequency given to either side: `jt9 -3 -d 1 -f 2400 -F 20` against signals at 1500 Hz, so the `nfqso` stage of `q65_dec0` finds nothing and every decode is a candidate of `q65_ccf_22` and `q65_loops`: the wide-band path. The crate is given no `rx_freq`.",
-    "upstream_bin": "jt9",
-    "upstream_args": ["-3", "-p", "{period}", "-b", "{letter}", "-d", "1", "-f", "2400", "-F", "20"],
-    "crate": "q65::DecodeRequest::<P>::new(audio, 12000, nominal, default_search_params()).ap_hint(CQ), no rx_freq: as q65/t1 without the Rx frequency",
-    "score": {"msg": "CQ JL1NIE PM95", "freq": 1500, "freq_tol": 4, "dt_tol": null},
-    "corpus": "q65_sweep",
-    "file_re": "^q65_(?P<submode>[a-e]\\d+)_awgn_(?P<tag>[mp]\\d+)_(?P<trial>\\d+)\\.wav$",
-    "groups": ["submode"],
-    "modes": {"plain": ["q0"], "cq": ["q0", "q1", "q2", "q3"]},
-    "crate_modes": {"plain": ["plain"], "cq": ["plain", "cq"]},
-    "sweep_test": "q65_sim_sweep", "sweep_filter": "q65_awgn_snr_sweep",
+    "upstream_args": [
+      "-9",
+      "-p",
+      "60",
+      "-d",
+      "3",
+      "-L",
+      "200",
+      "-H",
+      "3000"
+    ],
+    "crate": "jt9::DecodeRequest::new(audio, 12000).params(200-3000 Hz).depth(Jt9Depth::Deep) (tests/jt9_sweep.rs, since #742)",
+    "score": {
+      "msg": "CQ JL1NIE PM95",
+      "freq": 1400,
+      "freq_tol": 5,
+      "dt_tol": null
+    },
+    "corpus": "jt9_sweep",
+    "file_re": "^jt9_(?P<channel>awgn)_(?P<tag>[mp]\\d+)_(?P<trial>\\d+)\\.wav$",
+    "groups": [
+      "channel"
+    ],
+    "time_per_cell": 10,
+    "sweep_test": "jt9_sweep",
+    "sweep_filter": "jt9_awgn_snr_sweep",
     "sweep_env": {},
-    "sweep_csv_env": "MFSK_Q65_SWEEP_SUMMARY_CSV", "sweep_dir_env": "MFSK_Q65_SWEEP_DIR"
+    "sweep_csv_env": "MFSK_JT9_SWEEP_SUMMARY_CSV",
+    "sweep_dir_env": "MFSK_JT9_SWEEP_DIR"
+  },
+  "jt65/t1": {
+    "runner_csv": "jt65_chase.csv",
+    "task": "Wideband monitoring, 200-3000 Hz, no callsign known. jt9 -6 (JT65A) at depth 3, whose soft-decision decoder the crate's Chase path is the counterpart of.",
+    "upstream_bin": "jt9",
+    "upstream_args": [
+      "-6",
+      "-p",
+      "60",
+      "-b",
+      "A",
+      "-d",
+      "3",
+      "-L",
+      "200",
+      "-H",
+      "3000"
+    ],
+    "crate": "jt65::DecodeRequest::new(audio, 12000).chase(..) (jt65_chase_awgn_snr_sweep)",
+    "score": {
+      "msg": "CQ JL1NIE PM95",
+      "freq": 1500,
+      "freq_tol": 5,
+      "dt_tol": null
+    },
+    "corpus": "jt65_sweep",
+    "file_re": "^jt65_(?P<channel>awgn)_(?P<tag>[mp]\\d+)_(?P<trial>\\d+)\\.wav$",
+    "groups": [
+      "channel"
+    ],
+    "time_per_cell": 10,
+    "sweep_test": "jt65_sweep",
+    "sweep_filter": "jt65_chase_awgn_snr_sweep",
+    "sweep_env": {},
+    "sweep_csv_env": "MFSK_JT65_CHASE_SWEEP_SUMMARY_CSV",
+    "sweep_dir_env": "MFSK_JT65_SWEEP_DIR"
+  },
+  "wspr/t1": {
+    "runner_csv": "wspr.csv",
+    "task": "Wideband monitoring of one WSPR slot, no callsign known. wsprd at its defaults.",
+    "upstream_bin": "wsprd",
+    "upstream_args": [],
+    "crate": "wspr::DecodeRequest::new(audio, 12000) (the library default, wsprd-faithful)",
+    "score": {
+      "msg": "JL1NIE PM95 37",
+      "freq": 1500,
+      "freq_tol": 4,
+      "dt_tol": null,
+      "format": "wsprd"
+    },
+    "corpus": "wspr_sweep",
+    "file_re": "^wspr_(?P<channel>awgn)_(?P<tag>[mp]\\d+)_(?P<trial>\\d+)\\.wav$",
+    "groups": [
+      "channel"
+    ],
+    "time_per_cell": 10,
+    "sweep_test": "wspr_sweep",
+    "sweep_filter": "wspr_awgn_snr_sweep",
+    "sweep_env": {},
+    "sweep_csv_env": "MFSK_WSPR_SWEEP_SUMMARY_CSV",
+    "sweep_dir_env": "MFSK_WSPR_SWEEP_DIR"
+  },
+  "fst4w/t1": {
+    "runner_csv": "fst4w.csv",
+    "task": "FST4W with no known calls, as the GUI runs it: the Rx frequency 1500 Hz and a 100 Hz tolerance, ndepth 3 (Keff 66, then Keff 50 against an empty known-call list), no AP. Defined on both sides: fst4_decode with iwspr=1 against Decoder::<Fst4wN> with rx_freq_hz 1500, tol_hz 100, Depth::Deep. Upstream is v3.3.0-beta1: rc1's Keff 50 matched blank list entries.",
+    "upstream_bin": "jt9",
+    "upstream_path": "target/upstream/build-v3.3.0-beta1/jt9",
+    "upstream_tag": "v3.3.0-beta1",
+    "upstream_args": [
+      "-W",
+      "-p",
+      "{mode}",
+      "-d",
+      "3",
+      "-f",
+      "1500",
+      "-F",
+      "100"
+    ],
+    "crate": "Decoder::<Fst4w120/300>::new(DecodeParams::for_band((1400, 1600)).rx_freq(1500).tol(100)), Depth::Deep",
+    "score": {
+      "msg": "JL1NIE PM95 37",
+      "freq": 1500,
+      "freq_tol": 5,
+      "dt_tol": 0.6
+    },
+    "corpus": "fst4w_sweep",
+    "file_re": "^fst4w_(?P<mode>\\d+)_(?P<channel>awgn|ccir_\\w+?)_(?P<tag>[mp]\\d+)_(?P<trial>\\d+)\\.wav$",
+    "groups": [
+      "mode",
+      "channel"
+    ],
+    "time_per_cell": 1,
+    "sweep_test": "fst4w_sweep",
+    "sweep_filter": "fst4w_snr_sweep",
+    "sweep_env": {},
+    "sweep_csv_env": "MFSK_FST4W_SWEEP_CSV",
+    "sweep_dir_env": "MFSK_FST4W_SWEEP_DIR"
+  },
+  "jtty/t1": {
+    "runner_csv": "jtty.csv",
+    "task": "The rjtty command-line decode of one recording: Rx channel 1500 Hz \u00b1 50 Hz plus the fixed side channels over 200-2800 Hz, smin 4.6 dB. That is Params::default(), and upstream's own defaults.",
+    "upstream_bin": "rjtty",
+    "upstream_path": "target/jttysim/build/rjtty",
+    "upstream_args": [
+      "4.6",
+      "0",
+      "384",
+      "1500",
+      "50"
+    ],
+    "crate": "jtty::rx::Receiver::new().scan(audio, &Params::default())",
+    "score": {
+      "msg": "CQ K1ABC CQ",
+      "freq": null,
+      "freq_tol": null,
+      "dt_tol": null,
+      "format": "rjtty",
+      "count_frames": true
+    },
+    "corpus": "jtty_sweep",
+    "file_re": "^jtty_(?P<channel>awgn|mid_moderate)_(?P<tag>[mp]\\d+)_(?P<trial>\\d+)\\.wav$",
+    "groups": [
+      "channel"
+    ],
+    "time_per_cell": 10,
+    "sweep_test": "jtty_sweep",
+    "sweep_filter": "jtty_snr_sweep",
+    "sweep_env": {},
+    "sweep_csv_env": "MFSK_JTTY_SWEEP_CSV",
+    "sweep_dir_env": "MFSK_JTTY_SWEEP_DIR"
   },
   "q65/u1": {
     "upstream_tag": "v3.3.0-beta13",
     "runner_csv": "q65_u1.csv",
-    "task": "Use case 1: the Rx frequency is known (1500 Hz, F Tol 20) and the signal is NOT on it: 5 trials each at 1487, 1500 and 1507 Hz, AWGN, CQ, DT 0. `jt9 -3 -d 1` as t1; plain counts q0, cq any decode.",
+    "task": "Use case 1, Rx frequency known (1500 Hz, F Tol 20): every file its own message (CQ with/without DX, a QSO between others), frequency (80 % within +-16 Hz of the Rx frequency = `near`, 20 % elsewhere in the band = `far`), DT, AWGN; 10 sub-modes. `jt9 -3 -d 1`; plain counts q0, cq any decode.",
     "upstream_bin": "jt9",
-    "upstream_args": ["-3", "-p", "{period}", "-b", "{letter}", "-d", "1", "-f", "1500", "-F", "20"],
-    "crate": "q65::DecodeRequest::<P>::new(audio, 12000, nominal, default_search_params()).ap_hint(CQ).rx_freq(1500).ftol(20), depth Fast",
-    "score": {"msg": "CQ JL1NIE PM95", "freq": 1500, "freq_tol": 20, "dt_tol": null},
+    "upstream_args": [
+      "-3",
+      "-p",
+      "{period}",
+      "-b",
+      "{letter}",
+      "-d",
+      "1",
+      "-f",
+      "1500",
+      "-F",
+      "20"
+    ],
+    "crate": "q65::DecodeRequest::<P>::new(audio, 12000, nominal, default_search_params()).ap_hint(CQ).rx_freq(1500).ftol(20).eme_delay(60 s as jt9's command line), depth Fast",
+    "score": {
+      "truth": true
+    },
+    "truth": true,
     "corpus": "q65_u1_sweep",
-    "file_re": "^q65_u1_(?P<submode>[a-e]\\d+)_awgn_(?P<tag>[mp]\\d+)_(?P<trial>\\d+)\\.wav$",
-    "groups": ["submode"],
-    "modes": {"plain": ["q0"], "cq": ["q0", "q1", "q2", "q3"]},
-    "crate_modes": {"plain": ["plain"], "cq": ["plain", "cq"]},
+    "file_re": "^q65_u1_(?P<submode>[a-e]\\d+)_(?P<where>near|far)_(?P<tag>[mp]\\d+)_(?P<trial>\\d+)\\.wav$",
+    "groups": [
+      "submode",
+      "where"
+    ],
+    "modes": {
+      "plain": [
+        "q0"
+      ],
+      "cq": [
+        "q0",
+        "q1",
+        "q2",
+        "q3"
+      ]
+    },
+    "crate_modes": {
+      "plain": [
+        "plain"
+      ],
+      "cq": [
+        "plain",
+        "cq"
+      ]
+    },
     "sweep_test": "q65_usecase_sweep",
     "sweep_filter": "q65_uc_u1",
     "sweep_env": {},
@@ -102,17 +329,61 @@
   "q65/u2": {
     "upstream_tag": "v3.3.0-beta13-maxdrift-eme",
     "runner_csv": "q65_u2.csv",
-    "task": "Use case 2: EME. The QSO message `K1ABC JA1ABC -15` 2.5 s late (the echo's delay), Doppler spread of 0.3x and 1.0x the tone spacing, signal at 1487 / 1500 / 1507 Hz. `jt9 -3 -d 3 -c K1ABC -x JA1ABC -g PM95` on the b13 oracle build whose `extended_eme_search` (Decode at 52 s) is on (the command line cannot set it); the crate gets the AP list of the QSO, `eme_delay(true)`, depth Deep.",
+    "task": "Use case 2, EME: a QSO message TO the Rx station (grid, report, R-report, RRR, RR73, 73 between callsigns drawn per file), DT 1.5-3.2 s (0-0.8 s at 120 s: jt9 cuts a 120 s slot short), Doppler spread 0.1-1.2 x the tone spacing, near / far. `jt9 -3 -d 3 -c <my> -x <his> -g <grid>` of the file on the b13 oracle build with the EME search on; the crate gets the file's AP list, eme_delay, depth Deep.",
     "upstream_bin": "jt9",
-    "upstream_args": ["-3", "-p", "{period}", "-b", "{letter}", "-d", "3", "-f", "1500", "-F", "20", "-c", "K1ABC", "-x", "JA1ABC", "-g", "PM95"],
-    "upstream_env": {"MFSK_ORACLE_EME_DELAY": "1"},
-    "crate": "q65::DecodeRequest::<P>::new(audio, 12000, nominal, default_search_params()).ap_list(standard_qso_codewords(K1ABC, JA1ABC, PM95)).ap_hint(CQ).eme_delay(true).rx_freq(1500).ftol(20), depth Deep",
-    "score": {"msg": "K1ABC JA1ABC -15", "freq": 1500, "freq_tol": 20, "dt_tol": null},
+    "upstream_args": [
+      "-3",
+      "-p",
+      "{period}",
+      "-b",
+      "{letter}",
+      "-d",
+      "3",
+      "-f",
+      "1500",
+      "-F",
+      "20",
+      "-c",
+      "{mycall}",
+      "-x",
+      "{hiscall}",
+      "-g",
+      "{grid}"
+    ],
+    "upstream_env": {
+      "MFSK_ORACLE_EME_DELAY": "1"
+    },
+    "crate": "q65::DecodeRequest::<P>::new(...).ap_list(standard_qso_codewords(my, his, grid)).ap_hint(CQ).eme_delay(true).rx_freq(1500).ftol(20), depth Deep",
+    "score": {
+      "truth": true
+    },
+    "truth": true,
     "corpus": "q65_u2_sweep",
-    "file_re": "^q65_u2_(?P<submode>[a-e]\\d+)_(?P<channel>f[\\d.]+)_(?P<tag>[mp]\\d+)_(?P<trial>\\d+)\\.wav$",
-    "groups": ["submode", "channel"],
-    "modes": {"plain": ["q0"], "cq": ["q0", "q1", "q2", "q3"]},
-    "crate_modes": {"plain": ["plain"], "cq": ["plain", "cq"]},
+    "file_re": "^q65_u2_(?P<submode>[a-e]\\d+)_(?P<where>near|far)_(?P<tag>[mp]\\d+)_(?P<trial>\\d+)\\.wav$",
+    "groups": [
+      "submode",
+      "where"
+    ],
+    "modes": {
+      "plain": [
+        "q0"
+      ],
+      "cq": [
+        "q0",
+        "q1",
+        "q2",
+        "q3"
+      ]
+    },
+    "crate_modes": {
+      "plain": [
+        "plain"
+      ],
+      "cq": [
+        "plain",
+        "cq"
+      ]
+    },
     "sweep_test": "q65_usecase_sweep",
     "sweep_filter": "q65_uc_u2",
     "sweep_env": {},
@@ -122,16 +393,52 @@
   "q65/u3": {
     "upstream_tag": "v3.3.0-beta13",
     "runner_csv": "q65_u3.csv",
-    "task": "Use case 3: ionoscatter / rainscatter. CQ, DT 0, Doppler spread of 0.3x and 1.0x the tone spacing on A30, C60, D60, signal at 1487 / 1500 / 1507 Hz. `jt9 -3 -d 2` (Normal).",
+    "task": "Use case 3, ionoscatter / rainscatter: A30, C60, D60, Doppler spread 0.2-1.2 x the tone spacing, own message / frequency / DT per file. `jt9 -3 -d 2`.",
     "upstream_bin": "jt9",
-    "upstream_args": ["-3", "-p", "{period}", "-b", "{letter}", "-d", "2", "-f", "1500", "-F", "20"],
-    "crate": "q65::DecodeRequest::<P>::new(audio, 12000, nominal, default_search_params()).ap_hint(CQ).rx_freq(1500).ftol(20), depth Normal",
-    "score": {"msg": "CQ JL1NIE PM95", "freq": 1500, "freq_tol": 20, "dt_tol": null},
+    "upstream_args": [
+      "-3",
+      "-p",
+      "{period}",
+      "-b",
+      "{letter}",
+      "-d",
+      "2",
+      "-f",
+      "1500",
+      "-F",
+      "20"
+    ],
+    "crate": "q65::DecodeRequest::<P>::new(audio, 12000, nominal, default_search_params()).ap_hint(CQ).rx_freq(1500).ftol(20).eme_delay(60 s), depth Normal",
+    "score": {
+      "truth": true
+    },
+    "truth": true,
     "corpus": "q65_u3_sweep",
-    "file_re": "^q65_u3_(?P<submode>[a-e]\\d+)_(?P<channel>f[\\d.]+)_(?P<tag>[mp]\\d+)_(?P<trial>\\d+)\\.wav$",
-    "groups": ["submode", "channel"],
-    "modes": {"plain": ["q0"], "cq": ["q0", "q1", "q2", "q3"]},
-    "crate_modes": {"plain": ["plain"], "cq": ["plain", "cq"]},
+    "file_re": "^q65_u3_(?P<submode>[a-e]\\d+)_(?P<where>near|far)_(?P<tag>[mp]\\d+)_(?P<trial>\\d+)\\.wav$",
+    "groups": [
+      "submode",
+      "where"
+    ],
+    "modes": {
+      "plain": [
+        "q0"
+      ],
+      "cq": [
+        "q0",
+        "q1",
+        "q2",
+        "q3"
+      ]
+    },
+    "crate_modes": {
+      "plain": [
+        "plain"
+      ],
+      "cq": [
+        "plain",
+        "cq"
+      ]
+    },
     "sweep_test": "q65_usecase_sweep",
     "sweep_filter": "q65_uc_u3",
     "sweep_env": {},
@@ -141,16 +448,48 @@
   "q65/u4": {
     "upstream_tag": "v3.3.0-beta13",
     "runner_csv": "q65_u4.csv",
-    "task": "Use case 4: averaging. Sequences of 5 periods of the QSO message `K1ABC JA1ABC -15`, each period with its own noise, 2-12 dB under the single-period threshold (A30, A60, D60, D60 with 4 Hz spread; signal at 1487 / 1500 / 1507 Hz, three sequences each). `jt9 -3 -d 17` (depth 1 + the averaging bit) over the 5 files of a sequence in ONE process, `-c K1ABC -x JA1ABC -g PM95`, Rx 1500, F Tol 20. Rows `k1`..`k5`: the message was decoded in period 1..k. The crate: MultiPeriodRequest over the first k periods, the QSO's AP list, Rx 1500, F Tol 20, `eme_delay` at 60 s as the command line does, the union over k.",
+    "task": "Use case 4, averaging: sequences of 5 periods of one QSO message (own calls / grid / report, frequency, DT 0-2.8 s, spread per sequence; own noise and spread realisation per period), 2-12 dB under the single-period threshold. `jt9 -3 -d 17 -c -x -g` over the 5 files in ONE process. Rows k1..k5: decoded in period 1..k. The crate: MultiPeriodRequest over the first k periods with the sequence's AP list, the union over k.",
     "upstream_bin": "jt9",
-    "upstream_args": ["-3", "-p", "{period}", "-b", "{letter}", "-d", "17", "-f", "1500", "-F", "20", "-c", "K1ABC", "-x", "JA1ABC", "-g", "PM95"],
-    "crate": "q65::MultiPeriodRequest::<P>::new(slots[..k], 12000, nominal, default_search_params()).ap_list(standard_qso_codewords(K1ABC, JA1ABC, PM95)).eme_delay(60 s).rx_freq(1500).ftol(20); defaults of the four crate options (off)",
-    "score": {"msg": "K1ABC JA1ABC -15", "freq": 1500, "freq_tol": 20, "dt_tol": null},
-    "sequence": {"periods": 5},
+    "upstream_args": [
+      "-3",
+      "-p",
+      "{period}",
+      "-b",
+      "{letter}",
+      "-d",
+      "17",
+      "-f",
+      "1500",
+      "-F",
+      "20",
+      "-c",
+      "{mycall}",
+      "-x",
+      "{hiscall}",
+      "-g",
+      "{grid}"
+    ],
+    "crate": "q65::MultiPeriodRequest::<P>::new(slots[..k], ...).ap_list(standard_qso_codewords(my, his, grid)).eme_delay(60 s).rx_freq(1500).ftol(20)",
+    "score": {
+      "truth": true
+    },
+    "truth": true,
     "corpus": "q65_u4_sweep",
-    "file_re": "^q65_u4_(?P<submode>[a-e]\\d+)_(?P<chan>awgn|f[\\d.]+)_(?P<tag>[mp]\\d+)_s(?P<trial>\\d+)_p1\\.wav$",
-    "groups": ["submode", "chan"],
-    "modes": {"k1": [], "k2": [], "k3": [], "k4": [], "k5": []},
+    "file_re": "^q65_u4_(?P<submode>[a-e]\\d+)_(?P<where>near|far)_(?P<tag>[mp]\\d+)_s(?P<trial>\\d+)_p1\\.wav$",
+    "groups": [
+      "submode",
+      "where"
+    ],
+    "modes": {
+      "k1": [],
+      "k2": [],
+      "k3": [],
+      "k4": [],
+      "k5": []
+    },
+    "sequence": {
+      "periods": 5
+    },
     "sweep_test": "q65_averaging_sweep",
     "sweep_filter": "q65_uc_u4",
     "sweep_env": {},
@@ -160,115 +499,113 @@
   "q65/u5": {
     "upstream_tag": "v3.3.0-beta13",
     "runner_csv": "q65_u5.csv",
-    "task": "Use case 5: a crowded band, no Rx frequency (the skimmer). 6 stations at A60, 4 at B60, 2 at D60 in one file (q65sim spaces them), messages `CQ JL1N<AA|BB|..> PM95`. `jt9 -3 -d 1 -f 3500` (nothing is near 3500 Hz, so only the candidate loop decodes); the crate gets no `rx_freq`. A file passes when EVERY station is decoded; unexpected = decodes that are none of them.",
+    "task": "Use case 5, a crowded band, no Rx frequency (the skimmer): the target, the WEAKEST signal, at a random frequency among 1-4 stronger stations (+0..12 dB) at other frequencies, each its own message and DT. `jt9 -3 -d 1 -f 3500` (nothing is near 3500 Hz); the crate gets no rx_freq. A file passes when the target is decoded; the other stations' messages are not unexpected.",
     "upstream_bin": "jt9",
-    "upstream_args": ["-3", "-p", "{period}", "-b", "{letter}", "-d", "1", "-f", "3500", "-F", "20"],
-    "crate": "q65::DecodeRequest::<P>::new(audio, 12000, nominal, default_search_params()).ap_hint(CQ), no rx_freq, depth Fast",
-    "score": {"station_template": "CQ JL1N{pair} PM95"},
+    "upstream_args": [
+      "-3",
+      "-p",
+      "{period}",
+      "-b",
+      "{letter}",
+      "-d",
+      "1",
+      "-f",
+      "3500",
+      "-F",
+      "20"
+    ],
+    "crate": "q65::DecodeRequest::<P>::new(audio, 12000, nominal, default_search_params()).ap_hint(CQ), no rx_freq, depth Fast, eme_delay(60 s)",
+    "score": {
+      "truth": true
+    },
+    "truth": true,
     "corpus": "q65_u5_sweep",
-    "file_re": "^q65_u5_(?P<submode>[a-e]\\d+)_(?P<chan>awgn_n\\d+)_(?P<tag>[mp]\\d+)_(?P<trial>\\d+)\\.wav$",
-    "groups": ["submode", "chan"],
-    "modes": {"plain": ["q0"], "cq": ["q0", "q1", "q2", "q3"]},
-    "crate_modes": {"plain": ["plain"], "cq": ["plain", "cq"]},
+    "file_re": "^q65_u5_(?P<submode>[a-e]\\d+)_(?P<tag>[mp]\\d+)_(?P<trial>\\d+)\\.wav$",
+    "groups": [
+      "submode"
+    ],
+    "modes": {
+      "plain": [
+        "q0"
+      ],
+      "cq": [
+        "q0",
+        "q1",
+        "q2",
+        "q3"
+      ]
+    },
+    "crate_modes": {
+      "plain": [
+        "plain"
+      ],
+      "cq": [
+        "plain",
+        "cq"
+      ]
+    },
     "sweep_test": "q65_usecase_sweep",
     "sweep_filter": "q65_uc_u5",
     "sweep_env": {},
     "sweep_csv_env": "MFSK_Q65_UC_SUMMARY_CSV",
     "sweep_dir_env": "MFSK_Q65_UC_DIR"
   },
-  "q65/t2": {
-    "upstream_tag": "v3.3.0-beta13",
-    "runner_csv": "q65_fading.csv",
-    "task": "q65/t1 over the Doppler-spread corpus (q65_fading_sweep: 5 and 20 Hz on D and E, `FDOP` of scripts/gen_q65_sweep_wavs.sh): the same `jt9 -3` command, the same scoring. Groups are submode and channel (f5, f20).",
+  "q65/u6": {
+    "upstream_tag": "v3.3.0-beta13-maxdrift-eme",
+    "runner_csv": "q65_u6.csv",
+    "task": "Use case 6, drift (microwave EME): a linear drift of -8..+8 Hz/min (`hi` = 4 Hz/min or more), near the Rx frequency (upstream's Max Drift searches nfqso +- ntol). `jt9 -3 -d 1` on the oracle build with MFSK_ORACLE_MAX_DRIFT=10 (symbol-rate bins); the crate: max_drift(10) with the search window narrowed to 1500 +- 20.",
     "upstream_bin": "jt9",
-    "upstream_args": ["-3", "-p", "{period}", "-b", "{letter}", "-d", "1", "-f", "1500", "-F", "20"],
-    "crate": "q65::DecodeRequest::<P>::new(audio, 12000, nominal, default_search_params()).ap_hint(CQ), as q65/t1; the crate's unexpected decodes are counted (plain: without AP, cq: all)",
-    "score": {"msg": "CQ JL1NIE PM95", "freq": 1500, "freq_tol": 4, "dt_tol": null},
-    "corpus": "q65_fading_sweep",
-    "file_re": "^q65_(?P<submode>[a-e]\\d+)_(?P<channel>f\\d+)_(?P<tag>[mp]\\d+)_(?P<trial>\\d+)\\.wav$",
-    "groups": ["submode", "channel"],
-    "modes": {"plain": ["q0"], "cq": ["q0", "q1", "q2", "q3"]},
-    "crate_modes": {"plain": ["plain"], "cq": ["plain", "cq"]},
-    "sweep_test": "q65_sim_sweep", "sweep_filter": "q65_fading_snr_sweep",
-    "sweep_env": {"MFSK_Q65_SWEEP_RX": "1500"},
-    "sweep_csv_env": "MFSK_Q65_FADING_SUMMARY_CSV", "sweep_dir_env": "MFSK_Q65_FADING_DIR"
-  },
-  "jt9/t1": {
-    "runner_csv": "jt9.csv",
-    "task": "Wideband monitoring, 200-3000 Hz, no callsign known. jt9 -9 at depth 3.",
-    "upstream_bin": "jt9",
-    "upstream_args": ["-9", "-p", "60", "-d", "3", "-L", "200", "-H", "3000"],
-    "crate": "jt9::DecodeRequest::new(audio, 12000).params(200-3000 Hz).depth(Jt9Depth::Deep) (tests/jt9_sweep.rs, since #742)",
-    "score": {"msg": "CQ JL1NIE PM95", "freq": 1400, "freq_tol": 5, "dt_tol": null},
-    "corpus": "jt9_sweep",
-    "file_re": "^jt9_(?P<channel>awgn)_(?P<tag>[mp]\\d+)_(?P<trial>\\d+)\\.wav$",
-    "groups": ["channel"],
-    "time_per_cell": 10,
-    "sweep_test": "jt9_sweep", "sweep_filter": "jt9_awgn_snr_sweep",
+    "upstream_args": [
+      "-3",
+      "-p",
+      "{period}",
+      "-b",
+      "{letter}",
+      "-d",
+      "1",
+      "-f",
+      "1500",
+      "-F",
+      "20"
+    ],
+    "upstream_env": {
+      "MFSK_ORACLE_MAX_DRIFT": "10"
+    },
+    "crate": "q65::DecodeRequest::<P>::new(audio, 12000, nominal, default_search_params()).ap_hint(CQ).max_drift(10).rx_freq(1500).ftol(20), freq window 1480..1520",
+    "score": {
+      "truth": true
+    },
+    "truth": true,
+    "corpus": "q65_u6_sweep",
+    "file_re": "^q65_u6_(?P<submode>[a-e]\\d+)_(?P<where>lo|hi)_(?P<tag>[mp]\\d+)_(?P<trial>\\d+)\\.wav$",
+    "groups": [
+      "submode",
+      "where"
+    ],
+    "modes": {
+      "plain": [
+        "q0"
+      ],
+      "cq": [
+        "q0",
+        "q1",
+        "q2",
+        "q3"
+      ]
+    },
+    "crate_modes": {
+      "plain": [
+        "plain"
+      ],
+      "cq": [
+        "plain",
+        "cq"
+      ]
+    },
+    "sweep_test": "q65_usecase_sweep",
+    "sweep_filter": "q65_uc_u6",
     "sweep_env": {},
-    "sweep_csv_env": "MFSK_JT9_SWEEP_SUMMARY_CSV", "sweep_dir_env": "MFSK_JT9_SWEEP_DIR"
-  },
-  "jt65/t1": {
-    "runner_csv": "jt65_chase.csv",
-    "task": "Wideband monitoring, 200-3000 Hz, no callsign known. jt9 -6 (JT65A) at depth 3, whose soft-decision decoder the crate's Chase path is the counterpart of.",
-    "upstream_bin": "jt9",
-    "upstream_args": ["-6", "-p", "60", "-b", "A", "-d", "3", "-L", "200", "-H", "3000"],
-    "crate": "jt65::DecodeRequest::new(audio, 12000).chase(..) (jt65_chase_awgn_snr_sweep)",
-    "score": {"msg": "CQ JL1NIE PM95", "freq": 1500, "freq_tol": 5, "dt_tol": null},
-    "corpus": "jt65_sweep",
-    "file_re": "^jt65_(?P<channel>awgn)_(?P<tag>[mp]\\d+)_(?P<trial>\\d+)\\.wav$",
-    "groups": ["channel"],
-    "time_per_cell": 10,
-    "sweep_test": "jt65_sweep", "sweep_filter": "jt65_chase_awgn_snr_sweep",
-    "sweep_env": {},
-    "sweep_csv_env": "MFSK_JT65_CHASE_SWEEP_SUMMARY_CSV", "sweep_dir_env": "MFSK_JT65_SWEEP_DIR"
-  },
-  "wspr/t1": {
-    "runner_csv": "wspr.csv",
-    "task": "Wideband monitoring of one WSPR slot, no callsign known. wsprd at its defaults.",
-    "upstream_bin": "wsprd",
-    "upstream_args": [],
-    "crate": "wspr::DecodeRequest::new(audio, 12000) (the library default, wsprd-faithful)",
-    "score": {"msg": "JL1NIE PM95 37", "freq": 1500, "freq_tol": 4, "dt_tol": null, "format": "wsprd"},
-    "corpus": "wspr_sweep",
-    "file_re": "^wspr_(?P<channel>awgn)_(?P<tag>[mp]\\d+)_(?P<trial>\\d+)\\.wav$",
-    "groups": ["channel"],
-    "time_per_cell": 10,
-    "sweep_test": "wspr_sweep", "sweep_filter": "wspr_awgn_snr_sweep",
-    "sweep_env": {},
-    "sweep_csv_env": "MFSK_WSPR_SWEEP_SUMMARY_CSV", "sweep_dir_env": "MFSK_WSPR_SWEEP_DIR"
-  },
-  "fst4w/t1": {
-    "runner_csv": "fst4w.csv",
-    "task": "FST4W with no known calls, as the GUI runs it: the Rx frequency 1500 Hz and a 100 Hz tolerance, ndepth 3 (Keff 66, then Keff 50 against an empty known-call list), no AP. Defined on both sides: fst4_decode with iwspr=1 against Decoder::<Fst4wN> with rx_freq_hz 1500, tol_hz 100, Depth::Deep. Upstream is v3.3.0-beta1: rc1's Keff 50 matched blank list entries.",
-    "upstream_bin": "jt9",
-    "upstream_path": "target/upstream/build-v3.3.0-beta1/jt9",
-    "upstream_tag": "v3.3.0-beta1",
-    "upstream_args": ["-W", "-p", "{mode}", "-d", "3", "-f", "1500", "-F", "100"],
-    "crate": "Decoder::<Fst4w120/300>::new(DecodeParams::for_band((1400, 1600)).rx_freq(1500).tol(100)), Depth::Deep",
-    "score": {"msg": "JL1NIE PM95 37", "freq": 1500, "freq_tol": 5, "dt_tol": 0.6},
-    "corpus": "fst4w_sweep",
-    "file_re": "^fst4w_(?P<mode>\\d+)_(?P<channel>awgn|ccir_\\w+?)_(?P<tag>[mp]\\d+)_(?P<trial>\\d+)\\.wav$",
-    "groups": ["mode", "channel"],
-    "time_per_cell": 1,
-    "sweep_test": "fst4w_sweep", "sweep_filter": "fst4w_snr_sweep",
-    "sweep_env": {},
-    "sweep_csv_env": "MFSK_FST4W_SWEEP_CSV", "sweep_dir_env": "MFSK_FST4W_SWEEP_DIR"
-  },
-  "jtty/t1": {
-    "runner_csv": "jtty.csv",
-    "task": "The rjtty command-line decode of one recording: Rx channel 1500 Hz ± 50 Hz plus the fixed side channels over 200-2800 Hz, smin 4.6 dB. That is Params::default(), and upstream's own defaults.",
-    "upstream_bin": "rjtty",
-    "upstream_path": "target/jttysim/build/rjtty",
-    "upstream_args": ["4.6", "0", "384", "1500", "50"],
-    "crate": "jtty::rx::Receiver::new().scan(audio, &Params::default())",
-    "score": {"msg": "CQ K1ABC CQ", "freq": null, "freq_tol": null, "dt_tol": null, "format": "rjtty", "count_frames": true},
-    "corpus": "jtty_sweep",
-    "file_re": "^jtty_(?P<channel>awgn|mid_moderate)_(?P<tag>[mp]\\d+)_(?P<trial>\\d+)\\.wav$",
-    "groups": ["channel"],
-    "time_per_cell": 10,
-    "sweep_test": "jtty_sweep", "sweep_filter": "jtty_snr_sweep",
-    "sweep_env": {},
-    "sweep_csv_env": "MFSK_JTTY_SWEEP_CSV", "sweep_dir_env": "MFSK_JTTY_SWEEP_DIR"
+    "sweep_csv_env": "MFSK_Q65_UC_SUMMARY_CSV",
+    "sweep_dir_env": "MFSK_Q65_UC_DIR"
   }
 }
