@@ -165,7 +165,23 @@ fn score(task: Task, mode: Mode, audio: &[i16], stations: &[Truth]) -> Vec<(bool
     } else {
         p.station("K1ABC", "")
     };
-    let out = AnyDecoder::new(mode, p).decode(&SlotInput::i16(audio));
+    let mut dec = AnyDecoder::new(mode, p);
+    // Diagnostic overrides of the JT65 coarse search (env, unset = the crate's defaults).
+    if let mfsk_core::decoder::AnyExtras::Jt65(e) = dec.extras_mut() {
+        if let Some(v) = std::env::var("MFSK_UC_JT65_MAXCAND")
+            .ok()
+            .and_then(|v| v.parse().ok())
+        {
+            e.search.max_candidates = Some(v);
+        }
+        if let Some(v) = std::env::var("MFSK_UC_JT65_THRESH")
+            .ok()
+            .and_then(|v| v.parse().ok())
+        {
+            e.search.score_threshold = Some(v);
+        }
+    }
+    let out = dec.decode(&SlotInput::i16(audio));
     let known: Vec<&str> = stations.iter().map(|s| s.msg.as_str()).collect();
     let extra = {
         let mut seen: Vec<&str> = Vec::new();
@@ -176,8 +192,19 @@ fn score(task: Task, mode: Mode, audio: &[i16], stations: &[Truth]) -> Vec<(bool
             }
         }
         if !seen.is_empty() {
+            let at: Vec<String> = out
+                .rows
+                .iter()
+                .filter(|r| !known.contains(&r.decoded.text.as_str()))
+                .map(|r| {
+                    format!(
+                        "{} @{:.1}Hz dt{:.2} snr{:.0}",
+                        r.decoded.text, r.decoded.freq_hz, r.decoded.dt_sec, r.decoded.snr_db
+                    )
+                })
+                .collect();
             eprintln!(
-                "unexpected decodes {seen:?} (truth {known:?}, f {} Hz, snr {})",
+                "unexpected decodes {at:?} (truth {known:?}, f {} Hz, snr {})",
                 first.freq_hz, first.snr_db
             );
         }
