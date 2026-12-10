@@ -276,6 +276,8 @@ for k in "${want[@]}"; do
         ;;
       jt9_sweep:) export MFSK_JT9_SWEEP_SUMMARY_CSV="$CSV_DIR/jt9.csv" ;;
       q65_sim_sweep:)
+        # The Rx frequency `jt9 -f 1500 -F 20` is given (tasks q65/t1, q65/t2; `sweep-baseline.json` is this run's).
+        export MFSK_Q65_SWEEP_RX="${MFSK_Q65_SWEEP_RX:-1500}"
         export MFSK_Q65_SWEEP_SUMMARY_CSV="$CSV_DIR/q65.csv"
         export MFSK_Q65_FADING_SUMMARY_CSV="$CSV_DIR/q65_fading.csv"
         ;;
