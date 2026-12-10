@@ -1,0 +1,3 @@
+# simulator-generated use-case corpus -- regenerate with scripts/gen_usecase_wavs.py ft4/u1
+*.wav
+truth.tsv
