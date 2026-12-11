@@ -467,11 +467,11 @@ static bool on_budget(void* user) {
 ///   extras ints:    max_cand, osd, strictness, strategy, sic_rounds, eq_mode,
 ///                   message_filter, a7, has_ap_hint, nb_percent,
 ///                   nb_sweep_step, max_cycles_per_bit, chase_trials, pileup,
-///                   max_drift, fading_model
+///                   max_drift, fading_model, q65_options
 ///   extras strings: ap_call1, ap_call2, ap_grid, ap_report (null is empty)
 enum {
     kPF = 5, kPI = 5, kPS = 4,
-    kEF = 7, kEI = 16, kES = 4,
+    kEF = 7, kEI = 17, kES = 4,
 };
 
 static bool shape_ok(JNIEnv* env, jfloatArray fa, jintArray ia, jobjectArray sa,
@@ -598,6 +598,7 @@ static bool read_extras(JNIEnv* env, jfloatArray fa, jintArray ia, jobjectArray 
     e->pileup = (uint32_t)v[13];
     e->max_drift = (uint32_t)v[14];
     e->fading_model = (uint32_t)v[15];
+    e->q65_options = (uint32_t)v[16];
 
     char* const dst[kES] = { e->ap_call1, e->ap_call2, e->ap_grid, e->ap_report };
     const size_t cap[kES] = { sizeof e->ap_call1, sizeof e->ap_call2,
@@ -615,7 +616,7 @@ static bool write_extras(JNIEnv* env, const MfskExtras* e,
         (jint)e->sic_rounds, (jint)e->eq_mode, (jint)e->message_filter, (jint)e->a7,
         (jint)e->has_ap_hint, (jint)e->nb_percent, (jint)e->nb_sweep_step,
         (jint)e->max_cycles_per_bit, (jint)e->chase_trials, (jint)e->pileup,
-        (jint)e->max_drift, (jint)e->fading_model,
+        (jint)e->max_drift, (jint)e->fading_model, (jint)e->q65_options,
     };
     (*env)->SetFloatArrayRegion(env, fa, 0, kEF, f);
     (*env)->SetIntArrayRegion(env, ia, 0, kEI, v);

@@ -62,6 +62,47 @@ FEATURES="${MFSK_SWEEP_FEATURES:-full,internal-testing}"
 # Entries as "bin" run every #[ignore]d fn in that file. Entries as
 # "bin:fn" run only that one fn (cargo test's positional name filter).
 # The `:fn` form picks one fn of a binary that holds several, e.g. `usecase_sweep:uc_ft4_u1`.
+declare -A SUITES=(
+  [ft8]="ft8_sweep:ft8_snr_sweep ft8_no_nsym3_sweep"
+  # ft8_itu: the same sweep over the ITU fast-fading corpus (ft8_itu_sweep/,
+  # made with a WSJT-X >= 3.0 ft8sim by `FT8_CHANNEL_SET=itu
+  # scripts/gen_ft8_sweep_wavs.sh`). Its own CSV, `ft8_itu.csv`; groups are
+  # `ft8_itu/itu_<lat><cond>` and are deliberately not `ccir_*`: see the
+  # comment in gen_ft8_sweep_wavs.sh for why the two sets are not the same
+  # channel. Override the directory with MFSK_FT8_ITU_SWEEP_DIR.
+  [ft8_itu]="ft8_sweep:ft8_snr_sweep"
+  # ft8_itu_ap: the same corpus with ApMode::Full (MFSK_FT8_SWEEP_AP=full), CSV
+  # `ft8_itu_ap.csv`, groups `ft8_itu_ap/itu_<lat><cond>`. ft8_itu is AP off,
+  # the sweep's own configuration; this one tracks what the blind-CQ rung is
+  # worth and whether it lets phantoms through, which ft8_itu cannot see (#665).
+  [ft8_itu_ap]="ft8_sweep:ft8_snr_sweep"
+  # ft8_busy: several signals per file, DT scattered, plus noise-only files
+  # (busy_sweep corpus, `scripts/gen_ft8_busy_wavs.py`). It has no SNR ladder to
+  # interpolate, so it writes the aggregate CSV shape (`...,trial,truth,hits,extra`):
+  # sweep-regression-check.py compares total recall and total unexpected
+  # decodes per (set, strategy). Both `single` and `sic_early` run inside the test.
+  [ft8_busy]="ft8_busy_sweep:ft8_busy_sweep"
+  # ft4, fst4, fst4w, wspr, jt65, jt9: the use cases (2026-12-11), each against `jt9` / `wsprd` v3.3.0-beta13 under the same
+  # conditions (scripts/upstream_tasks.json <proto>/u1, u2; corpora: scripts/gen_usecase_wavs.py <proto>/<u>, one pattern per
+  # file, `truth.tsv`); a task whose corpus is not here is skipped by its test. FST4(W) 900 and 1800 s have no corpus (tens of MB a file).
+  [ft4]="usecase_sweep:uc_ft4_u1 usecase_sweep:uc_ft4_u2"
+  [fst4]="usecase_sweep:uc_fst4_u1 usecase_sweep:uc_fst4_u2"
+  [fst4w]="usecase_sweep:uc_fst4w_u1 usecase_sweep:uc_fst4w_u2"
+  [wspr]="usecase_sweep:uc_wspr_u1 usecase_sweep:uc_wspr_u2"
+  [jt65]="usecase_sweep:uc_jt65_u1 usecase_sweep:uc_jt65_u2"
+  [jt9]="usecase_sweep:uc_jt9_u1 usecase_sweep:uc_jt9_u2"
+  # q65: the use cases (#796), each against `jt9` b13 under the same conditions (scripts/upstream_tasks.json q65/u1..u6; corpora:
+  # scripts/gen_q65_usecase_wavs.py <u>); a task whose corpus is not here is skipped by its test.
+  [q65]="q65_usecase_sweep:q65_uc_u1 q65_usecase_sweep:q65_uc_u2 q65_usecase_sweep:q65_uc_u3 q65_averaging_sweep:q65_uc_u4 q65_usecase_sweep:q65_uc_u5 q65_usecase_sweep:q65_uc_u6 q65_snr_sweep q65_ap_sweep"
+  [msk144]="msk144_snr_sweep"
+  # jtty: the JTTY receiver on the generated corpus, groups `jtty/<channel>`
+  # (recall crossing + unexpected decodes per cell; `scripts/gen_jtty_sweep_wavs.sh`).
+  [jtty]="jtty_sweep:jtty_snr_sweep"
+  [uvpacket]="uvpacket_per_modes_sweep uvpacket_snr_calibration"
+  [fec]="ldpc_min_sum"
+  [bench]="bench_qso3_busy_timing"
+)
+
 want=("$@")
 [ ${#want[@]} -eq 0 ] && want=("${!SUITES[@]}")
 

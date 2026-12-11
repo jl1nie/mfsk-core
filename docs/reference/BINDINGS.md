@@ -1172,7 +1172,8 @@ the `flags`, `ap` an `MfskApMode`, `contest` an `MfskContest`. Among the
 extras, `strategy` is `MfskStrategy.SinglePass`, `.SicRounds(n)` or
 `.SicEarly`, `strictness` an `MfskStrictness`, `noiseBlanker` is
 `MfskNoiseBlanker.Percent(n)` or `.Sweep(step, toleranceHz)` (FST4), and
-`fading = MfskQ65Fading(b90Ts)` with `pileup` and `maxDrift` are Q65's. As at
+`fading = MfskQ65Fading(b90Ts)` with `pileup` and `maxDrift` are Q65's, and so is `q65Options` (bits of `MfskQ65Option`:
+the crate's own additions to `q65_dec0`'s flow, none of them WSJT-X's; 0 is WSJT-X's flow; Swift: `Extras.Q65Options`). As at
 the C level, an option the mode does not have **fails when the extras are
 applied** — `MfskDecoder.open` or `setExtras` — with an
 `MfskUnsupportedException` naming the field, rather than being dropped; a
