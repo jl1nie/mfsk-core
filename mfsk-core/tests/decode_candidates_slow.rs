@@ -67,8 +67,10 @@ fn jt9_counts_the_bins_the_band_pass_may_try() {
     assert!(fast > 6, "more bins pass than decode: {fast}");
 }
 
-/// JT65 counts pass 1's list, capped at `min(max_candidates, 50)` (`jt65/mod.rs`, `jt65_decode.f90:323`),
-/// and a later pass cannot change it: the same at `Normal` (2 passes) and `Deep` (4).
+/// JT65 counts pass 1's list: `sync65`'s local maxima over frequency, the first `min(max_candidates, 50)` of them
+/// (`jt65/sync65.rs`, `jt65_decode.f90:176,323`), and a later pass cannot change it: the same at `Normal` (2 passes)
+/// and `Deep` (4). The default is the 50 of upstream, so the five-signal file reports what it has (not a cap of 8, as
+/// the old search always filled).
 #[test]
 fn jt65_counts_pass_ones_capped_list() {
     let Some(a) = common::load_wav_f32_opt(asset_path!("golden/jt65/jt65a_5sig_m18.wav")) else {
@@ -81,9 +83,18 @@ fn jt65_counts_pass_ones_capped_list() {
         d.decode(&SlotInput::f32(&a)).candidates
     };
     for depth in [Depth::Normal, Depth::Deep] {
-        assert_eq!(count(depth, None), Some(8), "{depth:?}: the default cap");
+        let all = count(depth, Some(50)).expect("a count");
+        assert!(
+            (5..=50).contains(&all),
+            "{depth:?}: five signals, found {all}"
+        );
+        assert_eq!(
+            count(depth, None),
+            Some(all),
+            "{depth:?}: the default cap is 50"
+        );
         assert_eq!(count(depth, Some(3)), Some(3), "{depth:?}");
-        assert_eq!(count(depth, Some(20)), Some(20), "{depth:?}");
+        assert_eq!(count(depth, Some(20)), Some(all.min(20)), "{depth:?}");
     }
 }
 

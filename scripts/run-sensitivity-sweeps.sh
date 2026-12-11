@@ -94,15 +94,15 @@ declare -A SUITES=(
   # sweep-regression-check.py compares total recall and total unexpected
   # decodes per (set, strategy). Both `single` and `sic_early` run inside the test.
   [ft8_busy]="ft8_busy_sweep:ft8_busy_sweep"
-  [ft4]="ft4_sweep:ft4_snr_sweep ft4_snr_sweep ft4_diag_low_snr ft4_timing_budget"
-  [fst4]="fst4_sweep:fst4_snr_sweep fst4_sim_roundtrip"
-  # fst4w: FST4W-120 and -300 over the `fst4w_sweep` corpus (gen_fst4w_sweep_wavs.sh,
-  # fst4sim's W=T). Groups `fst4w/<period>/<channel>`. 900 and 1800 s have no corpus
-  # (tens of GB), and no narrowing: the grid is short.
-  [fst4w]="fst4w_sweep:fst4w_snr_sweep"
-  [wspr]="wspr_sweep"
-  [jt65]="jt65_sweep"
-  [jt9]="jt9_sweep"
+  # ft4, fst4, fst4w, wspr, jt65, jt9: the use cases (2026-12-11), each against `jt9` / `wsprd` v3.3.0-beta13 under the same
+  # conditions (scripts/upstream_tasks.json <proto>/u1, u2; corpora: scripts/gen_usecase_wavs.py <proto>/<u>, one pattern per
+  # file, `truth.tsv`); a task whose corpus is not here is skipped by its test. FST4(W) 900 and 1800 s have no corpus (tens of MB a file).
+  [ft4]="usecase_sweep:uc_ft4_u1 usecase_sweep:uc_ft4_u2"
+  [fst4]="usecase_sweep:uc_fst4_u1 usecase_sweep:uc_fst4_u2"
+  [fst4w]="usecase_sweep:uc_fst4w_u1 usecase_sweep:uc_fst4w_u2"
+  [wspr]="usecase_sweep:uc_wspr_u1 usecase_sweep:uc_wspr_u2"
+  [jt65]="usecase_sweep:uc_jt65_u1 usecase_sweep:uc_jt65_u2"
+  [jt9]="usecase_sweep:uc_jt9_u1 usecase_sweep:uc_jt9_u2"
   # q65: the use cases (#796), each against `jt9` b13 under the same conditions (scripts/upstream_tasks.json q65/u1..u6; corpora:
   # scripts/gen_q65_usecase_wavs.py <u>); a task whose corpus is not here is skipped by its test.
   [q65]="q65_usecase_sweep:q65_uc_u1 q65_usecase_sweep:q65_uc_u2 q65_usecase_sweep:q65_uc_u3 q65_averaging_sweep:q65_uc_u4 q65_usecase_sweep:q65_uc_u5 q65_usecase_sweep:q65_uc_u6 q65_snr_sweep q65_ap_sweep"
@@ -121,8 +121,8 @@ want=("$@")
 # Corpora these need, so a missing one is reported up front rather
 # than as a wall of silent skips.
 declare -A CORPUS=(
-  [ft8]=ft8_sweep [ft8_itu]=ft8_itu_sweep [ft8_itu_ap]=ft8_itu_sweep [ft8_busy]=ft8_busy_sweep [ft4]=ft4_sweep [fst4]=fst4_sweep [fst4w]=fst4w_sweep [wspr]=wspr_sweep
-  [jt65]=jt65_sweep [jt9]=jt9_sweep [jtty]=jtty_sweep [q65]=q65_u1_sweep [bench]=fst4_sweep
+  [ft8]=ft8_sweep [ft8_itu]=ft8_itu_sweep [ft8_itu_ap]=ft8_itu_sweep [ft8_busy]=ft8_busy_sweep [ft4]=ft4_u1_sweep [fst4]=fst4_u1_sweep [fst4w]=fst4w_u1_sweep [wspr]=wspr_u1_sweep
+  [jt65]=jt65_u1_sweep [jt9]=jt9_u1_sweep [jtty]=jtty_sweep [q65]=q65_u1_sweep [bench]=fst4_sweep
 )
 
 echo "== tier C sensitivity sweeps =="
@@ -160,6 +160,8 @@ source "$REPO_ROOT/scripts/lib/corpus-stamp.sh"
 declare -A CORPUS_RNG=(
   [ft8_sweep]=seeded [ft8_itu_sweep]=seeded [ft8_busy_sweep]=seeded [ft4_sweep]=seeded
   [wspr_sweep]=seeded [jt65_sweep]=seeded [jt9_sweep]=seeded
+  [ft4_u1_sweep]=deterministic [ft4_u2_sweep]=deterministic [fst4_u1_sweep]=deterministic [fst4_u2_sweep]=deterministic [fst4w_u1_sweep]=deterministic [fst4w_u2_sweep]=deterministic
+  [wspr_u1_sweep]=deterministic [wspr_u2_sweep]=deterministic [jt65_u1_sweep]=deterministic [jt65_u2_sweep]=deterministic [jt9_u1_sweep]=deterministic [jt9_u2_sweep]=deterministic
   [fst4_sweep]=deterministic [fst4w_sweep]=deterministic [q65_u1_sweep]=deterministic [q65_u2_sweep]=deterministic [q65_u3_sweep]=deterministic [q65_u4_sweep]=deterministic [q65_u5_sweep]=deterministic [q65_u6_sweep]=deterministic [jtty_sweep]=deterministic
 )
 stale=()
@@ -257,7 +259,7 @@ for k in "${want[@]}"; do
           MFSK_FT8_SWEEP_CSV MFSK_FT4_SWEEP_CSV MFSK_FST4_SWEEP_CSV MFSK_FST4W_SWEEP_CSV \
           MFSK_WSPR_SWEEP_SUMMARY_CSV MFSK_JT65_SWEEP_SUMMARY_CSV \
           MFSK_JT65_CHASE_SWEEP_SUMMARY_CSV MFSK_JT9_SWEEP_SUMMARY_CSV \
-          MFSK_Q65_UC_SUMMARY_CSV MFSK_MSK144_SWEEP_SUMMARY_CSV MFSK_JTTY_SWEEP_CSV
+          MFSK_Q65_UC_SUMMARY_CSV MFSK_USECASE_SUMMARY_CSV MFSK_MSK144_SWEEP_SUMMARY_CSV MFSK_JTTY_SWEEP_CSV
     # FT8, FT4 and FST4 sweep as their upstream-baseline task T1
     # (scripts/upstream_tasks.json), so one sweep serves both checks below:
     # against this crate's past and against upstream. ft8_itu and ft8_busy
@@ -268,15 +270,7 @@ for k in "${want[@]}"; do
         export MFSK_FT8_SWEEP_CSV="$CSV_DIR/ft8.csv"
         [ "$k" = ft8 ] && export MFSK_FT8_SWEEP_TASK=t1
         ;;
-      ft4_sweep:ft4_snr_sweep) export MFSK_FT4_SWEEP_CSV="$CSV_DIR/ft4.csv" MFSK_FT4_SWEEP_TASK=t1 ;;
-      fst4_sweep:fst4_snr_sweep) export MFSK_FST4_SWEEP_CSV="$CSV_DIR/fst4.csv" MFSK_FST4_SWEEP_TASK=t1 ;;
-      fst4w_sweep:fst4w_snr_sweep) export MFSK_FST4W_SWEEP_CSV="$CSV_DIR/fst4w.csv" ;;
-      wspr_sweep:) export MFSK_WSPR_SWEEP_SUMMARY_CSV="$CSV_DIR/wspr.csv" ;;
-      jt65_sweep:)
-        export MFSK_JT65_SWEEP_SUMMARY_CSV="$CSV_DIR/jt65.csv"
-        export MFSK_JT65_CHASE_SWEEP_SUMMARY_CSV="$CSV_DIR/jt65_chase.csv"
-        ;;
-      jt9_sweep:) export MFSK_JT9_SWEEP_SUMMARY_CSV="$CSV_DIR/jt9.csv" ;;
+      usecase_sweep:uc_*) export MFSK_USECASE_SUMMARY_CSV="$CSV_DIR/${filt#uc_}.csv" ;;
       q65_usecase_sweep:q65_uc_*|q65_averaging_sweep:q65_uc_u4) export MFSK_Q65_UC_SUMMARY_CSV="$CSV_DIR/q65_${filt#q65_uc_}.csv" ;;
       msk144_snr_sweep:) export MFSK_MSK144_SWEEP_SUMMARY_CSV="$CSV_DIR/msk144.csv" ;;
       jtty_sweep:jtty_snr_sweep) export MFSK_JTTY_SWEEP_CSV="$CSV_DIR/jtty.csv" ;;

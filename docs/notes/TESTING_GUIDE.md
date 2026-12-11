@@ -45,7 +45,7 @@ cargo test -p mfsk-core --features full,internal-testing --release -- --ignored
 
 `--ignored` with no `--test` scope runs *every* `#[ignore]`d function
 in the crate, which includes the tier-C sensitivity sweeps
-(`fst4_sweep`, `ft8_sweep`, `jt9_sweep`, `jt65_sweep`, `wspr_sweep`,
+(`fst4_sweep`, `ft8_sweep`, `jt9_sweep`, `jt65_sweep`, `wspr_sweep`, `usecase_sweep`,
 `q65_*_sweep`, …). Those are the ones that consume the ~17 GB
 generated corpora under `embedded-poc/assets/*_sweep/`. **On CI they
 silently skip** — the corpora aren't there, and most of those

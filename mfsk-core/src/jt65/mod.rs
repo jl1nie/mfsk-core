@@ -129,6 +129,8 @@ pub mod rx;
 pub mod search;
 #[cfg(any(feature = "fft-rustfft", feature = "fft-extern"))]
 mod subtract;
+#[cfg(any(feature = "fft-rustfft", feature = "fft-extern"))]
+mod sync65;
 pub mod sync_pattern;
 pub mod tx;
 
@@ -356,12 +358,21 @@ fn decode_scan_inner(
 ) -> Vec<Jt65Result> {
     use crate::engine::ModulationParams;
     let nsps = (sample_rate as f32 * <Jt65 as ModulationParams>::SYMBOL_DT).round() as usize;
-    let padding = pad_for_early_frames(
-        audio,
-        sample_rate,
-        nominal_start_sample,
-        params.time_tolerance_early_sec,
-    );
+    // At 12 kHz the candidates are `sync65`'s (#798), whose lags reach 2.97 s before
+    // the period starts; the padding is what keeps those starts unsigned.
+    let use_sync65 = sample_rate == 12_000;
+    let padding = if use_sync65 {
+        let mut padded = vec![0.0f32; sync65::MAX_EARLY_SAMPLES];
+        padded.extend_from_slice(audio);
+        Some((padded, sync65::MAX_EARLY_SAMPLES))
+    } else {
+        pad_for_early_frames(
+            audio,
+            sample_rate,
+            nominal_start_sample,
+            params.time_tolerance_early_sec,
+        )
+    };
     let (audio, pad) = match &padding {
         Some((buf, pad)) => (buf.as_slice(), *pad),
         None => (audio, 0),
@@ -375,21 +386,43 @@ fn decode_scan_inner(
         if gate.exhausted() {
             break;
         }
-        let work: &[f32] = residue.as_deref().unwrap_or(audio);
+        let pass_audio: &[f32] = residue.as_deref().unwrap_or(audio);
         let mut pass_params = *params;
         if npass > 1 {
             pass_params.max_candidates = params.max_candidates.min(50 / usize::from(ipass));
         }
-        let cands = search::coarse_search(work, sample_rate, nominal_start_sample, &pass_params);
+        let cands = if use_sync65 {
+            // `jt65_decode.f90:134-150`: `thresh0` 2.5, 2.0, 2.0, 2.0 and the robust
+            // correlation on the last of four passes; a single pass is `thresh0 = 2.0`.
+            let thresh0 = if npass == 1 || ipass > 1 { 2.0 } else { 2.5 };
+            let nrobust = npass > 1 && ipass == 4;
+            let period = &pass_audio[pad..];
+            let period = &period[..period.len().min(52 * 12_000)];
+            sync65::sync65(
+                period,
+                params.freq_min_hz,
+                params.freq_max_hz,
+                thresh0,
+                nrobust,
+                params.max_candidates.min(50 / usize::from(ipass)),
+                pad,
+            )
+        } else {
+            pass_params.max_candidates = pass_params.max_candidates.min(8);
+            search::coarse_search(pass_audio, sample_rate, nominal_start_sample, &pass_params)
+        };
         // Pass 1's list: the first search of the call (`ncand`, `jt65_decode.f90:323`).
         gate.note_candidates(cands.len());
-        let subtract_after = npass > 1 && ipass < 4;
-        let mut found: Vec<(f32, usize, [u8; 12])> = Vec::new();
+        let subtract_now = npass > 1 && ipass < 4;
         for c in cands {
             // The caller's budget, once per candidate before it is tried.
             if !gate.proceed() {
                 break;
             }
+            // Each decode is subtracted at once (`jt65_decode.f90:455-458`), so the
+            // candidates after it search the residue: the side lobes of a strong frame
+            // find nothing left to decode.
+            let work: &[f32] = residue.as_deref().unwrap_or(audio);
             let decoded = match chase {
                 Some(p) => {
                     chase::decode_at_with_chase(work, sample_rate, c.start_sample, c.freq_hz, p)
@@ -433,6 +466,10 @@ fn decode_scan_inner(
             if msg.is_jt65_suppressed() {
                 continue;
             }
+            // Upstream subtracts before its repeat check, a repeat included. A hint decode
+            // (`nft = 2`) subtracts nothing.
+            let subtract_this =
+                (!from_hint && subtract_now).then_some((c.freq_hz, c.start_sample, info));
             let dup = scan_dedup_match_cross(
                 &seen,
                 &(msg.clone(), c.freq_hz, c.start_sample as i64),
@@ -476,15 +513,10 @@ fn decode_scan_inner(
                     cb(&result);
                 }
                 seen.push(result);
-                if !from_hint {
-                    found.push((c.freq_hz, c.start_sample, info));
-                }
             }
-        }
-        if subtract_after && let Some(res) = residue.as_mut() {
-            for (freq, start, info) in &found {
-                let tones = tx::encode_channel_symbols(info);
-                subtract::subtract65(res, *start, *freq, &tones, subtract::WSJTX);
+            if let (Some((freq, start, info)), Some(res)) = (subtract_this, residue.as_mut()) {
+                let tones = tx::encode_channel_symbols(&info);
+                subtract::subtract65(res, start, freq, &tones, subtract::WSJTX);
             }
         }
     }
@@ -584,6 +616,24 @@ mod tests {
         ));
     }
 
+    /// `slot` plus unit-variance Gaussian noise scaled by `sigma` (xorshift32 +
+    /// Box-Muller). `sync65` flattens the spectrum against percentiles of the
+    /// slot, as upstream does, so a noise-free buffer has nothing to be flat
+    /// against and finds no candidate there either.
+    fn with_noise(mut slot: Vec<f32>, sigma: f32) -> Vec<f32> {
+        let mut state = 0x9E37_79B9u32;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            (state as f32 + 1.0) / (u32::MAX as f32 + 2.0)
+        };
+        for v in slot.iter_mut() {
+            *v += sigma * (-2.0 * next().ln()).sqrt() * (core::f32::consts::TAU * next()).cos();
+        }
+        slot
+    }
+
     /// `DecodeRequest::on_result` callback — synthetic
     /// round-trip verification, matching this module's own existing
     /// synth-test convention (no real-sample WSJT-X recording is
@@ -599,8 +649,9 @@ mod tests {
         let audio = synthesize_standard("CQ", "JL1NIE", "PM95", 12_000, freq, 0.3).expect("synth");
         // Drop the signal 1 s into a zeroed slot so the scan must
         // actually search rather than decode at (start_sample=0).
-        let mut slot = vec![0.0f32; 12_000 + audio.len()];
+        let mut slot = vec![0.0f32; 12_000 + audio.len() + 12_000];
         slot[12_000..12_000 + audio.len()].copy_from_slice(&audio);
+        let slot = with_noise(slot, 0.5);
 
         let streamed_acc: Mutex<Vec<Jt72Message>> = Mutex::new(Vec::new());
         let on_result = |r: &Jt65Result| streamed_acc.lock().unwrap().push(r.message.clone());
@@ -635,8 +686,9 @@ mod tests {
     fn chase_scan_finds_signal_via_search() {
         let freq = 1500.0;
         let audio = synthesize_standard("CQ", "JL1NIE", "PM95", 12_000, freq, 0.3).expect("synth");
-        let mut slot = vec![0.0f32; 12_000 + audio.len()];
+        let mut slot = vec![0.0f32; 12_000 + audio.len() + 12_000];
         slot[12_000..12_000 + audio.len()].copy_from_slice(&audio);
+        let slot = with_noise(slot, 0.5);
 
         let results = DecodeRequest::new(&slot, 12_000)
             .chase(chase::ChaseParams::default())

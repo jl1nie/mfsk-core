@@ -229,6 +229,12 @@ to WAVs that carry no stamp or another seed.
 | `jt9_sweep` | `scripts/gen_jt9_sweep_wavs.sh <jt9sim>` | 300 | 372 M |
 | `jt65_sweep` | `scripts/build_jt65sim.sh; scripts/gen_jt65_sweep_wavs.sh target/jt65sim/jt65sim` | 300 | 372 M |
 | `q65_u1_sweep` .. `q65_u6_sweep` | `scripts/gen_q65_usecase_wavs.py <u1..u6>` (numpy noise per file, `q65sim` of b13 for the signal; `truth.tsv` names what each file holds) | 816 + 540 + 288 + 810 (162 sequences x 5) + 252 + 294 | 4.2 G |
+| `fst4_u1_sweep`, `fst4_u2_sweep` | `scripts/gen_usecase_wavs.py fst4/u1` (`fst4/u2`); `scripts/build_sims_b13.sh` first (`fst4sim` of b13; numpy noise per file) | 1536 + 72 | 3.0G |
+| `fst4w_u1_sweep`, `fst4w_u2_sweep` | `scripts/gen_usecase_wavs.py fst4w/u1` (`fst4w/u2`) | 384 + 72 | 2.2G |
+| `jt65_u1_sweep`, `jt65_u2_sweep` | `scripts/gen_usecase_wavs.py jt65/u1` (`jt65/u2`; `jt65sim` of b13) | 120 + 135 | 316M |
+| `jt9_u1_sweep`, `jt9_u2_sweep` | `scripts/gen_usecase_wavs.py jt9/u1` (`jt9/u2`; `jt9sim` of b13, frequency and DT moved in numpy) | 120 + 60 | 223M |
+| `wspr_u1_sweep`, `wspr_u2_sweep` | `scripts/gen_usecase_wavs.py wspr/u1` (`wspr/u2`; `wsprsim` of b13, drift in numpy) | 96 + 70 files of 10-40 stations (1400 rows) | 430M |
+| `ft4_u1_sweep`, `ft4_u2_sweep` | `scripts/gen_usecase_wavs.py ft4/u1` (`ft4/u2`) | 384 + 96 | 68M |
 | `jtty_sweep` | `scripts/gen_jtty_sweep_wavs.sh <WSJT-X clone>` (builds `sjtty` from `v3.2.0-rc1`) | 360 | 34 M |
 
 **Q65 by use case (#796).** Q65 is used for EME, ionoscatter, drift, with and without an Rx frequency, averaging periods. `q65/u1`..`u6`
@@ -241,6 +247,19 @@ the weakest station is the target; u6 drift -8..+8 Hz/min. `jt9`'s command line 
 is given `eme_delay` at 60 s, and u2 / u6 run the oracle build (`JT9_ORACLE_EME_DELAY=1 JT9_ORACLE_MAX_DRIFT=1
 scripts/build_jt9_upstream.sh ../WSJT-X v3.3.0-beta13`, `MFSK_ORACLE_EME_DELAY=1` / `MFSK_ORACLE_MAX_DRIFT=10` per run).
 `upstream-baseline.py compare` refuses a baseline written at another release than the task's `upstream_tag`.
+
+**FST4, FST4W, JT65, JT9, WSPR, FT4 by use case (2026-12-11).** The same design as Q65, against `jt9` / `wsprd` v3.3.0-beta13 (tasks `<proto>/u1` and
+`u2` in `scripts/upstream_tasks.json`, the sweep is `tests/usecase_sweep.rs`, `uc_<proto>_<u>`; results in `docs/notes/UPSTREAM_EVALUATION.md`,
+"By use case"). `u1` is one station per file in the mode's use (FST4: periods 15-300 s x awgn and the b13 Watterson channels x `near` / `far`, Rx
+1500 +-20 and the file's QSO context; FST4W and WSPR: a beacon in 1400-1600 Hz; JT65: JT65A with the file's QSO context, `u2` the same on a path with
+Doppler spread and drift; JT9 and FT4: anywhere in the band, DT scattered). `u2` is a crowded band or beacon band, N stations per file (2-8 FST4, 3-12 JT9,
+10-40 WSPR, 5-30 FT4) each its own message, frequency, DT, SNR (half faded for FT4), scored **per station** (trial = file x 100 + station, the SNR axis is the
+station's own, "unexpected" counted on the file's first station). Generate with `scripts/gen_usecase_wavs.py <proto>/<u> [--files N]`: the
+simulators come from `scripts/build_sims_b13.sh` (built from the b13 tree; the seeded stub keeps them deterministic), the signal is the simulator's at SNR 99 and the noise is numpy's, one independent draw per file;
+a faded signal is recovered as the difference of two runs of the deterministic simulator, frequency and time shifts and drift are done on the analytic signal
+(`scripts/corpuslib.py`). Each pool message is first checked: simulator + noise at threshold + 15 dB, decoded by the b13 `jt9`/`wsprd`, must come back as itself
+(`target/usecase-msgcheck.json`). `scripts/calibrate_sim_snr.py` checks that the injected SNR is what `jt9` / `wsprd` report (within 1 dB; `jt9sim` has no bandwidth factor,
+and `jt9` reports 3-4 dB lower, its own convention). Not covered: FST4(W) 900 and 1800 s, JT9 sub-modes other than the one-minute one, JT65B/C (the crate has none).
 
 `jt65_sweep` and `fst4_sweep` have a few upstream bookkeeping files
 tracked in git (`avemsg.txt`, `decoded.txt`, …). Move the WAVs, not
