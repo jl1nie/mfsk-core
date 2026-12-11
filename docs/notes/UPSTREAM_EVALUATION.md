@@ -93,6 +93,8 @@ Each file is its own pattern (message, frequency, DT, fading or drift, station s
 
 The JT65 candidate search was the cause of the unexpected decodes (#798): the crate kept the best eight (row, bin) scores, one signal's own neighbours, where `sync65` keeps one lag per local maximum over frequency. With `sync65` ported, and each decode subtracted at once as `jt65_decode.f90:455` does (the side lobes of a strong frame then find nothing left), the unexpected decodes went from 52 to 0 and the upstream-only files from 13 / 15 to 8 / 14. The rest of the sensitivity gap is recorded, not chased (#799). Two things the Fortran says that the first reading missed: the second gate of `jt65_decode.f90:444-449` is jumped over by `:435` for every decode that did not go through averaging, so it is dead code in b13 (as Q65's Max Drift was, #797); and `sync65` passes `ccfmax`, not the lag's own correlation, to `peakup`.
 
+The tasks `fst4w/t1`, `jt65/t1`, `jt9/t1` and `wspr/t1` of the tables above were removed on 2026-12-11 with their corpora (`fst4w_sweep`, `jt65_sweep`, `jt9_sweep`, `wspr_sweep`), replaced by the use-case tasks; `ft4/t1` and `fst4/t1` stay (their corpora feed diagnostics). The old tables stand as the record of what was measured then.
+
 ## Time, 2026-10-11 (FT8, FT4, FST4, JT65; WSPR, JT9, Q65: 2026-10-04; JTTY: 2026-10-01; FST4W: 2026-10-11)
 
 Crate's time as a fraction of upstream's on the same files.

@@ -131,4 +131,4 @@ echo "  nwav      1 for *.wav output (0 would be *.c2, unsupported by this build
 echo "  nfiles    number of files"
 echo "  snr       SNR_2500 (dB, 2500 Hz reference bandwidth)"
 echo "  e.g. wsprsim \"JL1NIE PM95 37\" 0 0.0 0.0 0.0 1 1 -28"
-echo "Run 'scripts/gen_wspr_sweep_wavs.sh' to generate test WAVs."
+echo "Run 'scripts/gen_usecase_wavs.py wspr/u1' (or 'wspr/u2') to generate the corpus."

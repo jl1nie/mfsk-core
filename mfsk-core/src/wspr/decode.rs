@@ -991,7 +991,7 @@ fn ladder_decode(
                         // bit-identical to `osd_decode` on 1626 real LLR
                         // vectors harvested from an AWGN sweep
                         // (`wspr_osd_packed_matches_unpacked`,
-                        // `tests/wspr_sweep.rs`) — 8.5x faster on host, and
+                        // `tests/wspr_sweep.rs` (deleted 2026-12-11, in git history)) — 8.5x faster on host, and
                         // the ~12.2 KB `osd_decode` stack frame this crate's
                         // embedded stack audit found (two-thirds of it one
                         // unpacked `[[u8;162];50]` matrix) drops to ~5 KB.
@@ -1237,7 +1237,7 @@ impl ScanDepth {
 ///   which applies to pass 2 only, but the same population) show the
 ///   real decode is not always the single strongest candidate;
 /// - a 260-trial AWGN sweep across 13 SNR levels
-///   (`wspr_rank_sweep`, `tests/wspr_sweep.rs`) found the real
+///   (`wspr_rank_sweep`, `tests/wspr_sweep.rs` (deleted 2026-12-11, in git history)) found the real
 ///   transmitted signal, whenever it decoded at all, landed at rank 0
 ///   or rank 1 in **every** trial — never rank 2 or beyond. That
 ///   sweep is single-signal (no SIC residual, no competing stations),

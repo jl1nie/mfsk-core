@@ -637,7 +637,7 @@ mod tests {
     /// `DecodeRequest::on_result` callback — synthetic
     /// round-trip verification, matching this module's own existing
     /// synth-test convention (no real-sample WSJT-X recording is
-    /// wired for JT65 today — see `tests/jt65_sweep.rs`'s doc comment
+    /// wired for JT65 today — see `tests/jt65_sweep.rs`'s (deleted 2026-12-11, in git history) doc comment
     /// for why, it needs an out-of-tree `jt65sim` build). The scan
     /// is sequential with no early exit and no parallelism, so the
     /// callback-delivered set must exactly equal the batch `Vec`.

@@ -174,7 +174,7 @@ error at the strong end of the table above is this crate's estimator
 compressing where `jt9` simply stops counting; it is invisible to an
 operator, since everything up there displays as `-1` either way.
 
-Regression guard: `tests/jt65_sweep.rs::jt65_reported_snr_tracks_injected`
+Regression guard: `tests/jt65_reported_snr.rs::jt65_reported_snr_tracks_injected` (synthesised in the test; it read the `jt65_sweep` corpus until 2026-12-11)
 asserts the per-cell mean over -22…-10 dB (the range where `jt9`
 tracks injected SNR to ~1 dB, so asserting against the injected value
 is asserting against `jt9`). It skips cleanly when the gitignored

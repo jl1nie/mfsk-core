@@ -159,10 +159,9 @@ fi
 source "$REPO_ROOT/scripts/lib/corpus-stamp.sh"
 declare -A CORPUS_RNG=(
   [ft8_sweep]=seeded [ft8_itu_sweep]=seeded [ft8_busy_sweep]=seeded [ft4_sweep]=seeded
-  [wspr_sweep]=seeded [jt65_sweep]=seeded [jt9_sweep]=seeded
   [ft4_u1_sweep]=deterministic [ft4_u2_sweep]=deterministic [fst4_u1_sweep]=deterministic [fst4_u2_sweep]=deterministic [fst4w_u1_sweep]=deterministic [fst4w_u2_sweep]=deterministic
   [wspr_u1_sweep]=deterministic [wspr_u2_sweep]=deterministic [jt65_u1_sweep]=deterministic [jt65_u2_sweep]=deterministic [jt9_u1_sweep]=deterministic [jt9_u2_sweep]=deterministic
-  [fst4_sweep]=deterministic [fst4w_sweep]=deterministic [q65_u1_sweep]=deterministic [q65_u2_sweep]=deterministic [q65_u3_sweep]=deterministic [q65_u4_sweep]=deterministic [q65_u5_sweep]=deterministic [q65_u6_sweep]=deterministic [jtty_sweep]=deterministic
+  [fst4_sweep]=deterministic [q65_u1_sweep]=deterministic [q65_u2_sweep]=deterministic [q65_u3_sweep]=deterministic [q65_u4_sweep]=deterministic [q65_u5_sweep]=deterministic [q65_u6_sweep]=deterministic [jtty_sweep]=deterministic
 )
 stale=()
 declare -A seen_corpus=()

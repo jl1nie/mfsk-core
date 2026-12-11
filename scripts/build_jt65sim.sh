@@ -68,4 +68,4 @@ LINE="${LINE/libwsjt_fort.a/$BUILD/sgran_stub.o libwsjt_fort.a}"
 
 echo ""
 echo "Built: $OUT_DIR/$SIM"
-echo "Run 'scripts/gen_jt65_sweep_wavs.sh $OUT_DIR/$SIM' to generate the corpus."
+echo "Run 'scripts/build_sims_b13.sh' and then 'scripts/gen_usecase_wavs.py jt65/u1' to generate the corpus."

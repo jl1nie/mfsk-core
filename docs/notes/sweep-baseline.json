@@ -10,13 +10,6 @@
         "trials": 3360,
         "groups": 20
       },
-      "fst4w": {
-        "date": "2026-11-23",
-        "commit": "886bcf29",
-        "machine": "AMD Ryzen 9 9900X 12-Core Processor",
-        "trials": 1760,
-        "groups": 8
-      },
       "ft4": {
         "date": "2026-11-23",
         "commit": "886bcf29",
@@ -52,27 +45,6 @@
         "trials": 2720,
         "groups": 8
       },
-      "jt65": {
-        "date": "2026-11-14",
-        "commit": "68c9a1d8-dirty",
-        "machine": "AMD Ryzen 9 9900X 12-Core Processor",
-        "trials": 300,
-        "groups": 1
-      },
-      "jt65_chase": {
-        "date": "2026-11-14",
-        "commit": "68c9a1d8-dirty",
-        "machine": "AMD Ryzen 9 9900X 12-Core Processor",
-        "trials": 300,
-        "groups": 1
-      },
-      "jt9": {
-        "date": "2026-11-14",
-        "commit": "68c9a1d8-dirty",
-        "machine": "AMD Ryzen 9 9900X 12-Core Processor",
-        "trials": 300,
-        "groups": 1
-      },
       "jtty": {
         "date": "2026-11-14",
         "commit": "68c9a1d8-dirty",
@@ -86,13 +58,6 @@
         "machine": "AMD Ryzen 9 9900X 12-Core Processor",
         "trials": 280,
         "groups": 2
-      },
-      "wspr": {
-        "date": "2026-11-23",
-        "commit": "886bcf29",
-        "machine": "AMD Ryzen 9 9900X 12-Core Processor",
-        "trials": 260,
-        "groups": 1
       }
     },
     "precision": {
@@ -3028,14 +2993,6 @@
   "fst4/60/ccir_good": -27.25,
   "fst4/60/ccir_moderate": -26.0,
   "fst4/60/ccir_poor": -25.11111111111111,
-  "fst4w/120/awgn": -32.4,
-  "fst4w/120/ccir_good": -31.1,
-  "fst4w/120/ccir_moderate": -29.0,
-  "fst4w/120/ccir_poor": -28.5,
-  "fst4w/300/awgn": -36.333333333333336,
-  "fst4w/300/ccir_good": -34.8,
-  "fst4w/300/ccir_moderate": -32.0,
-  "fst4w/300/ccir_poor": -29.0,
   "ft4/awgn": -18.0,
   "ft4/ccir_good": -18.285714285714285,
   "ft4/ccir_moderate": -17.0,
@@ -3058,12 +3015,8 @@
   "ft8_itu_ap/itu_md": -19.857142857142858,
   "ft8_itu_ap/itu_mm": -20.0,
   "ft8_itu_ap/itu_mq": -21.125,
-  "jt65/awgn": -22.5,
-  "jt65_chase/awgn": -23.5,
-  "jt9/awgn": -26.583333333333332,
   "jtty/awgn": -16.2,
   "jtty/mid_moderate": -15.25,
   "msk144/long": -5.166666666666667,
-  "msk144/short": -5.8,
-  "wspr/awgn": -31.444444444444443
+  "msk144/short": -5.8
 }

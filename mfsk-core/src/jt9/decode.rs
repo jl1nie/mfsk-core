@@ -19,7 +19,7 @@ use super::softsym::{AudioFft, FSAMPLE_DOWN, afc9, llrs_from_c5, peakdt9, twkfre
 /// always `Deep`'s). Until #726 only the limit was ported and the gates were this crate's own,
 /// unchanged by depth; the variant notes below on `Fast` vs `Normal` describe that scan. With
 /// `jt9`'s gates, `Fast` decodes what `jt9 -d 1` does, and on the JT9 AWGN sweep reads -26.30 dB
-/// against `Deep`'s -26.58 (`tests/jt9_sweep.rs`).
+/// against `Deep`'s -26.58 (`tests/jt9_sweep.rs` (deleted 2026-12-11, in git history)).
 ///
 /// Every non-`Fast` tier costs more only on candidates that
 /// ultimately fail to converge — a real signal converges in

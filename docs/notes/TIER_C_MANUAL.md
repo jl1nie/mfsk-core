@@ -155,8 +155,8 @@ though neither links the GUI.
 scripts/build_ft8sim.sh            # then gen_ft8_sweep_wavs.sh
 scripts/build_ft4sim.sh            # then gen_ft4_sweep_wavs.sh
 scripts/build_fst4sim.sh           # then gen_fst4_sweep_wavs.sh
-scripts/build_jt9sim.sh            # then gen_jt9_sweep_wavs.sh
-scripts/build_wsprsim.sh           # then gen_wspr_sweep_wavs.sh
+scripts/build_jt9sim.sh            # then scripts/gen_usecase_wavs.py jt9/u1
+scripts/build_wsprsim.sh           # then scripts/gen_usecase_wavs.py wspr/u1
 scripts/gen_ft8_sweep_wavs.sh      # each takes [sim-path] [out-dir]
 ```
 
@@ -181,7 +181,7 @@ cmake -S /path/to/WSJT-X -B ~/wsjtx-build -DCMAKE_BUILD_TYPE=Release \
 cmake --build ~/wsjtx-build --target jt65sim q65sim -j"$(nproc)"
 
 scripts/build_jt65sim.sh            # re-link against the seeding stub
-scripts/gen_jt65_sweep_wavs.sh target/jt65sim/jt65sim
+scripts/gen_usecase_wavs.py jt65/u1   # after scripts/build_sims_b13.sh (jt65sim of b13, relinked against the stub)
 scripts/gen_q65_usecase_wavs.py <u1..u6>   # q65sim of v3.3.0-beta13 (scripts/build_jt9_upstream.sh)
 ```
 
@@ -225,9 +225,6 @@ to WAVs that carry no stamp or another seed.
 | `ft8_busy_sweep` | `scripts/gen_ft8_busy_wavs.py <ft8sim from 3.2> embedded-poc/assets/ft8_busy_sweep` (numpy) | 420 + `truth.csv` | 145 M |
 | `ft4_sweep` | `scripts/gen_ft4_sweep_wavs.sh <ft4sim from 2b9d654>` | 1040 | 147 M |
 | `fst4_sweep` | `scripts/gen_fst4_sweep_wavs.sh <fst4sim from 2b9d654>` | 5120 | 13 G |
-| `wspr_sweep` | `scripts/gen_wspr_sweep_wavs.sh <wsprsim>` | 260 | 716 M |
-| `jt9_sweep` | `scripts/gen_jt9_sweep_wavs.sh <jt9sim>` | 300 | 372 M |
-| `jt65_sweep` | `scripts/build_jt65sim.sh; scripts/gen_jt65_sweep_wavs.sh target/jt65sim/jt65sim` | 300 | 372 M |
 | `q65_u1_sweep` .. `q65_u6_sweep` | `scripts/gen_q65_usecase_wavs.py <u1..u6>` (numpy noise per file, `q65sim` of b13 for the signal; `truth.tsv` names what each file holds) | 816 + 540 + 288 + 810 (162 sequences x 5) + 252 + 294 | 4.2 G |
 | `fst4_u1_sweep`, `fst4_u2_sweep` | `scripts/gen_usecase_wavs.py fst4/u1` (`fst4/u2`); `scripts/build_sims_b13.sh` first (`fst4sim` of b13; numpy noise per file) | 1536 + 72 | 3.0G |
 | `fst4w_u1_sweep`, `fst4w_u2_sweep` | `scripts/gen_usecase_wavs.py fst4w/u1` (`fst4w/u2`) | 384 + 72 | 2.2G |
@@ -261,7 +258,7 @@ a faded signal is recovered as the difference of two runs of the deterministic s
 (`target/usecase-msgcheck.json`). `scripts/calibrate_sim_snr.py` checks that the injected SNR is what `jt9` / `wsprd` report (within 1 dB; `jt9sim` has no bandwidth factor,
 and `jt9` reports 3-4 dB lower, its own convention). Not covered: FST4(W) 900 and 1800 s, JT9 sub-modes other than the one-minute one, JT65B/C (the crate has none).
 
-`jt65_sweep` and `fst4_sweep` have a few upstream bookkeeping files
+`fst4_sweep` has a few upstream bookkeeping files
 tracked in git (`avemsg.txt`, `decoded.txt`, …). Move the WAVs, not
 the directory, when regenerating in place.
 
@@ -330,7 +327,7 @@ overrides the stop; never `--update-baseline` from such a run.
 
 What prompted it, on the 9900X box: a release sweep flagged JT65 +0.68 dB
 worse in unchanged code. The local `jt65_sweep/`, `jt9_sweep/` and
-`wspr_sweep/` were July/August corpora drawn from /dev/urandom, made before
+`wspr_sweep/` (all replaced 2026-12-11 by the use-case corpora) were July/August corpora drawn from /dev/urandom, made before
 the stub existed. Regenerated at seed 1, all four groups landed on the
 baseline exactly. The same session found `target/ft8sim/ft8sim` and
 `target/ft4sim/ft4sim`, the generators' default simulator paths, still
@@ -353,10 +350,7 @@ Counts and sizes as generated 2026-09-23 at each script's default
 | corpus | simulator | build via | WAVs | size |
 |---|---|---|---|---|
 | `fst4_sweep` | `fst4sim` | `scripts/build_fst4sim.sh` | 5120 | 13 G |
-| `wspr_sweep` | `wsprsim` | `scripts/build_wsprsim.sh` | 260 | 716 M |
 | `ft8_sweep` | `ft8sim` | `scripts/build_ft8sim.sh` | 1040 | 358 M |
-| `jt9_sweep` | `jt9sim` | `scripts/build_jt9sim.sh` | 300 | 372 M |
-| `jt65_sweep` | `jt65sim` | CMake + `scripts/build_jt65sim.sh` | 300 | 372 M |
 | `ft4_sweep` | `ft4sim` | `scripts/build_ft4sim.sh` | 1040 | 147 M |
 
 All seven regenerate byte-identically from the same simulator build and
@@ -602,11 +596,8 @@ wisdom warm. The ratio is machine-independent enough to track.
 | `ft8_sweep` | `MFSK_FT8_SWEEP_DIR` | `MFSK_FT8_SWEEP_CSV` | `MFSK_FT8_SWEEP_TASK=t1` |
 | `ft4_sweep` | `MFSK_FT4_SWEEP_DIR` | `MFSK_FT4_SWEEP_CSV` | `MFSK_FT4_SWEEP_TASK=t1` |
 | `fst4_sweep` | `MFSK_FST4_SWEEP_DIR` | `MFSK_FST4_SWEEP_CSV` | `MFSK_FST4_SWEEP_TASK=t1`; also `_MODES`, `_CHANNELS`, `_SNR_MIN`, `_SNR_MAX` |
-| `fst4w_sweep` | `MFSK_FST4W_SWEEP_DIR` | `MFSK_FST4W_SWEEP_CSV` | (one task, `fst4w/t1`); also `_MODES` |
+| `usecase_sweep` (`uc_<proto>_<u>`) | `MFSK_USECASE_DIR` (one corpus dir; the runner sets it per task) | `MFSK_USECASE_SUMMARY_CSV` | (the task is the test name) |
 | `q65_sim_sweep` | `MFSK_Q65_SWEEP_DIR` | `MFSK_Q65_SWEEP_SUMMARY_CSV` | (the sweep is the task) |
-| `jt9_sweep` | `MFSK_JT9_SWEEP_DIR` | `MFSK_JT9_SWEEP_SUMMARY_CSV` | (the sweep is the task) |
-| `jt65_sweep` | `MFSK_JT65_SWEEP_DIR` | `MFSK_JT65_SWEEP_SUMMARY_CSV`, `MFSK_JT65_CHASE_SWEEP_SUMMARY_CSV` | (the Chase sweep is the task) |
-| `wspr_sweep` | `MFSK_WSPR_SWEEP_DIR` | `MFSK_WSPR_SWEEP_SUMMARY_CSV` | (the sweep is the task) |
 | `jtty_sweep` | `MFSK_JTTY_SWEEP_DIR` | `MFSK_JTTY_SWEEP_CSV` | (the sweep is the task: `Params::default()`) |
 
 Also: `MFSK_SIM_SEED` (generators, default 1), `MFSK_SWEEP_FEATURES` and

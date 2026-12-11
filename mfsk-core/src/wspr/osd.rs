@@ -283,7 +283,7 @@ pub fn osd_decode(llrs: &[f32; N]) -> Option<([u8; K], u32)> {
 
 /// Bit-packed variant of [`osd_decode`], same algorithm, same output
 /// on every input — see `wspr_osd_packed_matches_unpacked`
-/// (`tests/wspr_sweep.rs`) for the differential test this is meant to
+/// (`tests/wspr_sweep.rs` (deleted 2026-12-11, in git history)) for the differential test this is meant to
 /// pass, run against 1626+ real LLR vectors harvested from an AWGN
 /// sweep rather than hand-picked cases.
 ///
@@ -547,7 +547,7 @@ mod tests {
 
     /// Cheap smoke check with a handful of synthetic LLR patterns —
     /// the real bar is `wspr_osd_packed_matches_unpacked`
-    /// (`tests/wspr_sweep.rs`) against harvested real inputs; this
+    /// (`tests/wspr_sweep.rs` (deleted 2026-12-11, in git history)) against harvested real inputs; this
     /// just catches a gross break early, in a unit test that runs on
     /// every `cargo test` rather than only `--ignored`.
     #[test]
