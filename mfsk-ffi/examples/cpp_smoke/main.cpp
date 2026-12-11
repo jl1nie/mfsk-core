@@ -698,7 +698,16 @@ void test_jt9_jt65() {
         MfskDecoder* d = open_dec(c.tag, c.mode);
         if (d == nullptr || frame.empty()) { if (d) mfsk_decoder_close(d); continue; }
         Rows rows;
-        if (decode_f32(d, put_in_slot(frame, 0.0f, 60), rows, c.tag)) {
+        std::vector<float> slot = put_in_slot(frame, 0.0f, 60);
+        if (c.mode == MFSK_MODE_JT65) {
+            // sync65 flattens the spectrum by its percentiles: a slot with no noise has no baseline.
+            uint32_t x = 0x9E3779B9u;
+            for (float& v : slot) {
+                x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+                v += (static_cast<float>(x) / 4294967295.0f - 0.5f) * 0.5f;
+            }
+        }
+        if (decode_f32(d, slot, rows, c.tag)) {
             print_rows(c.tag, rows);
             if (!rows.contains("CQ K1ABC FN42")) fail(c.tag, "expected CQ K1ABC FN42");
         }

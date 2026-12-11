@@ -516,7 +516,19 @@ fn the_other_modes_decode_through_the_same_handle() {
     ] {
         let frame = pcm(enc, "CQ", "K1ABC", "FN42");
         let dec = open(mode, None, None);
-        let rows = decode_f32(dec, &put_wav(&frame, 0.0, 60));
+        let mut slot = put_wav(&frame, 0.0, 60);
+        if mode == MfskMode::Jt65 {
+            // JT65's candidates are WSJT-X's sync65, which flattens the spectrum by its percentiles: a slot with
+            // exactly no noise has no baseline. A real slot always has some.
+            let mut x = 0x9E37_79B9u32;
+            for v in &mut slot {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                *v += (x as f32 / u32::MAX as f32 - 0.5) * 0.5;
+            }
+        }
+        let rows = decode_f32(dec, &slot);
         assert!(any_contains(&rows, text), "{mode:?}: {:?}", texts(&rows));
         unsafe { mfsk_decoder_close(dec) };
     }
