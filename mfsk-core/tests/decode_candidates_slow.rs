@@ -67,8 +67,10 @@ fn jt9_counts_the_bins_the_band_pass_may_try() {
     assert!(fast > 6, "more bins pass than decode: {fast}");
 }
 
-/// JT65 counts pass 1's list, capped at `min(max_candidates, 50)` (`jt65/mod.rs`, `jt65_decode.f90:323`),
-/// and a later pass cannot change it: the same at `Normal` (2 passes) and `Deep` (4).
+/// JT65 counts pass 1's list: `sync65`'s local maxima over frequency, the first `min(max_candidates, 50)` of them
+/// (`jt65/sync65.rs`, `jt65_decode.f90:176,323`), and a later pass cannot change it: the same at `Normal` (2 passes)
+/// and `Deep` (4). The default is the 50 of upstream, so the five-signal file reports what it has (not a cap of 8, as
+/// the old search always filled).
 #[test]
 fn jt65_counts_pass_ones_capped_list() {
     let Some(a) = common::load_wav_f32_opt(asset_path!("golden/jt65/jt65a_5sig_m18.wav")) else {
@@ -81,9 +83,18 @@ fn jt65_counts_pass_ones_capped_list() {
         d.decode(&SlotInput::f32(&a)).candidates
     };
     for depth in [Depth::Normal, Depth::Deep] {
-        assert_eq!(count(depth, None), Some(8), "{depth:?}: the default cap");
+        let all = count(depth, Some(50)).expect("a count");
+        assert!(
+            (5..=50).contains(&all),
+            "{depth:?}: five signals, found {all}"
+        );
+        assert_eq!(
+            count(depth, None),
+            Some(all),
+            "{depth:?}: the default cap is 50"
+        );
         assert_eq!(count(depth, Some(3)), Some(3), "{depth:?}");
-        assert_eq!(count(depth, Some(20)), Some(20), "{depth:?}");
+        assert_eq!(count(depth, Some(20)), Some(all.min(20)), "{depth:?}");
     }
 }
 
@@ -162,10 +173,10 @@ fn q65_decode(
         .decode(&SlotInput::f32(audio))
 }
 
-/// Q65 counts the first `scan_with` list: after its sync threshold, capped at `max_candidates` (8 by
+/// Q65 counts the first `q65_ccf_22` list: after its sync threshold, capped at `max_candidates` (20 by
 /// default), before any decode. Five stations in a slot give a list of at least five, of which fewer
 /// decode: the count is the list, not the rows. Read at the cap's edge: `cap` below the list gives the cap,
-/// above it the list, and the default (8) gives `min(8, list)`. (The exact list length depends on the
+/// above it the list, and the default (20) gives `min(20, list)`. (The exact list length depends on the
 /// FFT's rounding, so the test asserts those relations and not a bare number.)
 #[test]
 fn q65_counts_the_capped_first_list_not_the_rows() {
@@ -190,8 +201,8 @@ fn q65_counts_the_capped_first_list_not_the_rows() {
     );
     assert_eq!(
         q65_decode(&audio, None).candidates,
-        Some(list.min(8) as u32),
-        "the default cap is 8"
+        Some(list.min(20) as u32),
+        "the default cap is 20 (`maxcand`)"
     );
 }
 

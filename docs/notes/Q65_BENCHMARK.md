@@ -430,3 +430,84 @@ with it the real recordings in `q65_wsjtx_samples` and `iq_receiver_modes`.
 E-120 below the crossing is the one case still slower than `jt9`, at about
 1.2×. It is not profiled yet. The E sub-mode's 128 smoothing passes for the
 second sync are the obvious suspect.
+
+## The receiver as `q65_dec0` (#796, 2026-12-11)
+
+The scan, the averaging and their options follow `q65_decode.f90` / `q65.f90` of v3.3.0-beta13. The sections above
+that describe the crate's two-stage sync (#551), the highest-point admission (#552) and the averaged-energy ladder
+describe what are now the options `unsmoothed_sync`, `admit_sync_peak`, `averaged_ap_list` and `averaging_ladder`
+(default off). Where each lead over `jt9` came from, measured one stage at a time: D/E the unsmoothed first sync; B60
+decoding on unsmoothed spectra (gone: it is not an option); averaging the AP list on averaged narrow energies (0 of
+3 000 noise-only groups decoded). q3 alone and q3 on averaged spectra already equalled `jt9`.
+
+**Against `jt9` v3.3.0-beta13, file for file** (`scripts/upstream-baseline.py compare q65/t1`, `q65/t2`; `jt9 -3 -d 1
+-f 1500 -F 20`, the crate given `.rx_freq(1500).ftol(20)`, which the task says: the Rx frequency known): 1 320 AWGN
+files and 640 Doppler-spread files, **no file `jt9` decodes is missed**; 4 files only the crate decodes (E60); 0
+unexpected decodes either side. The first sweep of this port was 1.0-1.6 dB behind on C/D/E and 0.4 dB on A15 (6
+files of `a15/cq`): the start sample was `(j0 + lag) * istep` with `j0` truncated, up to a third of a column before
+`q65_dec0`'s `(xdt + 0.5) * fs`; with the latter the `(0,0)` cell of `q65_loops` finds them. Without an Rx frequency
+the crate is behind `jt9 -f 1500` (the signal at `nfqso`) by 1-1.8 dB on C/D/E, and equal to `jt9 -f 2400` (the signal
+away from `nfqso`, the same condition: upstream decodes only the `nfqso` signal with `q65_dec_q012` and a sync window of
+its own, every other candidate with SNR >= 6 and `q65_loops`) within 0.2 dB. Measured, not adopted: `q012` on every
+candidate plus the sync peak admitted below SNR 6 equals `jt9 -f 1500` with no Rx frequency (no group behind, 0
+unexpected decodes, same sweep time); that gives every signal `nfqso`'s treatment, which upstream does not, so it is
+not the default.
+The E60 lead measured with the old rc1 CSV was that CSV's age, not a lead.
+
+**The options on** (`MFSK_Q65_SWEEP_OPTIONS=unsmoothed,admit`, same files, 0 unexpected decodes): D60 plain -26.44 ->
+-27.25, cq -27.12 -> -28.44; E60 plain -25.12 -> -27.25, cq -25.56 -> -28.30; D120 cq -29.75 -> -32.17; E120 cq
+-28.83 -> -32.38; B60 cq -27.44 -> -27.81. Against the baseline of 2026-11-14: D60 -2.0, D120 -4.0, E60 -0.8, E120
+-1.9 dB better (the beta13 port); B60 +1.5 dB worse (no option restores it).
+
+**Real recordings**: 60A EME 6 m, `jt9 -3 -p 60 -b A` at `-d 1` 3 stations, `-d 2` and `-d 3` 4; the literal scan at
+`GridDepth::Normal` with the EME delay 4 of 4 (the earlier test's +-30 s window added noise lags and lost `N0TB`).
+60B 1296 troposcatter, averaged: `q65_dec_q012` on `s1a` at the Rx frequency decodes `VK7MO VK7PD QE38`; without an Rx
+frequency, only with `averaging_ladder`.
+
+**Time** (`q65/t1`, one file at a time, single thread): the crate 0.32-0.39 of `jt9`'s (47 / 41 ms against 148 / 106 ms
+a file); `q65/t2` 0.40-0.41. DT: the lag grid is `nsps / 8`, so a noise-free frame between two columns is reported up
+to a column off (Q65-60: +0.075 s), as `jt9`'s `xdt` is.
+
+## Q65 by use case, against `jt9` b13 under the same conditions (#796, 2026-12-11)
+
+Twice in #796 a comparison went wrong from the environment, not the decoder: the crate swept without an Rx frequency against `jt9 -f 1500`
+(a false 1-1.8 dB deficit and a proposed divergence), and the stored `jt9` CSV was rc1 (a false E60 lead). The first corpora also
+repeated one signal (`CQ JL1NIE PM95`, on the Rx frequency to the hertz, DT 0) 15 times per SNR. Now one task per use
+(`scripts/upstream_tasks.json`, corpora `q65_u1_sweep`..`q65_u6_sweep`, 4.2 GB, `scripts/gen_q65_usecase_wavs.py`), **every file its own
+pattern**: message (CQ with / without DX, a QSO between others, the QSO's own grid / report / R-report / RRR / RR73 / 73, callsigns drawn
+from a pool), frequency (80 % `near` = within +-16 Hz of the Rx frequency, 20 % `far` elsewhere in the band, top tone under 2.9 kHz), DT,
+Doppler spread, drift, its own noise (numpy, seeded by the file name; checked against `q65sim`'s own noise, residual std 100.07 for 100).
+`truth.tsv` records each file; both sides get the same Rx frequency (1500 Hz, F Tol 20), depth, AP and EME search:
+
+| task | use | `jt9` b13 | files | result |
+|---|---|---|---|---|
+| `q65/u1` | Rx known, CQ / others' messages, AWGN, 10 sub-modes | `-d 1 -f 1500 -F 20` | 816 | equal in every group, 0 unexpected |
+| `q65/u2` | EME: a QSO message to the Rx station, DT 1.5-3.2 s (0-0.8 s at 120 s), spread 0.1-1.2x the tone spacing | `-d 3 -c -x -g` of the file, EME search on | 540 | equal in every group, 0 unexpected |
+| `q65/u3` | ionoscatter / rainscatter: A30, C60, D60, spread 0.2-1.2x | `-d 2` | 288 | equal, 0 unexpected |
+| `q65/u4` | averaging: 162 five-period sequences, own calls / frequency / DT / spread each, 2-12 dB under the single-period threshold | `-d 17`, one process per sequence | 810 | equal at every period k = 1..5, 0 unexpected |
+| `q65/u5` | a crowded band, no Rx frequency: the weakest of 2-5 stations is the target | `-d 1 -f 3500` | 252 | equal, 0 unexpected |
+| `q65/u6` | drift -8..+8 Hz/min, near the Rx frequency | `-d 1 -f 1500 -F 20`, `MFSK_ORACLE_MAX_DRIFT=50` | 294 | crate ahead in A60 at 4 Hz/min or more (9 files crate-only against 0-1, p 0.008-0.02, +1.7..2.0 dB); explained below: `jt9` b13's Max Drift does nothing; other groups equal, 0 unexpected |
+
+The crate runs the four options of #796 off (`unsmoothed_sync`, `admit_sync_peak`, `averaged_ap_list`, `averaging_ladder`).
+
+**u6: `jt9` b13's Max Drift has no effect (2026-12-11).** `jt9` gives byte-identical decodes with `MFSK_ORACLE_MAX_DRIFT` 0 and 50 on all 46
+A60 `hi` files, and its results equal the crate's with `max_drift(0)` file for file (A60 `hi`, `plain`: 0 0 1 5 7 4 4 of 8 6 8 7 8 4 5 from -29 to
+-17 dB), while the crate with `max_drift(10)` or `(50)` gets 0 0 5 7 8 4 5 (+2 dB). Cause, read in the b13 source: `q65_decode.f90:377`
+(`max_drift=max_drift0`) sets a variable local to `decode` (`q65_decode` imports nothing of that name from `q65`), while `q65_ccf_22`'s
+`do idrift=-max_drift,max_drift` (`q65.f90:910`), its window narrowing (`:877`) and the w3sz stage 5 (`:539`) read `state%max_drift`
+(`q65.f90:243`), which nothing ever assigns, so it stays 0. Only the call of stage 5 (`q65_decode.f90:551`, `max_drift.eq.50`) sees the
+value, and inside it the body is skipped. The crate's `max_drift` does what those lines intend (`q65_ccf_22`'s search and `twkfreq`), so it
+leads `jt9` wherever there is drift. Decision (the user's, 2026-12-11, Issue #797): keep it, a deliberate divergence from b13's actual behaviour; default off. The `q65_max_drift.rs` gate (a synthetic drifting frame) is unaffected.
+
+**What the corpora found about `jt9` b13 itself** (not the crate; recorded so that nobody compares through it again):
+- `jt9`'s command line sets `emedelay = 2.5` for a 60 s Q65 and 0 otherwise (`jt9_params_init.f90`, `apply_per_mode_policy`), so a 60 s
+  comparison needs the crate's `eme_delay(true)` (the window is -1..+5.5 s, not -1..+1 s); a 120 s EME signal needs the oracle build.
+- A 120 s slot's data is cut short: E120 at -30 dB with the EME search on decodes 23/24 at DT 0, 21/24 at DT 1.0, 3/24 at DT 1.5, none at
+  2.0 (24 files each, measured on the earlier corpus). The crate reads the whole slot, so the 120 s cells of u2 use DT 0-0.8 s.
+- A Q65 whose top tone is above about 3.1 kHz is decoded only at the Rx frequency (`-L` / `-H` do not change it). Not traced to a line of
+  `q65.f90`; the corpora keep every top tone under 2.9 kHz.
+- `jt9` prints an averaged decode as `q3<n>` and 30 s times as `hhmmss`; `upstream-baseline.py` read neither at first, which showed as a
+  2-4 dB crate lead and 43-51 `jt9` "unexpected" decodes that were its own correct decodes.
+
+The old `q65_sweep` / `q65_fading_sweep` corpora, `q65_sim_sweep.rs`, and the tasks `q65/t1`..`t3` are gone (2026-12-11, the user's call):
+`sweep-baseline.json` has no Q65 entry until the next full tier-C run writes the u1..u6 ones.

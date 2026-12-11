@@ -1,0 +1,3 @@
+# simulator-generated use-case corpus -- regenerate with scripts/gen_usecase_wavs.py jt9/u2
+*.wav
+truth.tsv

@@ -599,19 +599,23 @@ fn q65_request_shapes() {
     // Single period with an AP hint (60A 6 m EME, first recording).
     let eme = wavs_in("q65/60A_EME_6m");
     if let Some(a) = eme.first() {
+        // `jt9 -3 -p 60 -b A -d 2`'s window and depth (the sync is `q65_ccf_22`'s now, over -1 s..+5.5 s with the
+        // EME delay; the old +-30 s window added noise lags and lost `N0TB`): all four stations.
         let params = SearchParams {
             freq_min_hz: 200.0,
             freq_max_hz: 3_000.0,
-            time_tolerance_early_sec: 30.0,
-            time_tolerance_late_sec: 30.0,
+            time_tolerance_early_sec: 1.0,
+            time_tolerance_late_sec: 1.0,
             score_threshold: 0.05,
-            max_candidates: 16,
+            max_candidates: 20,
         };
         let hint = ApHint::new().with_call1("W7GJ");
         check_text(
             "q65_60a_ap_hint",
             text(
-                DecodeRequest::<Q65a60>::new(a, 12_000, 12_000 * 30, params)
+                DecodeRequest::<Q65a60>::new(a, 12_000, 12_000, params)
+                    .eme_delay(true)
+                    .depth(mfsk_core::q65::rx::GridDepth::Normal)
                     .ap_hint(&hint)
                     .decode(),
             ),
@@ -633,7 +637,13 @@ fn q65_request_shapes() {
         };
         check_text(
             "q65_30a_averaged",
-            text(MultiPeriodRequest::<Q65a30>::new(&refs, 12_000, 12_000 * 15, params).decode()),
+            // The crate's own ladder over averaged energies: the 0.12 behaviour these fixtures froze (WSJT-X's
+            // `iavg=2` alone, without an Rx frequency, decodes nothing here).
+            text(
+                MultiPeriodRequest::<Q65a30>::new(&refs, 12_000, 12_000 * 15, params)
+                    .averaging_ladder(true)
+                    .decode(),
+            ),
         );
         let ap = standard_qso_codewords("K1JT", "K9AN", "");
         check_text(
@@ -642,6 +652,8 @@ fn q65_request_shapes() {
                 MultiPeriodRequest::<Q65a30>::new(&refs, 12_000, 12_000 * 15, params)
                     .ap_list(&ap)
                     .rx_freq(1010.0)
+                    .averaged_ap_list(true)
+                    .averaging_ladder(true)
                     .decode(),
             ),
         );
@@ -1054,7 +1066,10 @@ mod via_decoder {
                 .with_extras(x(None))
                 .decode(&SlotInput::f32(&a))
                 .rows;
-            check_q65("q65_60d_plain", rows, -1.0, 1e-3, 0.0);
+            // The lag grid (`nsps / 8`, 0.075 s at 60D) is anchored at the request's nominal start (`q65_dec0`'s
+            // `(xdt + 0.5) * fs`), which is 0 here and 1.0 s there: the two requests land on grids a fraction
+            // of a column apart, so dt differs by what each rounding to the 0.075 s grid adds (measured 0.1 s) and the SNR (measured at the start) by 0.8 dB.
+            check_q65("q65_60d_plain", rows, -1.0, 0.12, 1.0);
             let rows = Decoder::<Q65d60>::new(params.clone())
                 .with_extras(x(Some((FadingModel::Gaussian, 10.0))))
                 .decode(&SlotInput::f32(&a))
@@ -1064,17 +1079,18 @@ mod via_decoder {
             common::skip_or_fail("Q65 60D golden");
         }
 
-        // 60A EME with an AP hint; old nominal 30 s +-30 s, now 1.0 s.
+        // 60A EME with an AP hint at `jt9 -d 2`'s window and depth (-1 s..+5.5 s with the EME delay, 3 x 3 cells),
+        // the decoder's nominal 1.0 s as the request's: the fixture is that request's.
         let eme = wavs_in("q65/60A_EME_6m");
         if let Some(a) = eme.first() {
             let mut extras = Q65Extras::default();
-            extras.search = tune(1.0, 59.0, 16);
+            extras.search = tune(1.0, 1.0, 20);
             extras.ap_hint = Some(ApHint::new().with_call1("W7GJ"));
-            let rows = Decoder::<Q65a60>::new(params.clone())
+            let rows = Decoder::<Q65a60>::new(params.clone().depth(Depth::Normal).eme_delay(true))
                 .with_extras(extras)
                 .decode(&SlotInput::f32(a))
                 .rows;
-            check_q65("q65_60a_ap_hint", rows, 29.0, 1e-3, 0.0);
+            check_q65("q65_60a_ap_hint", rows, 0.0, 1e-3, 0.0);
         }
 
         // Averaging over the four periods of 30A ionoscatter: state in the
@@ -1085,6 +1101,8 @@ mod via_decoder {
             let x = |ap: bool| {
                 let mut e = Q65Extras::default();
                 e.search = tune(0.5, 29.5, 8);
+                e.averaged_ap_list = true;
+                e.averaging_ladder = true;
                 e.ap_list = if ap {
                     standard_qso_codewords("K1JT", "K9AN", "")
                 } else {

@@ -412,6 +412,10 @@ pub struct MfskExtras {
     pub fading_b90_ts: f32,
     /// Q65: 0 Gaussian, 1 Lorentzian. Read only with `fading_b90_ts`.
     pub fading_model: u32,
+    /// Q65: `MFSK_Q65_*` bits, the crate's additions to WSJT-X's flow (all off is `q65_dec0`'s): a first sync on the
+    /// unsmoothed spectrogram, the sync peak admitted below SNR 6, the AP-list decode and the fast-fading ladder on
+    /// averaged energies.
+    pub q65_options: u32,
 }
 
 /// One decoded transmission, written into caller memory.

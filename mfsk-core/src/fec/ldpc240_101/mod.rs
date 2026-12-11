@@ -280,7 +280,7 @@ impl BpPooledFec for Ldpc240_101 {
         // variable-node soft estimate across the first two iterations
         // (`zsave` in `lib/fst4/decode240_101.f90:51-63`, `maxosd=2`).
         // Diagnostic measurement (`fst4_diag_zsum_osd` in
-        // `tests/fst4_sweep.rs`) on FST4-120 near-threshold AWGN trials —
+        // `tests/fst4_sweep.rs (removed 2026-12-11, in git history)`) on FST4-120 near-threshold AWGN trials —
         // the sub-mode with the largest residual gap vs WSJT-X — found
         // this recovers real additional trials (35 of 106 OSD-relevant
         // trials, raw-LLR-OSD recall 37→62 when tried *in addition to*
@@ -421,7 +421,7 @@ pub(crate) mod testing {
     /// path, `decode_soft`/`decode_soft_pooled`/`DecodeRequest`) to use the
     /// pre-port unpruned combinatorial OSD search instead of npre1/npre2,
     /// for the rest of this process. Lets a test run the *exact* production
-    /// entry point (e.g. `decode_wav_fst4_60` in `tests/fst4_sweep.rs`)
+    /// entry point (e.g. `decode_wav_fst4_60` in `tests/fst4_sweep.rs (removed 2026-12-11, in git history)`)
     /// twice — once per algorithm — for direct end-to-end A/B comparison,
     /// without reimplementing `decode_soft`'s BP/zsum control flow
     /// separately in the test and risking that reimplementation drifting

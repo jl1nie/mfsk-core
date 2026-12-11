@@ -753,7 +753,7 @@ assert!(wspr.set_ap_hint(None).is_err());
 | フィールド | 本家 | 読むモード |
 |---|---|---|
 | `band_hz` | `nfa`、`nfb` | WSPR 以外の全モード（wsprd は帯域を受け取らない） |
-| `rx_freq_hz` | `nfqso` | FT8（10 Hz 以内の候補を先にデコード、相手を名指す仮説はこの周波数の 50 Hz 以内だけ、a8、sniper の中心）、FT4 と FST4（同じ AP 規則）、FST4W（探索の中心）、JT9（Rx 周波数パス）、Q65（q3 リスト復号） |
+| `rx_freq_hz` | `nfqso` | FT8（10 Hz 以内の候補を先にデコード、相手を名指す仮説はこの周波数の 50 Hz 以内だけ、a8、sniper の中心）、FT4 と FST4（同じ AP 規則）、FST4W（探索の中心）、JT9（Rx 周波数パス）、Q65（q3 リスト復号と、近くの最良の同期点での `q65_dec0` の `q012` + `q65_loops` の段） |
 | `tol_hz` | `ntol` | FST4W（探索の幅）、JT9（既定 50 Hz）、JT65（平均化の窓）、Q65（F Tol、既定 10 Hz） |
 | `tx_freq_hz` | `nftx` | FT8: この周波数の 50 Hz 以内で両コールサインの仮説 |
 | `depth` | `ndepth & 7` | 全モード。下の表 |
@@ -807,7 +807,7 @@ FT8 と FT4 は `jt9` のコマンドラインの 200〜4000 Hz、FST4 は GUI �
 5. JT65: `deep_search` のときだけ（ヒントバンク）。
 6. JT65 は AP の設定を読まない: WSJT-X の AP パス（`extract.f90`）は未移植（`jt65/chase.rs`、#703）。
 7. WSPR は wsprd のベースバンド全体（1500 ± 187.5 Hz）を探す。`wsprd` も帯域を受け取らない: `fmin` / `fmax` は ±110 Hz の固定値で（`wsprd.c:781`）、この移植はその絞り込みを `WsprExtras::freq_span_hz` を設定したときだけ行う（`wspr/decode.rs`、#697）。`default_params` は WSPR にも帯域を設定するが、WSPR はそれを無視する。
-8. Q65: `rx_freq_hz` / `tol_hz` は AP リストと平均化 q3 デコードの位置を決め（`q65_decode.f90:263-272`）、通常のデコードは `band_hz` を探す。`station.call`・QSO のコールサイン・`ap`・`contest` が AP リストを組み立てるのは、`ap` が Off でなく、自局のコールサインがあり、`rx_freq_hz` が設定されているか `Contest::GridExchange` のとき（何かを変える contest はそれだけ）。
+8. Q65: `rx_freq_hz` / `tol_hz` は `nfqso` / `ntol` で、AP リストと平均化 q3 デコード（`q65_decode.f90:520-533`）と、`ntol` 以内の最良の同期点での `q65_dec0` の段（`q65_dec_q012` と `q65_loops`。C/D/E で、これのないスキャンに対し約 1〜1.8 dB）の位置を決める。そのあとの候補リストが `band_hz` を探す（`score_threshold` は読まない: 採否は `q65_ccf_22` の SNR 6。`max_candidates` は 20 が上限）。`station.call`・QSO のコールサイン・`ap`・`contest` が AP リストを組み立てるのは、`ap` が Off でなく、自局のコールサインがあり、`rx_freq_hz` が設定されているか `Contest::GridExchange` のとき（何かを変える contest はそれだけ）。
 9. FT8 は `ap_hint` の有無にかかわらず、メッセージフィルタ（`/R`、`TU; `、§2.6）のためにも `contest` を読む。
 10. **WSJT-X と異なる**（#704）: 本家は FST4 / FST4W の `emedelay`（`fst4_decode.f90:889-892`）、Q65 の `nQSOprogress` と `lapcqonly`（`q65_decode.f90:212,235,242`。ここでは `CqOnly` は `Full` と同じに働く）を読み、FST4 のノイズブランカのスイープ幅を `ntol` で決める（`fst4_decode.f90:318-319`。ここでは `Fst4Extras::noise_blanker` の `Sweep { ftol_hz }`）。この移植はどれも読まない。FST4 の `contest` は逆で、移植は contest の CQ トークンと Fox の規則を当てるが、本家の FST4 は `ncontest` を受け取らない。
 11. JT65: 本家が `nfqso` を読むのは VHF / 単一デコードの経路だけ（`jt65_decode.f90`）で、それらは未移植。
@@ -1327,12 +1327,23 @@ extras（`Q65Extras`）を持つ:
 | 複数周期にまたがる微弱・電離層散乱信号 | シンボルスペクトルの移動平均（`averaging`） | `params.averaging = true` と連続する `SlotInput::period` | 単一周期のどの戦略でも取れない信号を拾う |
 
 **Q65 の平均**は、別個のリクエスト（0.12 の `MultiPeriodRequest`）ではなくデコーダの状態
-である: `averaging` を有効にすると、各周期が移動平均（`s1a`、重み `1/min(navg, 4)`、3 段
-カスケード。直近 `decoder::MAX_AVERAGED_PERIODS` = 8 周期を保持し、それより古いものの重みは
+である: `averaging` を有効にすると、各周期が移動平均（`s1a`、重み `1/min(navg, 4)`。
+直近 `decoder::MAX_AVERAGED_PERIODS` = 8 周期を保持し、それより古いものの重みは
 `0.75^8` ≈ 10 % 以下）に加えられ、`period` に欠落があるか `None` だと平均はやり直しになる。
-1 周期につき結果は 1 つで、q3 が当たった周期ではラダーを飛ばす（本家は続けて候補ループに入る）。
-平均経路が取るのは探索チューニングと AP リスト / q3 で、`ap_hint`・`fading`・`pileup`・
-`max_drift` は取らない。
+流れは `q65_decode.f90` のとおり: `iavg=1` の `s1a` 上の q3 復号、次に `iavg=2` として
+`s1a` 上で `q65_ccf_22` と `q65_dec_q012`（受信周波数）、そして `s1a` の候補を、**その周期の
+音声**に対する `q65_loops` で復号する（本家のループは平均ではなく単一周期を見る）。受信周波数が
+なければ候補だけが走る。平均経路が取るのは探索チューニング、受信周波数、AP ヒントと
+リスト / q3 で、`fading`・`pileup`・`max_drift` は取らない。crate 独自の 2 段（既定オフ）は
+`extras.averaged_ap_list`（周期をまたいで平均した狭帯域エネルギー上の AP リスト復号）と
+`extras.averaging_ladder`（その上のフェージング・通常 BP）で、下記参照。
+
+**`q65_dec0` への crate の追加**（`Q65Extras`、すべて `false` = 本家の流れ。
+`MfskExtras::q65_options`、`MFSK_Q65_*` も同じ）: `unsmoothed_sync`（#551: 平滑化しない
+スペクトログラム上の最初の同期。AWGN で D/E が 0.8〜3.6 dB 上、スプレッド下では差なし）、
+`admit_sync_peak`（#552: 同期曲線の最高点を SNR 6 未満でも候補にする）、`averaged_ap_list`、
+`averaging_ladder`。同じファイルでの `jt9` b13 との比較は `Q65_BENCHMARK.md` の
+「The receiver as `q65_dec0`」。`max_candidates` の既定は `q65_ccf_22` の `maxcand` と同じ 20。
 
 **Q65 の q3 リスト復号。** `rx_freq_hz` とリスト（`station` と `qso` から作るか、
 `extras.ap_list`）があるとき、`tol_hz`（既定は `jt9` CLI と同じ 10 Hz）は WSJT-X の q3
@@ -2948,8 +2959,7 @@ Rust ホスト消費者に関係する分だけをまとめる。`no_std` と固
 嵌まりやすいフラグ:
 
 - **クレート全体を対象とするコマンドでは `internal-testing` は必須。**
-  無いと `cargo clippy --all-targets --features full` が `fst4_sweep` /
-  `ft4_sweep` / `fst4_wsjtx_samples` で `E0603`（private item）を報告する。
+  無いと `cargo clippy --all-targets --features full` が `fst4_wsjtx_samples` など `__internal` を呼ぶテストで `E0603`（private item）を報告する。
   これはフラグ不足であって、あなたが壊した回帰ではない。
 - **`old-s3-flow` は `nstep-half` を含意する**(2026-12-01 までは `fixed-point`)。 切り離すと、ホストの
   固定小数点が組込（NSPS/2）とは違う時間グリッド（NSTEP=NSPS/4）で走り、

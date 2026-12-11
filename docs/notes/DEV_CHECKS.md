@@ -24,8 +24,7 @@ flag carries the measurement that justified it. The traps:
   reference.
 - **`internal-testing` is not optional for whole-crate commands.**
   Without it, `cargo clippy --all-targets --features full` reports `E0603`
-  private-item errors in `fst4_sweep` / `ft4_sweep` /
-  `fst4_wsjtx_samples`. That's a missing flag, not a regression you
+  private-item errors in `fst4_wsjtx_samples` and the other tests that call `__internal`. That's a missing flag, not a regression you
   introduced — use the hook's own invocation before concluding otherwise.
 - **`jt9` / `jt65` / `q65` stopped being host-only in #390** — they no
   longer force `fft-rustfft` (and with it `std`). Their FFTs go through

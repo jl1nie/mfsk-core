@@ -45,12 +45,12 @@ cargo test -p mfsk-core --features full,internal-testing --release -- --ignored
 
 `--ignored` with no `--test` scope runs *every* `#[ignore]`d function
 in the crate, which includes the tier-C sensitivity sweeps
-(`fst4_sweep`, `ft8_sweep`, `jt9_sweep`, `jt65_sweep`, `wspr_sweep`,
+(`ft8_sweep`, `usecase_sweep`,
 `q65_*_sweep`, …). Those are the ones that consume the ~17 GB
 generated corpora under `embedded-poc/assets/*_sweep/`. **On CI they
 silently skip** — the corpora aren't there, and most of those
 binaries aren't in any CI glob anyway — so the command looks harmless
-in `ci.yml` and is not harmless here. `fst4_sweep` **alone** had not
+in `ci.yml` and is not harmless here. The old `fst4_sweep` **alone** had not
 finished after 35 minutes when it was killed (2026-08-12), and it is
 one of a dozen such binaries.
 
@@ -58,6 +58,11 @@ CI does run some `--ignored` suites, but always scoped per binary
 (`--test q65_ap_sweep --test q65_snr_sweep … -- --ignored`) and
 push-only (or on a PR carrying the `run-full-sweep` label). If you want a
 specific ignored test, name its binary the same way.
+
+**Tier C for Q65 is one task per use** (`q65/u1`-`u6` in `scripts/upstream_tasks.json`, `docs/notes/Q65_BENCHMARK.md`
+"Q65 by use case"): Rx frequency known, EME with a QSO, ionoscatter, averaging, a crowded band with none. A Q65 comparison with `jt9` gives
+both sides the same Rx frequency, F Tol, depth, AP and EME search, and reads the baseline CSV's `upstream=` tag first (`compare` refuses a
+mismatch).
 
 **Tier C** belongs to two moments only: before a release tag, and
 after a change that plausibly moves sensitivity. It has its own

@@ -19,7 +19,13 @@
 #     MFSK_ORACLE_MAX_DRIFT when it is set. Nothing in the decoder changes; it is the only
 #     way to drive stage 5 from jt9, for comparing mfsk-core's `max_drift` with upstream's.
 #
-# Output: target/upstream/build-<tag>/{jt9,wsprd}, and their sha256 on stdout.
+#   JT9_ORACLE_EME_DELAY=1 scripts/build_jt9_upstream.sh ../WSJT-X v3.3.0-beta13
+#     builds into build-<tag>-eme (`-maxdrift-eme` with both) with ONE added statement: the Q65
+#     "Decode at 52 s" `extended_eme_search` (`params%emedelay > 0`, which jt9's command line cannot set, so
+#     its search stops at DT +1 s) is switched on when MFSK_ORACLE_EME_DELAY is set. Nothing in the decoder changes.
+#
+# Output: target/upstream/build-<tag>/{jt9,wsprd,q65sim}, and their sha256 on stdout. (`q65sim` is the tag's own simulator:
+# 2026-12-11 its output was byte-identical to the older ~/wsjtx-build one on AWGN / spread / drift / multi-signal / QSO cases.)
 # The source is exported with `git archive`, so the clone is not touched.
 #
 # WHY A SCRIPT
@@ -52,7 +58,7 @@ WSJTX="${1:-$REPO_ROOT/../WSJT-X}"
 TAG="${2:-v3.2.0-rc1}"
 
 OUT="$REPO_ROOT/target/upstream"
-LABEL="$TAG${JT9_ORACLE_MAX_DRIFT:+-maxdrift}${JT9_TRACE:+-trace}"
+LABEL="$TAG${JT9_ORACLE_MAX_DRIFT:+-maxdrift}${JT9_ORACLE_EME_DELAY:+-eme}${JT9_TRACE:+-trace}"
 SRC="$OUT/wsjtx-$LABEL"
 BUILD="$OUT/build-$LABEL"
 mkdir -p "$OUT"
@@ -79,6 +85,25 @@ new = (old + "\n"
        "         read(oracle_v, *, iostat=oracle_st) oracle_md\n"
        "         if (oracle_st == 0) request%q65%max_drift_symbol_rates = oracle_md\n"
        "      end if\n"
+       "    end block")
+open(path, "w").write(s.replace(old, new, 1))
+PY
+fi
+
+if [ -n "${JT9_ORACLE_EME_DELAY:-}" ]; then
+python3 - "$SRC" <<'PY'
+import sys
+path = sys.argv[1] + "/lib/decoder_engine.f90"
+s = open(path).read()
+old = "request%q65%extended_eme_search=merge(1,0,params%emedelay>0)"
+if s.count(old) != 1:
+    sys.exit(f"{path}: expected exactly one '{old}'")
+new = (old + "\n"
+       "    block\n"
+       "      character(len=16) :: oracle_e\n"
+       "      integer :: oracle_es\n"
+       "      call get_environment_variable('MFSK_ORACLE_EME_DELAY', oracle_e, status=oracle_es)\n"
+       "      if (oracle_es == 0) request%q65%extended_eme_search = 1\n"
        "    end block")
 open(path, "w").write(s.replace(old, new, 1))
 PY
@@ -189,8 +214,8 @@ PY
 ( cd "$BUILD" && cmake -DCMAKE_BUILD_TYPE=Release -DWSJT_SKIP_MAP65=ON -DWSJT_SKIP_QMAP=ON \
     -DWSJT_GENERATE_DOCS=OFF -DWSJT_SKIP_MANPAGES=ON \
     -DWSJTX_QT_MAJOR=5 "$SRC" > cmake.log 2>&1 ) || true
-( cd "$BUILD" && make -j"$(nproc)" jt9 wsprd > make.log 2>&1 ) || {
+( cd "$BUILD" && make -j"$(nproc)" jt9 wsprd q65sim > make.log 2>&1 ) || {
   echo "error: build failed, see $BUILD/make.log" >&2
   exit 1
 }
-sha256sum "$BUILD/jt9" "$BUILD/wsprd"
+sha256sum "$BUILD/jt9" "$BUILD/wsprd" "$BUILD/q65sim"

@@ -11,7 +11,7 @@
 //! this session's own real-hardware measurement found a worst-case
 //! ordering pushes both real decodes on the FST4-60 golden recording to
 //! ~30s of a 30.15s total, versus ~7.4s if the candidate order happened
-//! to be favourable (`tests/fst4_sweep.rs::fst4_60_diag_rung_major_
+//! to be favourable (`tests/fst4_sweep.rs (removed 2026-12-11, in git history)::fst4_60_diag_rung_major_
 //! scheduling`, host-timing projection; confirmed on real CoreS3
 //! hardware via `embedded-shared::apps::fst4_bench`'s `rung_major`
 //! mode).
@@ -33,7 +33,7 @@
 //!
 //! **Omits `llrd`** (the normalised-nsym=1 BP variant, tried *last* in
 //! production's staircase): a targeted ablation
-//! (`tests/fst4_sweep.rs::fst4_60_diag_stage_ablation[_ccir_moderate]`)
+//! (`tests/fst4_sweep.rs (removed 2026-12-11, in git history)::fst4_60_diag_stage_ablation[_ccir_moderate]`)
 //! found it contributes exactly zero additional recall beyond
 //! `llra`/`llrb`/`llre`/`llrc` + OSD, on both the real AWGN and
 //! CCIR-moderate FST4-60 corpora (100 trials/SNR near crossing,

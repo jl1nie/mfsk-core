@@ -374,7 +374,7 @@
 //! observation available at the time — this file's own 2 real decodes
 //! never reach `nsym=8` or OSD, converging in 54-58 ms — is exactly a
 //! single-file result this project's own discipline says not to trust
-//! without checking against real AWGN data. `tests/fst4_sweep.rs`'s
+//! without checking against real AWGN data. `tests/fst4_sweep.rs (removed 2026-12-11, in git history)`'s
 //! `fst4_60_diag_recall_tradeoff` (real FST4-60 AWGN corpus, 20
 //! trials/SNR) found the hypothesis **not confirmed, in the opposite
 //! direction from WSPR's `minsync2`**: near the -26..-28 dB crossing,
@@ -601,7 +601,7 @@ pub fn run_bench(refined_bin: &[u8]) {
     }
 
     // Fifth mode: rung-major scheduling (issue #306 item 3, VK3NV) —
-    // real-hardware confirmation of `tests/fst4_sweep.rs::fst4_60_diag_
+    // real-hardware confirmation of `tests/fst4_sweep.rs (removed 2026-12-11, in git history)::fst4_60_diag_
     // rung_major_scheduling`'s host-timing projection. See
     // `run_rung_major`'s own doc comment.
     if option_env!("MFSK_FST4_BENCH_DEPTH") == Some("rung_major") {
@@ -893,11 +893,11 @@ fn run_llr_stage_probe(refined_bin: &[u8]) {
 
 /// `MFSK_FST4_BENCH_DEPTH=rung_major` mode -- issue #306 item 3 (VK3NV),
 /// step 3 of the two-step host-then-device plan
-/// (`tests/fst4_sweep.rs::fst4_60_diag_rung_major_scheduling` did steps
+/// (`tests/fst4_sweep.rs (removed 2026-12-11, in git history)::fst4_60_diag_rung_major_scheduling` did steps
 /// 1-2 host-side). Calls the real, host-verified
 /// `mfsk_core::__internal::fst4::rung_major::decode_rung_major` (correctness +
 /// AWGN/CCIR-moderate recall checked against production in
-/// `tests/fst4_sweep.rs::fst4_60_diag_decode_rung_major_correctness`)
+/// `tests/fst4_sweep.rs (removed 2026-12-11, in git history)::fst4_60_diag_decode_rung_major_correctness`)
 /// instead of reimplementing the stage sequence in this bench a second
 /// time -- the earlier hand-rolled version here (see git history) is
 /// what that real implementation replaced, after review found its first

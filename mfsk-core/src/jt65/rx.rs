@@ -84,7 +84,7 @@ pub struct Jt65Demod {
     /// (`engine/llr.rs`, `wspr/coarse_baseband.rs`). It is **not
     /// independently calibrated** against a real JT65 signal corpus
     /// (`jt65sim` isn't buildable in this environment; see
-    /// `tests/jt65_sweep.rs`), so treat it as accurate to roughly ±1-2
+    /// `tests/jt65_sweep.rs` (deleted 2026-12-11, in git history)), so treat it as accurate to roughly ±1-2
     /// dB against WSJT-X's own JT65 SNR readout until validated. It is
     /// clamped to `[-30, -1]` the way WSJT-X's display is.
     pub snr_db: f32,

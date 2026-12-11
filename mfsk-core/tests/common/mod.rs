@@ -5,6 +5,7 @@
 pub mod air_channel;
 pub mod channel;
 pub mod corpus;
+pub mod corpus_truth;
 #[allow(dead_code)]
 pub mod iq;
 // The CoreS3 FT4 receiver reproduced on the host. Gated the way it
@@ -126,7 +127,7 @@ pub fn load_wav_f32_opt(path: impl AsRef<std::path::Path>) -> Option<Vec<f32>> {
 ///
 /// Append-mode, writing `header` only when the file doesn't already
 /// exist: `scripts/run-sensitivity-sweeps.sh`'s narrow per-mode/
-/// per-channel reruns (`scripts/sweep-narrow-plan.py`) invoke the same
+/// per-channel reruns (the former `sweep-narrow-plan.py`) invoke the same
 /// sweep binary several times with different `MFSK_*_SWEEP_MODES` /
 /// `_CHANNELS` filters, all pointed at the same output path — each
 /// invocation should add rows, not truncate the previous one's.
@@ -151,8 +152,8 @@ pub fn sweep_csv_writer(env_var: &str, header: &str) -> Option<std::fs::File> {
 /// `#[cfg(feature = "parallel")] ... #[cfg(not(...))] ...` fallback
 /// every sweep test in this suite already hand-rolls at its own call
 /// site (`ft8_sweep.rs`, `ft4_sweep.rs`, `fst4_sweep.rs`,
-/// `wspr_sweep.rs`, `jt65_sweep.rs`, `jt9_sweep.rs`,
-/// `q65_sim_sweep.rs`). Pulled out so a *new* diagnostic doesn't have
+/// `usecase_sweep.rs`,
+/// `q65_usecase_sweep.rs`). Pulled out so a *new* diagnostic doesn't have
 /// to re-derive it — the reason to bother: the one-off diagnostic
 /// probes accumulated in `fst4_sweep.rs` (#306-#312) mostly don't use
 /// this pattern at all and pay for it. `fst4_60_diag_sniper_cap_near_threshold`
@@ -281,7 +282,7 @@ pub fn distinct_extras<S: AsRef<str>>(decoded: &[S], injected: &str) -> u32 {
 /// Parses a corpus filename's SNR tag (`m05` → `-5`, `p03` → `3`) into
 /// its signed dB value. Pulled out of the per-protocol sweep tests
 /// (#421) — `ft8_sweep.rs`, `ft4_sweep.rs`, `fst4_sweep.rs`,
-/// `wspr_sweep.rs`, `jt9_sweep.rs`, `jt65_sweep.rs`, `q65_sim_sweep.rs`
+/// `usecase_sweep.rs`, `q65_usecase_sweep.rs`
 /// and the FST4 DDC sniper probes each carried a byte-identical copy.
 #[allow(dead_code)]
 pub fn parse_snr_tag(tag: &str) -> Option<i32> {

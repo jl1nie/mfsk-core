@@ -544,7 +544,16 @@ fun main() {
     for (name in listOf("JT9", "JT65")) {
         val m = modes.firstOrNull { Mfsk.modeName(it) == name } ?: continue
         MfskDecoder.open(m).use { dec ->
-            val rows = dec.decode(placed(Mfsk.synthesizeJt(m, "CQ", "K1ABC", "FN42", 1500.0f), 0.0f, 60))
+            val slot = placed(Mfsk.synthesizeJt(m, "CQ", "K1ABC", "FN42", 1500.0f), 0.0f, 60)
+            if (name == "JT65") {
+                // sync65 flattens the spectrum by its percentiles: a slot with no noise has no baseline.
+                var x = 0x9E3779B9.toInt()
+                for (i in slot.indices) {
+                    x = x xor (x shl 13); x = x xor (x ushr 17); x = x xor (x shl 5)
+                    slot[i] += ((x.toLong() and 0xFFFFFFFFL).toFloat() / 4294967295f - 0.5f) * 0.5f
+                }
+            }
+            val rows = dec.decode(slot)
             check("$name decodes (${rows.texts()})", rows.any { it.text.contains("CQ K1ABC FN42") })
         }
     }

@@ -1,0 +1,3 @@
+# q65sim-generated use-case sweep corpus -- regenerate with scripts/gen_q65_usecase_wavs.py u5
+*.wav
+truth.tsv

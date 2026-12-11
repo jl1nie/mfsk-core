@@ -44,7 +44,22 @@ fn values_the_gui_cannot_send_decode_as_their_normalised_block() {
         (Mode::Q65A60, "CQ JA1ABC PM95", 1500.0),
     ];
     for (mode, text, f0) in modes {
-        let audio = slot(mode, text, f0);
+        let mut audio = slot(mode, text, f0);
+        if mode == Mode::Jt65 {
+            // JT65's candidate search (`sync65`) flattens the spectrum against percentiles of the
+            // slot, as upstream's does, and a noise-free slot has none: a little noise (xorshift32 +
+            // Box-Muller, fixed seed), at an SNR far above the threshold.
+            let mut st = 0x2545_F491u32;
+            let mut next = || {
+                st ^= st << 13;
+                st ^= st >> 17;
+                st ^= st << 5;
+                (st as f32 + 1.0) / (u32::MAX as f32 + 2.0)
+            };
+            for v in audio.iter_mut() {
+                *v += 0.3 * (-2.0 * next().ln()).sqrt() * (core::f32::consts::TAU * next()).cos();
+            }
+        }
         let base = default_params(mode);
         let bad = base
             .clone()

@@ -65,7 +65,14 @@ final class DecoderTests: XCTestCase {
             let frame = try JT65.encode(call1: "CQ", call2: "K1ABC", gridOrReport: "FN42",
                                         frequencyHz: 1500)
             let decoder = try Decoder(mode: .jt65)
-            let rows = try decoder.decode(placeInSlot(frame, offsetSeconds: 0, slotSeconds: 60))
+            // sync65 flattens the spectrum by its percentiles: a slot with no noise has no baseline.
+            var slot = placeInSlot(frame, offsetSeconds: 0, slotSeconds: 60)
+            var x: UInt32 = 0x9E37_79B9
+            for i in slot.indices {
+                x ^= x << 13; x ^= x >> 17; x ^= x << 5
+                slot[i] += (Float(x) / Float(UInt32.max) - 0.5) * 0.5
+            }
+            let rows = try decoder.decode(slot)
             XCTAssertTrue(rows.contains { $0.text.contains("CQ K1ABC FN42") }, "\(rows.map(\.text))")
         }
         // Q65-30A, 0.5 s in, with the late-and-early window the Rust test sets.

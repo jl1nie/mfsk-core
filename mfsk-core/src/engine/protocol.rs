@@ -220,7 +220,7 @@ pub trait ModulationParams: Copy + Default + 'static {
     /// (`fst4_decode.f90:429-433`), but `LLR_NSYM_MAX=8` alone only
     /// gives `compute_llr_generic` two depths + the deepest ({1,2,8}) —
     /// nsym=4 would otherwise never run. Diagnostic measurement (issue
-    /// #146, `fst4_diag_nsym4_ladder` in `tests/fst4_sweep.rs`) found a
+    /// #146, `fst4_diag_nsym4_ladder` in `tests/fst4_sweep.rs (removed 2026-12-11, in git history)`) found a
     /// real but modest effect: a standalone nsym=4 pass recovered 4/43
     /// (~9%) of near-threshold FST4-30 AWGN failures and 2/38 (~5%) of
     /// FST4-300's, over and above the existing {1,2,8,d} ladder.

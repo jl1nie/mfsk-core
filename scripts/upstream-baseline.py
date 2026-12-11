@@ -84,7 +84,7 @@ def out_path(task):
 def upstream_binary(t):
     if "upstream_path" in t:  # built by its own script, e.g. rjtty by build_jttysim.sh; `upstream_tag` names its release
         return os.path.join(ROOT, t["upstream_path"])
-    return os.path.join(ROOT, "target", "upstream", f"build-{UPSTREAM_TAG}", t["upstream_bin"])
+    return os.path.join(ROOT, "target", "upstream", f"build-{t.get('upstream_tag', UPSTREAM_TAG)}", t["upstream_bin"])
 
 
 def sha256(path):
@@ -114,14 +114,44 @@ def corpus_files(t):
     for p in sorted(glob.glob(os.path.join(corpus_dir(t), "*.wav"))):
         m = rx.match(os.path.basename(p))
         if m:
-            tag = m["tag"]
-            snr = -int(tag[1:]) if tag[0] == "m" else int(tag[1:])
+            tag = m.groupdict().get("tag")  # absent in a per-station corpus: each station's own SNR is in truth.tsv
+            snr = None if tag is None else (-int(tag[1:]) if tag[0] == "m" else int(tag[1:]))
+            if snr is None and t.get("per_station"):  # for `time` only: the file's mean station SNR
+                rows = truth_of(t, p)
+                snr = round(sum(float(r["snr_db"]) for r in rows) / len(rows))
             out.append((p, {g: m[g] for g in t["groups"]}, snr, int(m["trial"])))
     return out
 
 
-def upstream_args(t, group):
+_TRUTH = {}
+
+
+def truth_of(t, wav):
+    """The corpus's `truth.tsv` rows for a file: what the file holds (scripts/gen_q65_usecase_wavs.py: one row a file, columns
+    `file msg freq_hz ...`; scripts/gen_usecase_wavs.py: one row per station, `file station msg ...`). None for a corpus without
+    truth. A single-station task gets the row, a `per_station` task the list of its stations' rows. A sequence's row is named by
+    its base (`..._s<NN>`), without `_p<k>`."""
+    if not t.get("truth"):
+        return None
+    d = corpus_dir(t)
+    if d not in _TRUTH:
+        rows = {}
+        with open(os.path.join(d, "truth.tsv")) as fh:
+            for r in csv.DictReader(fh, delimiter="\t"):
+                r.setdefault("others", "")
+                rows.setdefault(r["file"], []).append(r)
+        _TRUTH[d] = rows
+    base = re.sub(r"_p\d+$", "", os.path.basename(wav)[:-4])
+    rows = _TRUTH[d][base]
+    return rows if t.get("per_station") else rows[0]
+
+
+def upstream_args(t, group, tr=None):
     sub = dict(group)
+    if tr and not isinstance(tr, list):  # the QSO of THIS file: `-c <mycall> -x <hiscall> -g <grid>`
+        sub.update(mycall=tr["mycall"], hiscall=tr["hiscall"], grid=tr["grid"])
+    elif isinstance(tr, list):
+        sub.update(mycall="", hiscall="", grid="")
     if "submode" in group:  # q65: a60 -> period 60, letter A
         sub["period"], sub["letter"] = group["submode"][1:], group["submode"][0].upper()
     return [a.format(**sub) for a in t["upstream_args"]]
@@ -130,7 +160,8 @@ def upstream_args(t, group):
 # ── upstream output ────────────────────────────────────────────────────────
 
 _JT9 = re.compile(r"\s*\d+\s+-?\d+\s+(-?[\d.]+)\s+(\d+)\s+\S\s+(.*?)\s*$")
-_TAIL = re.compile(r"(\s+\?)?(\s+a\d+)?(\s+(q\d))?\s*$")
+# `q<type>` and, for an averaged decode (q3), the number of periods after it: `q32` is type 3 over 2 periods
+_TAIL = re.compile(r"(\s+\?)?(\s+a\d+)?(\s+(q\d)\d*)?\s*$")
 _WSPRD = re.compile(r"\s*\S+\s+-?\d+\s+(-?[\d.]+)\s+([\d.]+)\s+-?\d+\s+(.*?)\s*$")
 
 
@@ -157,8 +188,28 @@ def parse(stdout, fmt):
     return out
 
 
-def score(t, decodes, qtypes=None):
+def score_stations(rows, decodes, qtypes=None):
+    """A crowded or beacon file: one `(hit, extra)` per station, `extra` (the distinct decodes that are nobody's message) on
+    the first station's row only, so a file's extras are counted once."""
+    known = {r["msg"] for r in rows}
+    extra = len({msg for _dt, _f, msg, _q in decodes if msg not in known})
+    out = []
+    for i, r in enumerate(rows):
+        hit = any(msg == r["msg"] and abs(f - float(r["freq_hz"])) <= float(r["tol_hz"])
+                  and (qtypes is None or q in qtypes) for _dt, f, msg, q in decodes)
+        out.append((hit, extra if i == 0 else 0))
+    return out
+
+
+def score(t, decodes, qtypes=None, group=None, tr=None):
     s = t["score"]
+    if isinstance(tr, list):
+        return score_stations(tr, decodes, qtypes)
+    if tr:  # this file's own message and frequency; the other stations of a crowded file are not "extra"
+        known = {tr["msg"]} | {o.split("@")[0] for o in tr["others"].split(";") if o}
+        hit = any(msg == tr["msg"] and abs(f - float(tr["freq_hz"])) <= float(tr["tol_hz"])
+                  and (qtypes is None or q in qtypes) for _dt, f, msg, q in decodes)
+        return hit, len({msg for _dt, _f, msg, _q in decodes if msg not in known})
     hit = any(
         msg == s["msg"]
         and (s.get("freq") is None or abs(f - s["freq"]) <= s["freq_tol"])
@@ -172,22 +223,59 @@ def score(t, decodes, qtypes=None):
     return hit, len(others) if s.get("count_frames") else len(set(others))
 
 
-def run_upstream(binary, args, wav, cwd):
+def run_upstream(binary, args, wav, cwd, env=None):
     shutil.copy(wav, os.path.join(cwd, "000000_0000.wav"))
     t0 = time.perf_counter()
-    r = subprocess.run([binary, *args, "000000_0000.wav"], cwd=cwd, capture_output=True, text=True)
+    r = subprocess.run([binary, *args, "000000_0000.wav"], cwd=cwd, capture_output=True, text=True,
+                       env=dict(os.environ, **(env or {})))
     return r.stdout, time.perf_counter() - t0
+
+
+_JT9_UTC = re.compile(r"\s*(\d+)\s+-?\d+\s+(-?[\d.]+)\s+(\d+)\s+\S\s+(.*?)\s*$")
+
+
+def _gen_sequence(t, wav, group):
+    """A sequence task (q65 u4): one `jt9` process over the files of a sequence, in order, so its averaging carries over.
+    The corpus names the periods `..._s<seq>_p<k>.wav`; `jt9` wants `<yymmdd>_<hhmm>.wav` slots of the same parity, which
+    is what `q65sim` itself names them (the period in minutes /30 apart). Rows: `k<k>` passes when the message is in the
+    decodes of period 1..k; `extra` is the distinct other messages over the whole sequence. `jt9` prints the time as `hhmmss`
+    below 60 s and `hhmm` from 60 s up, so a 30 s period's is divided by 100 to meet the file name's."""
+    n, tr = t["sequence"]["periods"], truth_of(t, wav)
+    period = int(group["submode"][1:])
+    step = period // 30
+    with tempfile.TemporaryDirectory() as d:
+        names = []
+        for k in range(1, n + 1):
+            names.append(f"260101_{(k - 1) * step:04d}.wav")
+            shutil.copy(wav.replace("_p1.wav", f"_p{k}.wav"), os.path.join(d, names[-1]))
+        r = subprocess.run([upstream_binary(t), *upstream_args(t, group, tr), *names], cwd=d, capture_output=True, text=True,
+                           env=dict(os.environ, **(t.get("upstream_env") or {})))
+    period_of = {int(nm[7:11]): i + 1 for i, nm in enumerate(names)}
+    first, other = None, set()
+    for line in r.stdout.splitlines():
+        m = _JT9_UTC.match(line)
+        if not m:
+            continue
+        msg, f = _TAIL.sub("", m[4]), float(m[3])
+        if msg == tr["msg"] and abs(f - float(tr["freq_hz"])) <= float(tr["tol_hz"]):
+            first = min(first or 99, period_of.get(int(m[1]) // (100 if period < 60 else 1), 99))
+        else:
+            other.add(msg)
+    return {f"k{k}": (first is not None and first <= k, len(other)) for k in range(1, n + 1)}
 
 
 def _gen_one(a):
     task, wav, group = a
     t = tasks()[task]
+    if "sequence" in t:
+        return _gen_sequence(t, wav, group)
     with tempfile.TemporaryDirectory() as d:
-        stdout, _ = run_upstream(upstream_binary(t), upstream_args(t, group), wav, d)
+        tr = truth_of(t, wav)
+        stdout, _ = run_upstream(upstream_binary(t), upstream_args(t, group, tr), wav, d, t.get("upstream_env"))
     dec = parse(stdout, t["score"].get("format", "jt9"))
     if "modes" in t:
-        return {m: score(t, dec, set(q)) for m, q in t["modes"].items()}
-    return {None: score(t, dec)}
+        return {m: score(t, dec, set(q), group, tr) for m, q in t["modes"].items()}
+    return {None: score(t, dec, None, group, tr)}
 
 
 def cmd_generate(task, jobs):
@@ -211,10 +299,17 @@ def cmd_generate(task, jobs):
         fh.write(f"# written by scripts/upstream-baseline.py generate; machine={platform.machine()}\n")
         fh.write(",".join(cols + ["snr_db", "trial", "pass", "extra"]) + "\n")
         for (p, g, snr, trial), r in zip(files, res):
-            for mode, (hit, extra) in r.items():
+            for mode, v in r.items():
                 key = [g[c] for c in t["groups"]] + ([mode] if mode else [])
-                fh.write(",".join(key + [str(snr), str(trial), str(int(hit)), str(extra)]) + "\n")
-    print(f"wrote {path}: {len(files)} files")
+                if t.get("per_station"):  # one row per station: its own SNR, trial = file * 100 + station
+                    tr = truth_of(t, p)
+                    for k, (hit, extra) in enumerate(v):
+                        fh.write(",".join(key + [str(round(float(tr[k]["snr_db"]))), str(trial * 100 + k), str(int(hit)),
+                                                 str(extra)]) + "\n")
+                else:
+                    hit, extra = v
+                    fh.write(",".join(key + [str(snr), str(trial), str(int(hit)), str(extra)]) + "\n")
+    print(f"wrote {path}: {len(files)} files" + (" (one row per station)" if t.get("per_station") else ""))
 
 
 # ── compare ────────────────────────────────────────────────────────────────
@@ -254,6 +349,9 @@ def header(path):
             if body.startswith("upstream_args="):
                 out["upstream_args"] = body.split("=", 1)[1]
                 continue
+            if body.startswith("upstream="):  # `upstream=<bin> <tag> sha256=<hex>`
+                words = body.split()
+                out["upstream_tag"] = words[1] if len(words) > 1 and "=" not in words[1] else None
             for part in body.split():
                 if "=" in part:
                     k, v = part.split("=", 1)
@@ -284,6 +382,13 @@ def cmd_compare(task, crate_csv, alpha, extra_tol):
     if not os.path.exists(up_path):
         sys.exit(f"{up_path}: missing -- run `generate {task}` first")
     h = header(up_path)
+    # A task names the release it is measured against (`upstream_tag`); a baseline written at another one is not
+    # comparable (#796: an rc1 CSV was read as b13's, and gave a false E60 lead).
+    want = t.get("upstream_tag", UPSTREAM_TAG)
+    got = h.get("upstream_tag")
+    if got != want:
+        sys.exit(f"{up_path} was generated with {got or '?'}, the task is measured against {want} -- "
+                 f"regenerate it (MFSK_UPSTREAM_TAG={want} upstream-baseline.py generate {task})")
     stamp = corpus_stamp(t)
     if h.get("seed") != stamp.get("seed") or h.get("simulator_sha256") != stamp.get("simulator_sha256"):
         sys.exit(f"{up_path} was generated on another corpus (seed {h.get('seed')}, simulator "
@@ -296,7 +401,8 @@ def cmd_compare(task, crate_csv, alpha, extra_tol):
     print(f"upstream: {h.get('upstream')} {h.get('upstream_args', '')}".rstrip())
     print(f"{'group':22} {'trials':>6} {'both':>5} {'up only':>8} {'crate only':>10} {'p':>6}"
           f" {'x up':>7} {'x crate':>8} {'delta':>6} {'extra up/crate':>15}")
-    flagged = False
+    known = t.get("known_gap", {})
+    flagged = noted = False
     for g in sorted({k[:-2] for k in shared}, key=lambda g: [int(x) if x.isdigit() else x for x in g]):
         keys = [k for k in shared if k[:-2] == g]
         both = sum(up[k][0] and me[k][0] for k in keys)
@@ -307,15 +413,26 @@ def cmd_compare(task, crate_csv, alpha, extra_tol):
         counted = all(me[k][1] is not None for k in keys)
         eu = sum(up[k][1] or 0 for k in keys)
         em = sum(me[k][1] or 0 for k in keys) if counted else None
-        bad = (p < alpha and up_only > me_only) or (em is not None and em > eu + extra_tol)
+        behind = p < alpha and up_only > me_only
+        more_extra = em is not None and em > eu + extra_tol
+        # A recorded gap (task `known_gap`: issue + the most upstream-only files a group may have) is shown as `~~`
+        # and is not an error while it stays inside the record; a wider one, or any extra decode, is `!!` again.
+        cap = known.get("up_only_max", {}).get("/".join(g))
+        excused = behind and not more_extra and cap is not None and up_only <= cap
+        bad = (behind and not excused) or more_extra
         flagged |= bad
+        noted |= excused
         fmt = lambda v: f"{v:7.2f}" if v is not None else "      -"
         delta = f"{xm - xu:+6.2f}" if xu is not None and xm is not None else "     -"
         ex = f"{eu:7}/{em:<7}" if em is not None else f"{eu:7}/{'-':<7}"
         print(f"{'/'.join(g):22} {len(keys):6} {both:5} {up_only:8} {me_only:10} {p:6.3f} {fmt(xu)} {fmt(xm):>8}"
-              f" {delta} {ex}{'  !!' if bad else ''}")
+              f" {delta} {ex}{'  !!' if bad else '  ~~' if excused else ''}")
     print("\n!! = significantly more upstream-only decodes than crate-only (McNemar), or more unexpected"
-          f" decodes than upstream + {extra_tol}." if flagged else "\nno group behind upstream.")
+          f" decodes than upstream + {extra_tol}." if flagged else "\nno group behind upstream"
+          + (" beyond the recorded gap." if noted else "."))
+    if noted:
+        print(f"~~ = behind upstream, as recorded in the task's known_gap (#{known.get('issue')}: {known.get('note', '')}); "
+              "not an error while up-only stays within the recorded maximum.")
     return 1 if flagged else 0
 
 
@@ -340,6 +457,13 @@ def rows_per_file(t):
     return len(t["modes"]) if "modes" in t else 1
 
 
+def rows_for(t, files):
+    """Rows the crate's sweep writes for these files: one per mode, or one per station of a `per_station` task."""
+    if t.get("per_station"):
+        return sum(len(truth_of(t, f[0])) for f in files)
+    return len(files) * rows_per_file(t)
+
+
 def run_crate(t, exe, corpus, out, extra_env=None):
     """Run the task's sweep over `corpus` into `out`. The test resolves its corpus
     from CARGO_MANIFEST_DIR when the dir env is unset, which only `cargo test`
@@ -355,48 +479,17 @@ def run_crate(t, exe, corpus, out, extra_env=None):
         sys.exit(f"the crate sweep failed:\n{r.stdout[-1500:]}{r.stderr[-1500:]}")
 
 
-def narrow_windows(kind):
-    """{mode: (lo, hi)} from sweep-narrow-plan.py, as run-sensitivity-sweeps.sh narrows FST4."""
-    r = subprocess.run([sys.executable, os.path.join(HERE, "sweep-narrow-plan.py")], capture_output=True, text=True)
-    out = {}
-    for line in r.stdout.splitlines():
-        p = line.split("\t")
-        if len(p) == 4 and p[0] == kind:
-            out[p[1]] = (p[2], p[3])
-    return out
-
-
 def cmd_run(task, csv_dir, alpha, extra_tol, per_cell):
     t = tasks()[task]
     os.makedirs(csv_dir, exist_ok=True)
     out = os.path.join(csv_dir, task.replace("/", "_") + ".csv")
     exe = crate_test_binary(t)
     files = corpus_files(t)
-    if t.get("narrow") == "fst4":
-        # The same windows as the runner's own FST4 sweep, so the task costs what that does.
-        wins = narrow_windows("fst4")
-        merged, expected = [], 0
-        for mode in sorted({f[1]["mode"] for f in files}, key=int):
-            env = {"MFSK_FST4_SWEEP_MODES": mode}
-            lo, hi = wins.get(mode, (None, None))
-            if lo is not None:
-                env.update(MFSK_FST4_SWEEP_SNR_MIN=lo, MFSK_FST4_SWEEP_SNR_MAX=hi)
-            expected += sum(1 for f in files if f[1]["mode"] == mode
-                            and (lo is None or int(lo) <= f[2] <= int(hi)))
-            part = out + f".{mode}"
-            run_crate(t, exe, corpus_dir(t), part, env)
-            with open(part) as fh:
-                lines = fh.readlines()
-            merged += lines if not merged else lines[1:]
-            os.remove(part)
-        with open(out, "w") as fh:
-            fh.writelines(merged)
-    else:
-        run_crate(t, exe, corpus_dir(t), out)
-        expected = len(files)
+    run_crate(t, exe, corpus_dir(t), out)
     n = len(read_rows(out, t))
-    if n != expected * rows_per_file(t):
-        sys.exit(f"the crate sweep for {task} wrote {n} rows, expected {expected * rows_per_file(t)}")
+    want = rows_for(t, files)
+    if n != want:
+        sys.exit(f"the crate sweep for {task} wrote {n} rows, expected {want}")
     status = cmd_compare(task, out, alpha, extra_tol)
     print()
     cmd_time(task, per_cell)
@@ -425,13 +518,13 @@ def cmd_time(task, per_cell):
 
     binary = upstream_binary(t)
     wd = tempfile.mkdtemp()
-    run_upstream(binary, upstream_args(t, pick["crossing"][0][1]), pick["crossing"][0][0], wd)  # warm wisdom
+    run_upstream(binary, upstream_args(t, pick["crossing"][0][1], truth_of(t, pick["crossing"][0][0])), pick["crossing"][0][0], wd, t.get("upstream_env"))  # warm wisdom
     exe = crate_test_binary(t)
     print(f"{task}: ms per file, one file at a time, single-threaded")
     for kind, fs in pick.items():
         up_ms = []
         for f in fs:
-            _stdout, wall = run_upstream(binary, upstream_args(t, f[1]), f[0], wd)
+            _stdout, wall = run_upstream(binary, upstream_args(t, f[1], truth_of(t, f[0])), f[0], wd, t.get("upstream_env"))
             if t["upstream_bin"] == "jt9":
                 with open(os.path.join(wd, "timer.out")) as fh:
                     wall = next(float(l.split()[1]) for l in fh if l.split()[:1] == ["jt9"])
@@ -439,16 +532,18 @@ def cmd_time(task, per_cell):
         sub = tempfile.mkdtemp()
         for f in fs:
             os.symlink(f[0], os.path.join(sub, os.path.basename(f[0])))
+        # a per-file truth corpus is scored from its truth.tsv, which sits beside the WAVs
+        truth_tsv = os.path.join(os.path.dirname(fs[0][0]), "truth.tsv")
+        if os.path.exists(truth_tsv):
+            os.symlink(truth_tsv, os.path.join(sub, "truth.tsv"))
         csv_out = os.path.join(sub, "rows.csv")
         extra = {"RAYON_NUM_THREADS": "1"}
-        if t.get("narrow") == "fst4":
-            extra["MFSK_FST4_SWEEP_MODES"] = ",".join(sorted({f[1]["mode"] for f in fs}, key=int))
         t0 = time.perf_counter()
         run_crate(t, exe, sub, csv_out, extra)
         crate_ms = (time.perf_counter() - t0) * 1000 / len(fs)
         n = len(read_rows(csv_out, t))
-        if n != len(fs) * rows_per_file(t):
-            sys.exit(f"the timed crate run wrote {n} rows for {len(fs)} files")
+        if n != rows_for(t, fs):
+            sys.exit(f"the timed crate run wrote {n} rows for {len(fs)} files, expected {rows_for(t, fs)}")
         shutil.rmtree(sub)
         u = sum(up_ms) / len(up_ms)
         print(f"  {kind:9} {len(fs):3} files  upstream {u:8.1f}  crate {crate_ms:8.1f}  ratio {crate_ms / u:5.2f}")

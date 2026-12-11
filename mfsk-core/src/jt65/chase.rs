@@ -517,7 +517,7 @@ mod tests {
 
     /// Same guardrail, against a genuine signal buried far below the
     /// sweep's known-impossible floor (< -25 dB, see
-    /// `tests/jt65_sweep.rs`'s recall table) rather than pure noise —
+    /// `tests/jt65_sweep.rs`'s (deleted 2026-12-11, in git history) recall table) rather than pure noise —
     /// covers the case where a real (but hopelessly weak) carrier's
     /// structure could in principle bias trials toward a plausible-but-
     /// wrong codeword differently than unstructured noise would.

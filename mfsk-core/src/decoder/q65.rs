@@ -21,7 +21,7 @@ use crate::q65::rx::MultiPeriod;
 use crate::q65::{DecodeRequest, Q65Result, Q65SubMode};
 
 /// The periods whose audio an averaging decoder keeps. The spectra average
-/// saturates at `min(navg, 4)` (`q65.f90:300-304`), so a period older than
+/// saturates at `min(navg, 4)` (`q65.f90:669-674`), so a period older than
 /// this has a weight of `0.75^8` (10 %) or less in it.
 pub const MAX_AVERAGED_PERIODS: usize = 8;
 
@@ -49,6 +49,17 @@ pub struct Q65Extras {
     pub pileup: bool,
     /// Frequency drift search, in bins (`max_drift`).
     pub max_drift: u32,
+    /// DIVERGENCE from WSJT-X (#551): a first sync on the unsmoothed spectrogram, before `q65_ccf_22`'s smoothed one.
+    /// Finds weak D/E signals a smoothed sync misses on a clean channel (0.8-3.6 dB on AWGN); no gain under spread.
+    /// Plain and AP-hint scans only: the fading and AP-list scans always run their own two-stage sync.
+    pub unsmoothed_sync: bool,
+    /// DIVERGENCE from WSJT-X (#552): the sync curve's highest point is a candidate even below `q65_ccf_22`'s SNR 6.
+    pub admit_sync_peak: bool,
+    /// DIVERGENCE from WSJT-X: with averaging, the AP-list decode on averaged narrow energies (not in `q65_decode.f90`).
+    pub averaged_ap_list: bool,
+    /// DIVERGENCE from WSJT-X: with averaging, fast-fading {3, 8, 15} x {Gaussian, Lorentzian} and plain BP over
+    /// averaged narrow energies (not in `q65_decode.f90`).
+    pub averaging_ladder: bool,
     /// The fast-fading metric: model and `b90 x Ts` (the spread bandwidth times the symbol period, dimensionless; a value
     /// that is not finite and positive decodes nothing). Not Hz, as this doc said until beta13's port.
     pub fading: Option<(FadingModel, f32)>,
@@ -156,6 +167,14 @@ fn decode<P: Q65SubMode>(
         None
     };
 
+    let scan_options = crate::q65::dec0::ScanOptions {
+        rx: params
+            .rx_freq_hz
+            .map(|nfqso| crate::q65::dec0::RxWindow { nfqso, ntol: ftol }),
+        unsmoothed_sync: extras.unsmoothed_sync,
+        admit_sync_peak: extras.admit_sync_peak,
+        ..Default::default()
+    };
     let (results, exhausted, candidates): (Vec<Q65Result>, bool, Option<u32>) =
         match (params.averaging, slot.period) {
             (true, Some(n)) => {
@@ -181,18 +200,28 @@ fn decode<P: Q65SubMode>(
                         drift_hz: 0.0,
                     });
                 let ctx = crate::q65::decode_request::ctx_from_hash_table(Some(&state.table));
+                let opts = crate::q65::rx::AvgOptions {
+                    scan: scan_options,
+                    depth: grid_depth(params.depth),
+                    ap_hint: extras.ap_hint.as_ref().map(|h| crate::q65::rx::Q65Ap {
+                        hint: h,
+                        pileup: extras.pileup,
+                    }),
+                    averaged_ap_list: extras.averaged_ap_list,
+                    averaging_ladder: extras.averaging_ladder,
+                };
                 let mut d = state
                     .avg
-                    .step::<P>(audio, 12_000, nominal, &search, ap_list, q3, &ctx);
+                    .step::<P>(audio, 12_000, nominal, &search, ap_list, q3, &opts, &ctx);
                 state.avg.forget_beyond(MAX_AVERAGED_PERIODS);
-                if let Some(d) = d.as_mut() {
+                for d in d.iter_mut() {
                     d.dt_sec = (d.start_sample as f32 - nominal as f32) / 12_000.0;
                     if let Some(cb) = cb.as_ref() {
                         cb(d);
                     }
                 }
-                // One decode per period, whose unit is a whole period: not cut by a budget.
-                (d.into_iter().collect(), false, state.avg.last_candidates)
+                // The decodes of a period, whose unit is a whole period: not cut by a budget.
+                (d, false, state.avg.last_candidates)
             }
             _ => {
                 state.avg = MultiPeriod::default();
@@ -203,6 +232,8 @@ fn decode<P: Q65SubMode>(
                     .depth(grid_depth(params.depth))
                     .pileup(extras.pileup)
                     .max_drift(extras.max_drift)
+                    .unsmoothed_sync(extras.unsmoothed_sync)
+                    .admit_sync_peak(extras.admit_sync_peak)
                     .hash_table(Arc::clone(&state.table));
                 if let Some(f) = params.rx_freq_hz {
                     req = req.rx_freq(f);

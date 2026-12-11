@@ -33,7 +33,7 @@
 //! OSD cost in `process_candidate_basic` and — for a real signal —
 //! converges on the same refined position and decode outcome. Measured
 //! on the WSJT-X FT4 golden WAV (`ft4_diag_candidate_cost_split`,
-//! `tests/ft4_sweep.rs`): the generic search emits 2000 candidates across
+//! `tests/ft4_sweep.rs (removed 2026-12-11, in git history)`): the generic search emits 2000 candidates across
 //! only 440 distinct frequencies (4.5× redundancy), and the dominant
 //! per-candidate cost by far is `ft4_sync_search` itself (5.09 s summed,
 //! vs 1.46 s inferred LLR+BP+OSD, out of ~6.65 s total) — so a faithful

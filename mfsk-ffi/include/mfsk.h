@@ -473,6 +473,26 @@
 #define MFSK_PARAM_EME_DELAY (1 << 2)
 
 /**
+ * [`MfskExtras::q65_options`]: a first sync on the unsmoothed spectrogram (#551; not WSJT-X's).
+ */
+#define MFSK_Q65_UNSMOOTHED_SYNC (1 << 0)
+
+/**
+ * The sync curve's highest point is a candidate below SNR 6 (#552; not WSJT-X's).
+ */
+#define MFSK_Q65_ADMIT_SYNC_PEAK (1 << 1)
+
+/**
+ * With averaging, the AP-list decode on averaged narrow energies (not WSJT-X's).
+ */
+#define MFSK_Q65_AVERAGED_AP_LIST (1 << 2)
+
+/**
+ * With averaging, the fast-fading and plain BP ladder on averaged narrow energies (not WSJT-X's).
+ */
+#define MFSK_Q65_AVERAGING_LADDER (1 << 3)
+
+/**
  * [`MfskParams::ap_mode`]: no AP (`lft8apon = .false.`).
  */
 #define MFSK_AP_OFF 0
@@ -1633,6 +1653,12 @@ typedef struct MfskExtras {
      * Q65: 0 Gaussian, 1 Lorentzian. Read only with `fading_b90_ts`.
      */
     uint32_t fading_model;
+    /**
+     * Q65: `MFSK_Q65_*` bits, the crate's additions to WSJT-X's flow (all off is `q65_dec0`'s): a first sync on the
+     * unsmoothed spectrogram, the sync peak admitted below SNR 6, the AP-list decode and the fast-fading ladder on
+     * averaged energies.
+     */
+    uint32_t q65_options;
 } MfskExtras;
 
 /**

@@ -78,6 +78,23 @@ as `jt9` does, and the old hint on the new API reproduces the 0.12 crossings. WS
 is now 217 of 260 with one upstream-only and none crate-only (it was 5 and 4):
 after the `wsprd` port of this release (`WSPR_UPSTREAM.md`).
 
+## By use case, 2026-12-11 (FST4, FST4W, JT65, JT9, WSPR, FT4; `jt9` / `wsprd` v3.3.0-beta13)
+
+Each file is its own pattern (message, frequency, DT, fading or drift, station set, noise; `truth.tsv`), made by `scripts/gen_usecase_wavs.py` from simulators built at b13; the crowded tasks score each station. Same Rx frequency, tolerance, depth and QSO context on both sides, as for Q65 (`Q65_BENCHMARK.md`, "Q65 by use case").
+
+| task | files | result against upstream |
+|---|---|---|
+| `fst4/u1` (periods 15-300 s x awgn / b13 Watterson x near / far), `fst4/u2` (2-8 stations) | 1 536, 72 | no group behind upstream; 0 unexpected decodes |
+| `fst4w/u1`, `fst4w/u2` (2-8 beacons) | 384, 72 | no group behind upstream; 0 unexpected |
+| `jt9/u1` (300-2 770 Hz, DT -1.5..1.5 s), `jt9/u2` (3-12 stations) | 120, 60 | no group behind upstream; 0 unexpected |
+| `wspr/u1` (drift +-2 Hz/min), `wspr/u2` (10-40 beacons) | 96, 1 400 rows | no group behind upstream; 0 unexpected |
+| `ft4/u1` (awgn / b13 Watterson), `ft4/u2` (5-30 stations, half faded) | 384, 96 | no group behind upstream; 1 unexpected where upstream has none |
+| `jt65/u1` (JT65A, QSO context), `jt65/u2` (disturbed path) | 120, 135 | **behind upstream**: upstream-only 8 / 14 files against crate-only 0, crossing +0.8 / +2.4 dB; 0 unexpected decodes (as jt9) |
+
+The JT65 candidate search was the cause of the unexpected decodes (#798): the crate kept the best eight (row, bin) scores, one signal's own neighbours, where `sync65` keeps one lag per local maximum over frequency. With `sync65` ported, and each decode subtracted at once as `jt65_decode.f90:455` does (the side lobes of a strong frame then find nothing left), the unexpected decodes went from 52 to 0 and the upstream-only files from 13 / 15 to 8 / 14. The rest of the sensitivity gap is recorded, not chased (#799). Two things the Fortran says that the first reading missed: the second gate of `jt65_decode.f90:444-449` is jumped over by `:435` for every decode that did not go through averaging, so it is dead code in b13 (as Q65's Max Drift was, #797); and `sync65` passes `ccfmax`, not the lag's own correlation, to `peakup`.
+
+The tasks `fst4w/t1`, `jt65/t1`, `jt9/t1` and `wspr/t1` of the tables above were removed on 2026-12-11 with their corpora (`fst4w_sweep`, `jt65_sweep`, `jt9_sweep`, `wspr_sweep`), replaced by the use-case tasks; `ft4/t1` and `fst4/t1` stay (their corpora feed diagnostics). The old tables stand as the record of what was measured then.
+
 ## Time, 2026-10-11 (FT8, FT4, FST4, JT65; WSPR, JT9, Q65: 2026-10-04; JTTY: 2026-10-01; FST4W: 2026-10-11)
 
 Crate's time as a fraction of upstream's on the same files.

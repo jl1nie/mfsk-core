@@ -537,7 +537,7 @@ pub fn bp_decode_generic_kind_with_scratch<P: LdpcParams>(
 /// mask (callers with an AP hint should not use this; see
 /// [`crate::fec::Ldpc240_101`]'s `FecCodec::decode_soft` AP gate).
 ///
-/// Diagnostic measurement (`fst4_diag_zsum_osd` in `tests/fst4_sweep.rs`,
+/// Diagnostic measurement (`fst4_diag_zsum_osd` in `tests/fst4_sweep.rs (removed 2026-12-11, in git history)`,
 /// issue #146) on FST4-120 near-threshold AWGN trials found this input
 /// recovers real additional decodes beyond OSD-on-raw-channel-LLR (35 of
 /// 106 OSD-relevant trials) at the cost of only 3 where raw succeeds and

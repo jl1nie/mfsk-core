@@ -40,7 +40,15 @@ fn expected_dt_sec(mode: Mode, synth_len: usize) -> f32 {
 /// covers the slow modes' DT grids (measured: FST4-1800 +0.12 s, Q65-300A -0.136 s), and the 30 ms
 /// floor still fails FT4 placed by `tx_start_offset_s` (its tones 48 ms late; measured +0.0475 s).
 fn dt_tol_sec(mode: Mode) -> f32 {
-    (mode.meta().symbol_dt / 16.0).max(0.03)
+    let sixteenth = (mode.meta().symbol_dt / 16.0).max(0.03);
+    // Q65's start is `q65_ccf_22`'s lag on the `nsps / 8` grid (`q65_dec0`), and `q65_loops` takes the first cell
+    // that decodes: a noise-free frame between two columns lands up to a column off (measured 2026-12-11, start as
+    // `(xdt + 0.5) * fs`: Q65-60A..E +0.075 s, Q65-30A +0.0375 s). One eighth of a symbol.
+    if mode.name().starts_with("Q65") {
+        // plus a 10 % margin: the measured +0.075 s is exactly one column.
+        return sixteenth.max(mode.meta().symbol_dt / 8.0 * 1.1);
+    }
+    sixteenth
 }
 
 /// `frame` where the registry says the mode's buffer goes, in a period of silence, plus a little

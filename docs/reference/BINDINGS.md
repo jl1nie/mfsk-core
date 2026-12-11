@@ -298,6 +298,7 @@ missing option.
 | `pileup` | **Q65 Pileup**: an AP hint naming both callsigns and nothing after them leaves the spare 78th bit free, so a reply carrying the "copied last Tx" flag still matches. Needs an AP hint | Q65 |
 | `max_drift` | **Max Drift**, spectrum bins 0..=50: search a linear tone drift across the frame and take it out. Costs `2*bins+1` times the plain search; 0 is off | Q65 |
 | `fading_b90_ts`, `fading_model` | the fast-fading metric: spread bandwidth times symbol period (NaN is plain AWGN); model 0 Gaussian, 1 Lorentzian, read only with `fading_b90_ts` | Q65 |
+| `q65_options` | `MFSK_Q65_*` bits, the crate's additions to WSJT-X's `q65_dec0` flow, all off by default: `UNSMOOTHED_SYNC` (#551), `ADMIT_SYNC_PEAK` (#552), `AVERAGED_AP_LIST`, `AVERAGING_LADDER` (with averaging). Not in the Kotlin / Swift wrappers yet | Q65 |
 
 A Pileup reply comes back with `MFSK_DECODE_FLAG_COPIED_LAST_TX` in
 `MfskDecode::flags`, which WSJT-X shows as `#`; to send one,

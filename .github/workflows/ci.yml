@@ -321,7 +321,7 @@ jobs:
       # `internal-testing` (issue #203) is added alongside `full` here
       # and in every `cargo test` invocation below because `--all-targets`
       # compiles `mfsk-core/tests/*.rs`, and some of those integration
-      # tests (`fst4_sweep.rs`, `ft4_sweep.rs`, `fst4_wsjtx_samples.rs`)
+      # tests (`fst4_wsjtx_samples.rs` and others)
       # call `core::pipeline` diagnostics that are `pub(crate)` on the
       # default feature set. Deliberately NOT added to the `cargo doc`
       # / `cargo publish` steps further down — those must keep building

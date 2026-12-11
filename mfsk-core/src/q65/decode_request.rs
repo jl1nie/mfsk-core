@@ -127,6 +127,10 @@ pub struct DecodeRequest<'a, P: Q65SubMode> {
     pileup: bool,
     /// Set via [`DecodeRequest::max_drift`]; 0 is off.
     max_drift: u32,
+    /// Set via [`DecodeRequest::unsmoothed_sync`].
+    unsmoothed_sync: bool,
+    /// Set via [`DecodeRequest::admit_sync_peak`].
+    admit_sync_peak: bool,
     ap_list: Option<&'a [[i32; 63]]>,
     fading: Option<(FadingModel, f32)>,
     /// Set via [`DecodeRequest::on_result`] — see that method's doc
@@ -161,6 +165,8 @@ impl<'a, P: Q65SubMode> DecodeRequest<'a, P> {
             depth: super::rx::GridDepth::Fast,
             pileup: false,
             max_drift: 0,
+            unsmoothed_sync: false,
+            admit_sync_peak: false,
             ap_list: None,
             fading: None,
             on_result: None,
@@ -227,6 +233,10 @@ impl<'a, P: Q65SubMode> DecodeRequest<'a, P> {
     /// narrows its window to `nfqso ± ntol` when this is on, so narrow
     /// [`SearchParams`]' frequency window to match. Applies to the plain
     /// and [`Self::ap_hint`] scans; `.ap_list()` and `.fading()` ignore it.
+    ///
+    /// **Deliberate divergence from WSJT-X v3.3.0-beta13 (Issue #797):** there `q65_decode.f90:377` sets a local
+    /// variable, so `state%max_drift` stays 0 and `jt9`'s Max Drift does nothing; this search runs as the lines intend
+    /// (about 2 dB ahead on A60 at 4 Hz/min or more, `q65/u6`).
     pub fn max_drift(mut self, bins: u32) -> Self {
         self.max_drift = bins;
         self
@@ -279,8 +289,39 @@ impl<'a, P: Q65SubMode> DecodeRequest<'a, P> {
         self
     }
 
-    /// The Rx frequency (tone 0), WSJT-X's `nfqso`: where
-    /// [`Self::ap_list`]'s q3 decode looks.
+    /// DIVERGENCE from WSJT-X (#551), off by default: also sync on the unsmoothed spectrogram first, before the
+    /// smoothed one `q65_ccf_22` uses. Gains up to 3.5 dB on `q65sim` AWGN D/E; no gain on real recordings (#794).
+    pub fn unsmoothed_sync(mut self, on: bool) -> Self {
+        self.unsmoothed_sync = on;
+        self
+    }
+
+    /// DIVERGENCE from WSJT-X (#552), off by default: the sync curve's highest point is a candidate even when it is
+    /// below `q65_ccf_22`'s SNR 6.
+    pub fn admit_sync_peak(mut self, on: bool) -> Self {
+        self.admit_sync_peak = on;
+        self
+    }
+
+    /// `q3_hit`: the frequency of a q3 decode made first. Upstream then skips `q65_dec0`'s `q012` and `q65_loops` at
+    /// `nfqso` (`idec >= 0`, `go to 100`) and the candidates inside that decode's band.
+    fn scan_options<'h>(&self, q3_hit: &'h [f32]) -> super::dec0::ScanOptions<'h> {
+        super::dec0::ScanOptions {
+            rx: self.rx_freq.map(|nfqso| super::dec0::RxWindow {
+                nfqso,
+                ntol: self.ftol,
+            }),
+            unsmoothed_sync: self.unsmoothed_sync,
+            admit_sync_peak: self.admit_sync_peak,
+            skip_rx_stage: !q3_hit.is_empty(),
+            decoded_freqs: q3_hit,
+            ..Default::default()
+        }
+    }
+
+    /// The Rx frequency (tone 0), WSJT-X's `nfqso`: where [`Self::ap_list`]'s q3 decode looks and where `q65_dec0`
+    /// first decodes: `q65_dec_q012`, then `q65_loops`, at the best `q65_ccf_22` point within [`Self::ftol`] of it,
+    /// before the candidate list (about 1-1.8 dB on C/D/E against no Rx frequency). Not setting it is the wide-band scan.
     pub fn rx_freq(mut self, hz: f32) -> Self {
         self.rx_freq = Some(hz);
         self
@@ -481,7 +522,16 @@ impl<'a, P: Q65SubMode> DecodeRequest<'a, P> {
             if let (Some(r), Some(cb)) = (&q3, on_result) {
                 cb(r);
             }
-            let rest = self.scan(audio, nominal_start_sample, drift, on_result, ctx, gate);
+            let hit: Vec<f32> = q3.iter().map(|r| r.freq_hz).collect();
+            let rest = self.scan(
+                audio,
+                nominal_start_sample,
+                drift,
+                &hit,
+                on_result,
+                ctx,
+                gate,
+            );
             // The "w3sz" stage 5 (`q65_decode.f90:296-307`, `q65.f90:211-250`):
             // at Max Drift 50, when nothing decoded at the Rx frequency, the
             // q3 decode again on spectra with the drift `q65_ccf_22` found
@@ -549,7 +599,15 @@ impl<'a, P: Q65SubMode> DecodeRequest<'a, P> {
                 gate,
             );
         }
-        self.scan(audio, nominal_start_sample, drift, on_result, ctx, gate)
+        self.scan(
+            audio,
+            nominal_start_sample,
+            drift,
+            &[],
+            on_result,
+            ctx,
+            gate,
+        )
     }
 
     /// The per-candidate scan: fading, AP hint or plain.
@@ -558,6 +616,7 @@ impl<'a, P: Q65SubMode> DecodeRequest<'a, P> {
         audio: &[f32],
         nominal_start_sample: usize,
         drift: Option<MaxDrift>,
+        q3_hit: &[f32],
         on_result: Option<&(dyn Fn(&Q65Result) + Sync)>,
         ctx: &DecodeContext,
         gate: &crate::engine::pipeline::BudgetGate<'_>,
@@ -583,6 +642,7 @@ impl<'a, P: Q65SubMode> DecodeRequest<'a, P> {
                 nominal_start_sample,
                 &self.search_params(),
                 self.depth,
+                &self.scan_options(q3_hit),
                 hint,
                 drift,
                 on_result,
@@ -595,6 +655,7 @@ impl<'a, P: Q65SubMode> DecodeRequest<'a, P> {
                 nominal_start_sample,
                 &self.search_params(),
                 self.depth,
+                &self.scan_options(q3_hit),
                 drift,
                 on_result,
                 ctx,
@@ -767,6 +828,14 @@ pub struct MultiPeriodRequest<'a, P: Q65SubMode> {
     on_result: Option<&'a (dyn Fn(&Q65Result) + Sync)>,
     /// See [`DecodeRequest::hash_table`].
     hash_table: Option<Arc<CallsignHashTable>>,
+    /// See [`MultiPeriodRequest::averaged_ap_list`].
+    averaged_ap_list: bool,
+    /// See [`MultiPeriodRequest::averaging_ladder`].
+    averaging_ladder: bool,
+    /// See [`DecodeRequest::unsmoothed_sync`].
+    unsmoothed_sync: bool,
+    /// See [`DecodeRequest::admit_sync_peak`].
+    admit_sync_peak: bool,
     _marker: PhantomData<P>,
 }
 
@@ -788,8 +857,38 @@ impl<'a, P: Q65SubMode> MultiPeriodRequest<'a, P> {
             ftol: DEFAULT_FTOL_HZ,
             on_result: None,
             hash_table: None,
+            averaged_ap_list: false,
+            averaging_ladder: false,
+            unsmoothed_sync: false,
+            admit_sync_peak: false,
             _marker: PhantomData,
         }
+    }
+
+    /// DIVERGENCE from WSJT-X (not in `q65_decode.f90`): with [`Self::ap_list`], the AP-list decode on narrow
+    /// energies averaged over the periods, at each candidate of the averaged sync. Off by default.
+    pub fn averaged_ap_list(mut self, on: bool) -> Self {
+        self.averaged_ap_list = on;
+        self
+    }
+
+    /// DIVERGENCE from WSJT-X (not in `q65_decode.f90`): fast-fading {3, 8, 15} x {Gaussian, Lorentzian} and plain
+    /// BP over narrow energies averaged over the periods, at each candidate of the averaged sync. Off by default.
+    pub fn averaging_ladder(mut self, on: bool) -> Self {
+        self.averaging_ladder = on;
+        self
+    }
+
+    /// See [`DecodeRequest::unsmoothed_sync`].
+    pub fn unsmoothed_sync(mut self, on: bool) -> Self {
+        self.unsmoothed_sync = on;
+        self
+    }
+
+    /// See [`DecodeRequest::admit_sync_peak`].
+    pub fn admit_sync_peak(mut self, on: bool) -> Self {
+        self.admit_sync_peak = on;
+        self
     }
 
     /// WSJT-X's **EME delay** ("Decode at 52 s", `emedelay=2.5`): the
@@ -824,7 +923,7 @@ impl<'a, P: Q65SubMode> MultiPeriodRequest<'a, P> {
 
     /// The Rx frequency (tone 0), WSJT-X's `nfqso`. With
     /// [`Self::ap_list`] it turns on WSJT-X's **`iavg=1` q3 decode**
-    /// (`q65_decode.f90:263-272`): from the second slot on, the 85-symbol
+    /// (`q65_decode.f90:520-533`): from the second slot on, the 85-symbol
     /// sync of every candidate message against the running average of the
     /// slots' symbol spectra (`s1a`, weight `1/min(navg, 4)`) within
     /// [`Self::ftol`] of this frequency (`q65_ccf_85`), then list decoding
@@ -892,6 +991,20 @@ impl<'a, P: Q65SubMode> MultiPeriodRequest<'a, P> {
                     late_sec: self.search_params().time_tolerance_late_sec,
                     drift_hz: 0.0,
                 }),
+            &super::rx::AvgOptions {
+                scan: super::dec0::ScanOptions {
+                    rx: self.rx_freq.map(|nfqso| super::dec0::RxWindow {
+                        nfqso,
+                        ntol: self.ftol,
+                    }),
+                    unsmoothed_sync: self.unsmoothed_sync,
+                    admit_sync_peak: self.admit_sync_peak,
+                    ..Default::default()
+                },
+                averaged_ap_list: self.averaged_ap_list,
+                averaging_ladder: self.averaging_ladder,
+                ..Default::default()
+            },
             on_result,
             &ctx,
         );
