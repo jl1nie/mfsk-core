@@ -410,6 +410,20 @@ public struct Extras: Sendable, Equatable {
         }
     }
 
+    /// Bits of ``Extras/q65Options`` (`MFSK_Q65_*` of mfsk.h).
+    public struct Q65Options: OptionSet, Sendable {
+        public let rawValue: UInt32
+        public init(rawValue: UInt32) { self.rawValue = rawValue }
+        /// A first sync on the unsmoothed spectrogram.
+        public static let unsmoothedSync = Q65Options(rawValue: 1 << 0)
+        /// The sync curve's highest point is a candidate below SNR 6.
+        public static let admitSyncPeak = Q65Options(rawValue: 1 << 1)
+        /// With averaging, the AP-list decode on averaged narrow energies.
+        public static let averagedAPList = Q65Options(rawValue: 1 << 2)
+        /// With averaging, the fast-fading and plain BP ladder on averaged narrow energies.
+        public static let averagingLadder = Q65Options(rawValue: 1 << 3)
+    }
+
     /// Q65's fast-fading metric.
     public struct Fading: Sendable, Equatable {
         /// Spread bandwidth times symbol period. Typical values: 0.05
@@ -465,6 +479,8 @@ public struct Extras: Sendable, Equatable {
     /// `2*bins+1` times the plain search.
     public var maxDrift: UInt32 = 0
     public var fading: Fading?
+    /// **Q65**: the crate's own additions to `q65_dec0`'s flow, none of them WSJT-X's; empty is WSJT-X's flow.
+    public var q65Options: Q65Options = []
 
     /// Everything unset: the depth's own values.
     public init() {}
@@ -517,6 +533,7 @@ public struct Extras: Sendable, Equatable {
         if let chaseTrials { raw.chase_trials = chaseTrials }
         raw.pileup = pileup ? 1 : 0
         raw.max_drift = maxDrift
+        raw.q65_options = q65Options.rawValue
         if let fading {
             raw.fading_b90_ts = fading.b90Ts
             raw.fading_model = fading.model.rawValue

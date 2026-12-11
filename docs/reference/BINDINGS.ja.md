@@ -1106,7 +1106,7 @@ MfskDecoder.open(ft8, p, e).use { dec -> dec.decode(pcm, period) }
 `MfskStrategy.SinglePass`・`.SicRounds(n)`・`.SicEarly`、`strictness` は
 `MfskStrictness`、`noiseBlanker` は `MfskNoiseBlanker.Percent(n)` か
 `.Sweep(step, toleranceHz)`（FST4）、`fading = MfskQ65Fading(b90Ts)` と `pileup`・
-`maxDrift` は Q65 のものである。C 層と同じく、モードが持たないオプションは丸めずに
+`maxDrift` は Q65 のものであり、`q65Options`（`MfskQ65Option` のビット: `q65_dec0` の流れへの本クレート独自の追加で、WSJT-X のものではない。0 が WSJT-X の流れ。Swift は `Extras.Q65Options`）も Q65 のものである。C 層と同じく、モードが持たないオプションは丸めずに
 **extras を適用する時点で失敗する** — `MfskDecoder.open` か `setExtras` が、
 フィールド名を含む `MfskUnsupportedException` を投げる。範囲外の値は
 `MfskInvalidArgException`、ビルドに無いモードは `MfskUnknownModeException`。

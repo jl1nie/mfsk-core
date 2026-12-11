@@ -69,7 +69,7 @@ referencing it means there is nothing here to keep in step.
 |---|---|---|
 | Mode introspection | `Mode`, `ModeInfo`, `Capabilities` | `mfsk_mode_count` / `_at` / `_name` / `_from_name` / `_info` / `_caps` |
 | Parameters | `DecodeParams` (`init(mode:)`: band, Rx/Tx frequency, tolerance, depth, averaging, deep search, EME delay, `station`, `qso`, `ap`, `contest`) | `mfsk_params_init`, `MfskParams` |
-| Library options | `Extras` (sync threshold, candidate budget, OSD, strictness, `strategy`, equalisation, a7, sniper, `apHint`, `noiseBlanker`, search window, Fano cycles, Chase trials, Q65 `pileup` / `maxDrift` / `fading`) | `mfsk_extras_init`, `MfskExtras` |
+| Library options | `Extras` (sync threshold, candidate budget, OSD, strictness, `strategy`, equalisation, a7, sniper, `apHint`, `noiseBlanker`, search window, Fano cycles, Chase trials, Q65 `pileup` / `maxDrift` / `fading` / `q65Options`) | `mfsk_extras_init`, `MfskExtras` |
 | Decoding | `Decoder(mode:params:extras:)`, `.decode(_:sampleRate:period:handler:)` for `[Int16]` / `[Float]`, `.setParams`, `.setExtras` | `mfsk_decoder_open` / `_close` / `_set_params` / `_set_extras` / `_decode_i16` / `_decode_f32` |
 | Live capture | `CaptureStream` (`push`, `setTime`, `position`, `takeSlot`), `Decoder.decode(_ stream:)` | `mfsk_stream_*`, `mfsk_decoder_decode_stream` |
 | Wideband IQ | `IQReceiver` (`addChannel`, `decoder(forChannel:)`, `push`, `poll`, `retune`, `setTime`, `gap`), `IQDecode`, `IQFormat` | `mfsk_iq_*`, `mfsk_iq_channel_decoder` |

@@ -129,6 +129,7 @@ final class Q65Tests: XCTestCase {
         }
         refused("Pileup with no hint", .unsupported) { $0.pileup = true }
         refused("drift past 50 bins", .invalidArgument) { $0.maxDrift = 51 }
+        refused("a Q65 option bit nobody owns", .invalidArgument) { $0.q65Options = Extras.Q65Options(rawValue: 1 << 7) }
         // Options of other modes.
         refused("an FT8 strategy", .unsupported) { $0.strategy = .sicRounds(2) }
         refused("a noise blanker", .unsupported) { $0.noiseBlanker = .percent(5) }
@@ -154,6 +155,15 @@ final class Q65Tests: XCTestCase {
         var drift = window()
         drift.maxDrift = 2
         let decoder = try Decoder(mode: sub.mode, extras: drift)
+        XCTAssertTrue(try decoder.decode(signal).contains { $0.text.contains("K1ABC") })
+    }
+
+    func testTheCratesOwnQ65OptionsAreAcceptedAndStillDecode() throws {
+        try requireQ65()
+        var extras = window()
+        extras.q65Options = [.unsmoothedSync, .admitSyncPeak, .averagedAPList, .averagingLadder]
+        let signal = period(try frame("CQ", "K1ABC", "FN42"), start: 0.5)
+        let decoder = try Decoder(mode: sub.mode, extras: extras)
         XCTAssertTrue(try decoder.decode(signal).contains { $0.text.contains("K1ABC") })
     }
 

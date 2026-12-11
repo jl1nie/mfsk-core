@@ -391,6 +391,18 @@ enum class MfskMessageFilter(internal val code: Int) {
 
 /// The Q65 fast-fading metric: [b90Ts] is spread bandwidth times symbol period
 /// (typical 0.05 near-AWGN, 1.0 moderate, 5+ severe).
+/// Bits of [MfskExtras.q65Options] (`MFSK_Q65_*` of mfsk.h).
+object MfskQ65Option {
+    /// A first sync on the unsmoothed spectrogram.
+    const val UNSMOOTHED_SYNC = 1 shl 0
+    /// The sync curve's highest point is a candidate below SNR 6.
+    const val ADMIT_SYNC_PEAK = 1 shl 1
+    /// With averaging, the AP-list decode on averaged narrow energies.
+    const val AVERAGED_AP_LIST = 1 shl 2
+    /// With averaging, the fast-fading and plain BP ladder on averaged narrow energies.
+    const val AVERAGING_LADDER = 1 shl 3
+}
+
 data class MfskQ65Fading(val b90Ts: Float, val model: Int = GAUSSIAN) {
     companion object {
         /// Libration-limited EME, WSJT-X's default.
@@ -448,12 +460,15 @@ data class MfskExtras(
     val maxDrift: Int = 0,
     /// Q65 fast-fading metric, or null for the plain one.
     val fading: MfskQ65Fading? = null,
+    /// Q65: the crate's own additions to `q65_dec0`'s flow (bits of [MfskQ65Option], none of them WSJT-X's), 0 = off,
+    /// which is WSJT-X's flow.
+    val q65Options: Int = 0,
 ) {
     internal companion object {
         // Slot counts of the arrays that cross JNI — the layout is documented
         // at `read_extras` in mfsk_jni.c and must move with it.
         const val FLOATS = 7
-        const val INTS = 16
+        const val INTS = 17
         const val STRINGS = 4
 
         fun fromArrays(f: FloatArray, v: IntArray, s: Array<String?>): MfskExtras {
@@ -487,6 +502,7 @@ data class MfskExtras(
                 pileup = v[13] != 0,
                 maxDrift = v[14],
                 fading = nz(f[6])?.let { MfskQ65Fading(it, v[15]) },
+                q65Options = v[16],
             )
         }
     }
@@ -516,6 +532,7 @@ data class MfskExtras(
         maxCyclesPerBit ?: 0, chaseTrials ?: 0,
         if (pileup) 1 else 0, maxDrift,
         fading?.model ?: MfskQ65Fading.GAUSSIAN,
+        q65Options,
     )
 
     internal fun stringArray(): Array<String?> =
