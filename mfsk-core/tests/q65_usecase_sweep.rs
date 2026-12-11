@@ -175,6 +175,11 @@ fn run(task: Task) {
         );
         return;
     };
+    if !dir.join("truth.tsv").exists() {
+        // a clean checkout has the directory (its .gitignore) and no corpus
+        eprintln!("skipping q65_uc_{}: no truth.tsv in {dir:?}", task.tag());
+        return;
+    }
     let truth = q65_truth::load(&dir);
     let prefix = format!("q65_{}_", task.tag());
     let mut jobs = Vec::new();
