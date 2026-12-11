@@ -457,6 +457,13 @@ def rows_per_file(t):
     return len(t["modes"]) if "modes" in t else 1
 
 
+def rows_for(t, files):
+    """Rows the crate's sweep writes for these files: one per mode, or one per station of a `per_station` task."""
+    if t.get("per_station"):
+        return sum(len(truth_of(t, f[0])) for f in files)
+    return len(files) * rows_per_file(t)
+
+
 def run_crate(t, exe, corpus, out, extra_env=None):
     """Run the task's sweep over `corpus` into `out`. The test resolves its corpus
     from CARGO_MANIFEST_DIR when the dir env is unset, which only `cargo test`
@@ -512,8 +519,9 @@ def cmd_run(task, csv_dir, alpha, extra_tol, per_cell):
         run_crate(t, exe, corpus_dir(t), out)
         expected = len(files)
     n = len(read_rows(out, t))
-    if n != expected * rows_per_file(t):
-        sys.exit(f"the crate sweep for {task} wrote {n} rows, expected {expected * rows_per_file(t)}")
+    want = rows_for(t, files) if expected == len(files) else expected * rows_per_file(t)
+    if n != want:
+        sys.exit(f"the crate sweep for {task} wrote {n} rows, expected {want}")
     status = cmd_compare(task, out, alpha, extra_tol)
     print()
     cmd_time(task, per_cell)
@@ -556,6 +564,10 @@ def cmd_time(task, per_cell):
         sub = tempfile.mkdtemp()
         for f in fs:
             os.symlink(f[0], os.path.join(sub, os.path.basename(f[0])))
+        # a per-file truth corpus is scored from its truth.tsv, which sits beside the WAVs
+        truth_tsv = os.path.join(os.path.dirname(fs[0][0]), "truth.tsv")
+        if os.path.exists(truth_tsv):
+            os.symlink(truth_tsv, os.path.join(sub, "truth.tsv"))
         csv_out = os.path.join(sub, "rows.csv")
         extra = {"RAYON_NUM_THREADS": "1"}
         if t.get("narrow") == "fst4":
@@ -564,8 +576,8 @@ def cmd_time(task, per_cell):
         run_crate(t, exe, sub, csv_out, extra)
         crate_ms = (time.perf_counter() - t0) * 1000 / len(fs)
         n = len(read_rows(csv_out, t))
-        if n != len(fs) * rows_per_file(t):
-            sys.exit(f"the timed crate run wrote {n} rows for {len(fs)} files")
+        if n != rows_for(t, fs):
+            sys.exit(f"the timed crate run wrote {n} rows for {len(fs)} files, expected {rows_for(t, fs)}")
         shutil.rmtree(sub)
         u = sum(up_ms) / len(up_ms)
         print(f"  {kind:9} {len(fs):3} files  upstream {u:8.1f}  crate {crate_ms:8.1f}  ratio {crate_ms / u:5.2f}")
