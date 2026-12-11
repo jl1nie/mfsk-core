@@ -2959,8 +2959,7 @@ Rust ホスト消費者に関係する分だけをまとめる。`no_std` と固
 嵌まりやすいフラグ:
 
 - **クレート全体を対象とするコマンドでは `internal-testing` は必須。**
-  無いと `cargo clippy --all-targets --features full` が `fst4_sweep` /
-  `ft4_sweep` / `fst4_wsjtx_samples` で `E0603`（private item）を報告する。
+  無いと `cargo clippy --all-targets --features full` が `fst4_wsjtx_samples` など `__internal` を呼ぶテストで `E0603`（private item）を報告する。
   これはフラグ不足であって、あなたが壊した回帰ではない。
 - **`old-s3-flow` は `nstep-half` を含意する**(2026-12-01 までは `fixed-point`)。 切り離すと、ホストの
   固定小数点が組込（NSPS/2）とは違う時間グリッド（NSTEP=NSPS/4）で走り、

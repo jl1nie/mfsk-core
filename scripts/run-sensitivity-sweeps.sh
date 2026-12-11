@@ -61,60 +61,7 @@ FEATURES="${MFSK_SWEEP_FEATURES:-full,internal-testing}"
 #
 # Entries as "bin" run every #[ignore]d fn in that file. Entries as
 # "bin:fn" run only that one fn (cargo test's positional name filter).
-# The `:fn` form exists because ft8_sweep.rs / ft4_sweep.rs /
-# fst4_sweep.rs each accumulate one-off #[ignore]d diagnostic probes
-# from past closed investigations (issue #146/#148/#244/#245/#306/#308/
-# #310/#311/#312 for fst4 alone — 47 of them as of 2026-08-19, growing
-# with every new investigation) alongside the one fn that's an actual
-# recall-vs-SNR regression gate. Without the filter this script
-# re-runs all of that dead-investigation code on every release sweep
-# — fst4_sweep.rs's ignored-fn pile (1 real sweep + N diagnostics) was
-# most of why a full fst4 sweep took ~40 minutes on 2026-08-14, and
-# will keep growing as more diagnostics land — this filter is meant to
-# stay correct without hand-updating a count. The diagnostic fns
-# aren't deleted — still runnable by name for whoever revisits that
-# issue — just not part of the automated release gate.
-declare -A SUITES=(
-  [ft8]="ft8_sweep:ft8_snr_sweep ft8_no_nsym3_sweep"
-  # ft8_itu: the same sweep over the ITU fast-fading corpus (ft8_itu_sweep/,
-  # made with a WSJT-X >= 3.0 ft8sim by `FT8_CHANNEL_SET=itu
-  # scripts/gen_ft8_sweep_wavs.sh`). Its own CSV, `ft8_itu.csv`; groups are
-  # `ft8_itu/itu_<lat><cond>` and are deliberately not `ccir_*`: see the
-  # comment in gen_ft8_sweep_wavs.sh for why the two sets are not the same
-  # channel. Override the directory with MFSK_FT8_ITU_SWEEP_DIR.
-  [ft8_itu]="ft8_sweep:ft8_snr_sweep"
-  # ft8_itu_ap: the same corpus with ApMode::Full (MFSK_FT8_SWEEP_AP=full), CSV
-  # `ft8_itu_ap.csv`, groups `ft8_itu_ap/itu_<lat><cond>`. ft8_itu is AP off,
-  # the sweep's own configuration; this one tracks what the blind-CQ rung is
-  # worth and whether it lets phantoms through, which ft8_itu cannot see (#665).
-  [ft8_itu_ap]="ft8_sweep:ft8_snr_sweep"
-  # ft8_busy: several signals per file, DT scattered, plus noise-only files
-  # (busy_sweep corpus, `scripts/gen_ft8_busy_wavs.py`). It has no SNR ladder to
-  # interpolate, so it writes the aggregate CSV shape (`...,trial,truth,hits,extra`):
-  # sweep-regression-check.py compares total recall and total unexpected
-  # decodes per (set, strategy). Both `single` and `sic_early` run inside the test.
-  [ft8_busy]="ft8_busy_sweep:ft8_busy_sweep"
-  # ft4, fst4, fst4w, wspr, jt65, jt9: the use cases (2026-12-11), each against `jt9` / `wsprd` v3.3.0-beta13 under the same
-  # conditions (scripts/upstream_tasks.json <proto>/u1, u2; corpora: scripts/gen_usecase_wavs.py <proto>/<u>, one pattern per
-  # file, `truth.tsv`); a task whose corpus is not here is skipped by its test. FST4(W) 900 and 1800 s have no corpus (tens of MB a file).
-  [ft4]="usecase_sweep:uc_ft4_u1 usecase_sweep:uc_ft4_u2"
-  [fst4]="usecase_sweep:uc_fst4_u1 usecase_sweep:uc_fst4_u2"
-  [fst4w]="usecase_sweep:uc_fst4w_u1 usecase_sweep:uc_fst4w_u2"
-  [wspr]="usecase_sweep:uc_wspr_u1 usecase_sweep:uc_wspr_u2"
-  [jt65]="usecase_sweep:uc_jt65_u1 usecase_sweep:uc_jt65_u2"
-  [jt9]="usecase_sweep:uc_jt9_u1 usecase_sweep:uc_jt9_u2"
-  # q65: the use cases (#796), each against `jt9` b13 under the same conditions (scripts/upstream_tasks.json q65/u1..u6; corpora:
-  # scripts/gen_q65_usecase_wavs.py <u>); a task whose corpus is not here is skipped by its test.
-  [q65]="q65_usecase_sweep:q65_uc_u1 q65_usecase_sweep:q65_uc_u2 q65_usecase_sweep:q65_uc_u3 q65_averaging_sweep:q65_uc_u4 q65_usecase_sweep:q65_uc_u5 q65_usecase_sweep:q65_uc_u6 q65_snr_sweep q65_ap_sweep"
-  [msk144]="msk144_snr_sweep"
-  # jtty: the JTTY receiver on the generated corpus, groups `jtty/<channel>`
-  # (recall crossing + unexpected decodes per cell; `scripts/gen_jtty_sweep_wavs.sh`).
-  [jtty]="jtty_sweep:jtty_snr_sweep"
-  [uvpacket]="uvpacket_per_modes_sweep uvpacket_snr_calibration"
-  [fec]="ldpc_min_sum"
-  [bench]="bench_qso3_busy_timing"
-)
-
+# The `:fn` form picks one fn of a binary that holds several, e.g. `usecase_sweep:uc_ft4_u1`.
 want=("$@")
 [ ${#want[@]} -eq 0 ] && want=("${!SUITES[@]}")
 
@@ -122,7 +69,7 @@ want=("$@")
 # than as a wall of silent skips.
 declare -A CORPUS=(
   [ft8]=ft8_sweep [ft8_itu]=ft8_itu_sweep [ft8_itu_ap]=ft8_itu_sweep [ft8_busy]=ft8_busy_sweep [ft4]=ft4_u1_sweep [fst4]=fst4_u1_sweep [fst4w]=fst4w_u1_sweep [wspr]=wspr_u1_sweep
-  [jt65]=jt65_u1_sweep [jt9]=jt9_u1_sweep [jtty]=jtty_sweep [q65]=q65_u1_sweep [bench]=fst4_sweep
+  [jt65]=jt65_u1_sweep [jt9]=jt9_u1_sweep [jtty]=jtty_sweep [q65]=q65_u1_sweep
 )
 
 echo "== tier C sensitivity sweeps =="
@@ -158,10 +105,10 @@ fi
 # shellcheck source=lib/corpus-stamp.sh
 source "$REPO_ROOT/scripts/lib/corpus-stamp.sh"
 declare -A CORPUS_RNG=(
-  [ft8_sweep]=seeded [ft8_itu_sweep]=seeded [ft8_busy_sweep]=seeded [ft4_sweep]=seeded
+  [ft8_sweep]=seeded [ft8_itu_sweep]=seeded [ft8_busy_sweep]=seeded
   [ft4_u1_sweep]=deterministic [ft4_u2_sweep]=deterministic [fst4_u1_sweep]=deterministic [fst4_u2_sweep]=deterministic [fst4w_u1_sweep]=deterministic [fst4w_u2_sweep]=deterministic
   [wspr_u1_sweep]=deterministic [wspr_u2_sweep]=deterministic [jt65_u1_sweep]=deterministic [jt65_u2_sweep]=deterministic [jt9_u1_sweep]=deterministic [jt9_u2_sweep]=deterministic
-  [fst4_sweep]=deterministic [q65_u1_sweep]=deterministic [q65_u2_sweep]=deterministic [q65_u3_sweep]=deterministic [q65_u4_sweep]=deterministic [q65_u5_sweep]=deterministic [q65_u6_sweep]=deterministic [jtty_sweep]=deterministic
+  [q65_u1_sweep]=deterministic [q65_u2_sweep]=deterministic [q65_u3_sweep]=deterministic [q65_u4_sweep]=deterministic [q65_u5_sweep]=deterministic [q65_u6_sweep]=deterministic [jtty_sweep]=deterministic
 )
 stale=()
 declare -A seen_corpus=()
@@ -207,35 +154,6 @@ run() {
 CSV_DIR="$REPO_ROOT/target/sweep-csv"
 rm -rf "$CSV_DIR"
 mkdir -p "$CSV_DIR"
-
-# Narrow re-run: once docs/notes/sweep-baseline.json has a crossing
-# for a group, there's no need to re-sweep its already-known 0%/100%
-# plateaus every release — scripts/sweep-narrow-plan.py turns the
-# baseline into per-mode SNR windows (±3 dB by default) for FST4/FT8/
-# FT4. This is the automated version of the manual "re-verifying a
-# fix" narrowing docs/notes/FST4_BENCHMARK.md section 7 already
-# recommends — FST4-300 alone is why this matters (it's the slowest
-# sub-mode by far, and until now every full sweep re-swept it end to
-# end regardless of how little the last several releases moved).
-# A mode absent from the baseline (new sub-mode, first-ever run) gets
-# no line here, so its cargo test invocation below falls through to
-# the full generated grid — narrowing never silently drops coverage,
-# only redundant SNR points once a baseline exists.
-# Set MFSK_SWEEP_FULL=1 to always use the full grid regardless.
-# Only FST4 is narrowed (see the note where the FT8/FT4 branch used to be).
-NARROW_PLAN=""
-if [ -z "${MFSK_SWEEP_FULL:-}" ] && [ -f "$REPO_ROOT/docs/notes/sweep-baseline.json" ] \
-   && command -v python3 >/dev/null 2>&1; then
-  NARROW_PLAN="$(python3 "$REPO_ROOT/scripts/sweep-narrow-plan.py" 2>/dev/null || true)"
-fi
-
-narrow_window() {
-  # $1 = proto (fst4|ft8|ft4), $2 = mode (fst4 only, else empty)
-  # prints "lo\thi" on stdout, nothing (and returns 1) if no plan line.
-  [ -z "$NARROW_PLAN" ] && return 1
-  printf '%s\n' "$NARROW_PLAN" | awk -F'\t' -v p="$1" -v m="$2" \
-    '$1==p && $2==m {print $3"\t"$4; found=1} END{exit !found}'
-}
 
 ORIG_FT8_DIR="${MFSK_FT8_SWEEP_DIR-__unset__}"
 [ -n "$LOG" ] && : > "$LOG"
@@ -283,39 +201,14 @@ for k in "${want[@]}"; do
 
     echo
 
-    # fst4_sweep: one narrowed invocation per mode present in the
-    # baseline, falling back to the full grid for any mode that isn't.
-    if [ "$b:$filt" = "fst4_sweep:fst4_snr_sweep" ] && [ -n "$NARROW_PLAN" ]; then
-      any_narrowed=0
-      for mode in 15 30 60 120 300; do
-        win="$(narrow_window fst4 "$mode")" || continue
-        any_narrowed=1
-        lo="${win%%$'\t'*}"; hi="${win#*$'\t'}"
-        echo "───── $k / $b (mode=$mode, narrowed ${lo}..${hi} dB) ─────"
-        MFSK_FST4_SWEEP_MODES="$mode" MFSK_FST4_SWEEP_SNR_MIN="$lo" MFSK_FST4_SWEEP_SNR_MAX="$hi" \
-          run cargo test --release -p mfsk-core --features "$FEATURES" \
-              --test "$b" "$filt" -- --ignored --nocapture || fail=1
-      done
-      # Any mode the baseline doesn't know yet still needs a full pass.
-      known_modes="$(printf '%s\n' "$NARROW_PLAN" | awk -F'\t' '$1=="fst4"{print $2}')"
-      for mode in 15 30 60 120 300; do
-        echo "$known_modes" | grep -qx "$mode" && continue
-        echo "───── $k / $b (mode=$mode, no baseline yet — full grid) ─────"
-        MFSK_FST4_SWEEP_MODES="$mode" \
-          run cargo test --release -p mfsk-core --features "$FEATURES" \
-              --test "$b" "$filt" -- --ignored --nocapture || fail=1
-      done
-      continue
-    fi
     # FT8 and FT4 are deliberately NOT narrowed any more. The sweeps take
     # seconds, and the narrowing was a recall optimisation: the precision
     # column (`extra`, unexpected decodes) has its hits in cells the
     # crossing window excludes — deep noise below it, and strong signals
     # above it, where an over-eager acceptance gate still admits a
     # CRC-valid payload out of noise (2026-09: FT8 at -10 and -15 dB).
-    # FST4 keeps its narrowing, so its precision is compared over the
-    # narrowed cells only; `sweep-regression-check.py` compares just the
-    # SNR cells present in both the run and the baseline.
+    # `sweep-regression-check.py` compares just the SNR cells present in
+    # both the run and the baseline.
 
     if [ -n "$filt" ]; then
       echo "───── $k / $b ─────"

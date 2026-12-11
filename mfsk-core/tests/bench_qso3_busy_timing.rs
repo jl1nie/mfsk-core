@@ -106,7 +106,7 @@ fn timing_qso3_busy_full_parity() {
 /// see BENCHMARKS.md) — timing only, no assertions. Slices the first
 /// 300 s (3,600,000 samples @ 12 kHz) out of the WSJT-X sample
 /// `201230_0300.wav` (30 min recording = 6 back-to-back FST4-300
-/// periods). Same params as `tests/fst4_sweep.rs::decode_wav_fst4`
+/// periods). Same params as `tests/fst4_sweep.rs (removed 2026-12-11, in git history)::decode_wav_fst4`
 /// (sync_min=0.8, max_cand=50).
 #[test]
 #[ignore = "tier C: wall-clock measurement, no assertions — run before a release"]
@@ -175,45 +175,4 @@ fn timing_fst4_300() {
         "\n=== FST4-300 (201230_0300.wav, first slot) timing (n={}) ===\navg={avg:.3} ms  min={min:.3} ms  max={max:.3} ms",
         times.len()
     );
-}
-
-/// Sanity check: does `Fst4s300` decode *anything* on a strong
-/// synthetic signal? Uses the pre-generated AWGN sweep corpus
-/// (`embedded-poc/assets/fst4_sweep/fst4_300_awgn_m05_*.wav`,
-/// -5 dB — should be trivially decodable if the FST4-300 path works
-/// at all).
-#[test]
-#[ignore = "tier C: wall-clock measurement, no assertions — run before a release"]
-fn timing_fst4_300_sanity_strong_signal() {
-    use mfsk_core::__internal::msg::decode_request::DecodeRequest;
-    use mfsk_core::fst4::Fst4s300;
-
-    let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
-    let dir = Path::new(&manifest).join("../embedded-poc/assets/fst4_sweep");
-    let mut hits = 0;
-    let mut total = 0;
-    for i in 1..=20 {
-        let path = dir.join(format!("fst4_300_awgn_m05_{i:02}.wav"));
-        if !path.exists() {
-            continue;
-        }
-        total += 1;
-        let audio = load_wav_i16(&path);
-        let r = DecodeRequest::<Fst4s300>::new(&audio, 100.0, 3000.0, 1.2, 200).decode();
-        let msgs: Vec<_> = r
-            .results
-            .iter()
-            .map(|d| {
-                let mut m77 = [0u8; 77];
-                m77.copy_from_slice(d.message77());
-                unpack77(&m77)
-            })
-            .collect();
-        let hit = msgs.iter().any(|m| m.as_deref() == Some("CQ JL1NIE PM95"));
-        if hit {
-            hits += 1;
-        }
-        println!("trial {i:02}: hit={hit} decodes={:?}", msgs);
-    }
-    println!("\n=== FST4-300 strong-signal (-5 dB) sanity: {hits}/{total} hit ===");
 }

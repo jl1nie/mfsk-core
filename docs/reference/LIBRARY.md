@@ -3134,8 +3134,7 @@ Flags that bite:
 
 - **`internal-testing` is not optional for whole-crate commands.**
   Without it, `cargo clippy --all-targets --features full` reports
-  `E0603` private-item errors in `fst4_sweep` / `ft4_sweep` /
-  `fst4_wsjtx_samples`. That is a missing flag, not a regression.
+  `E0603` private-item errors in `fst4_wsjtx_samples` and the other tests that call `__internal`. That is a missing flag, not a regression.
 - **`old-s3-flow` implies `nstep-half`** (it was `fixed-point` until 2026-12-01). Decoupled, a host build of the old flow
   ran a different time grid (NSTEP=NSPS/4) from embedded (NSPS/2) and
   produced a completely different candidate ranking on the same WAV —

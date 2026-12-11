@@ -479,47 +479,15 @@ def run_crate(t, exe, corpus, out, extra_env=None):
         sys.exit(f"the crate sweep failed:\n{r.stdout[-1500:]}{r.stderr[-1500:]}")
 
 
-def narrow_windows(kind):
-    """{mode: (lo, hi)} from sweep-narrow-plan.py, as run-sensitivity-sweeps.sh narrows FST4."""
-    r = subprocess.run([sys.executable, os.path.join(HERE, "sweep-narrow-plan.py")], capture_output=True, text=True)
-    out = {}
-    for line in r.stdout.splitlines():
-        p = line.split("\t")
-        if len(p) == 4 and p[0] == kind:
-            out[p[1]] = (p[2], p[3])
-    return out
-
-
 def cmd_run(task, csv_dir, alpha, extra_tol, per_cell):
     t = tasks()[task]
     os.makedirs(csv_dir, exist_ok=True)
     out = os.path.join(csv_dir, task.replace("/", "_") + ".csv")
     exe = crate_test_binary(t)
     files = corpus_files(t)
-    if t.get("narrow") == "fst4":
-        # The same windows as the runner's own FST4 sweep, so the task costs what that does.
-        wins = narrow_windows("fst4")
-        merged, expected = [], 0
-        for mode in sorted({f[1]["mode"] for f in files}, key=int):
-            env = {"MFSK_FST4_SWEEP_MODES": mode}
-            lo, hi = wins.get(mode, (None, None))
-            if lo is not None:
-                env.update(MFSK_FST4_SWEEP_SNR_MIN=lo, MFSK_FST4_SWEEP_SNR_MAX=hi)
-            expected += sum(1 for f in files if f[1]["mode"] == mode
-                            and (lo is None or int(lo) <= f[2] <= int(hi)))
-            part = out + f".{mode}"
-            run_crate(t, exe, corpus_dir(t), part, env)
-            with open(part) as fh:
-                lines = fh.readlines()
-            merged += lines if not merged else lines[1:]
-            os.remove(part)
-        with open(out, "w") as fh:
-            fh.writelines(merged)
-    else:
-        run_crate(t, exe, corpus_dir(t), out)
-        expected = len(files)
+    run_crate(t, exe, corpus_dir(t), out)
     n = len(read_rows(out, t))
-    want = rows_for(t, files) if expected == len(files) else expected * rows_per_file(t)
+    want = rows_for(t, files)
     if n != want:
         sys.exit(f"the crate sweep for {task} wrote {n} rows, expected {want}")
     status = cmd_compare(task, out, alpha, extra_tol)
@@ -570,8 +538,6 @@ def cmd_time(task, per_cell):
             os.symlink(truth_tsv, os.path.join(sub, "truth.tsv"))
         csv_out = os.path.join(sub, "rows.csv")
         extra = {"RAYON_NUM_THREADS": "1"}
-        if t.get("narrow") == "fst4":
-            extra["MFSK_FST4_SWEEP_MODES"] = ",".join(sorted({f[1]["mode"] for f in fs}, key=int))
         t0 = time.perf_counter()
         run_crate(t, exe, sub, csv_out, extra)
         crate_ms = (time.perf_counter() - t0) * 1000 / len(fs)

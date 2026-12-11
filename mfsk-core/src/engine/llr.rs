@@ -839,7 +839,7 @@ pub fn sync_symbol_count<P: SyncFrontEnd>() -> usize {
 /// whether the extra information separates expensive false survivors
 /// from decode-bearing candidates any better than raw `nsync` is the
 /// open question (#310) — see
-/// `tests/fst4_sweep.rs::fst4_60_diag_soft_costas_margin_separation`.
+/// `tests/fst4_sweep.rs (removed 2026-12-11, in git history)::fst4_60_diag_soft_costas_margin_separation`.
 pub fn sync_quality_soft_generic<P: SyncFrontEnd, S: SpecScalar>(
     cs: &[Cmplx<S>],
     out: &mut [(f32, f32)],

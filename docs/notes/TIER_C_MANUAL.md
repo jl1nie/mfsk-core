@@ -153,8 +153,8 @@ though neither links the GUI.
 
 ```sh
 scripts/build_ft8sim.sh            # then gen_ft8_sweep_wavs.sh
-scripts/build_ft4sim.sh            # then gen_ft4_sweep_wavs.sh
-scripts/build_fst4sim.sh           # then gen_fst4_sweep_wavs.sh
+scripts/build_ft4sim.sh            # then scripts/gen_usecase_wavs.py ft4/u1
+scripts/build_fst4sim.sh           # then scripts/gen_usecase_wavs.py fst4/u1
 scripts/build_jt9sim.sh            # then scripts/gen_usecase_wavs.py jt9/u1
 scripts/build_wsprsim.sh           # then scripts/gen_usecase_wavs.py wspr/u1
 scripts/gen_ft8_sweep_wavs.sh      # each takes [sim-path] [out-dir]
@@ -223,8 +223,6 @@ to WAVs that carry no stamp or another seed.
 | `ft8_sweep` | `scripts/gen_ft8_sweep_wavs.sh <ft8sim from 2b9d654>` | 1040 | 358 M |
 | `ft8_itu_sweep` | `FT8_CHANNEL_SET=itu scripts/gen_ft8_sweep_wavs.sh <ft8sim from 3.2> embedded-poc/assets/ft8_itu_sweep` | 3060 | 1.1 G |
 | `ft8_busy_sweep` | `scripts/gen_ft8_busy_wavs.py <ft8sim from 3.2> embedded-poc/assets/ft8_busy_sweep` (numpy) | 420 + `truth.csv` | 145 M |
-| `ft4_sweep` | `scripts/gen_ft4_sweep_wavs.sh <ft4sim from 2b9d654>` | 1040 | 147 M |
-| `fst4_sweep` | `scripts/gen_fst4_sweep_wavs.sh <fst4sim from 2b9d654>` | 5120 | 13 G |
 | `q65_u1_sweep` .. `q65_u6_sweep` | `scripts/gen_q65_usecase_wavs.py <u1..u6>` (numpy noise per file, `q65sim` of b13 for the signal; `truth.tsv` names what each file holds) | 816 + 540 + 288 + 810 (162 sequences x 5) + 252 + 294 | 4.2 G |
 | `fst4_u1_sweep`, `fst4_u2_sweep` | `scripts/gen_usecase_wavs.py fst4/u1` (`fst4/u2`); `scripts/build_sims_b13.sh` first (`fst4sim` of b13; numpy noise per file) | 1536 + 72 | 3.0G |
 | `fst4w_u1_sweep`, `fst4w_u2_sweep` | `scripts/gen_usecase_wavs.py fst4w/u1` (`fst4w/u2`) | 384 + 72 | 2.2G |
@@ -257,10 +255,6 @@ a faded signal is recovered as the difference of two runs of the deterministic s
 (`scripts/corpuslib.py`). Each pool message is first checked: simulator + noise at threshold + 15 dB, decoded by the b13 `jt9`/`wsprd`, must come back as itself
 (`target/usecase-msgcheck.json`). `scripts/calibrate_sim_snr.py` checks that the injected SNR is what `jt9` / `wsprd` report (within 1 dB; `jt9sim` has no bandwidth factor,
 and `jt9` reports 3-4 dB lower, its own convention). Not covered: FST4(W) 900 and 1800 s, JT9 sub-modes other than the one-minute one, JT65B/C (the crate has none).
-
-`fst4_sweep` has a few upstream bookkeeping files
-tracked in git (`avemsg.txt`, `decoded.txt`, …). Move the WAVs, not
-the directory, when regenerating in place.
 
 **Recorded gaps.** A task may carry `known_gap` (`issue`, `note`, `up_only_max` per group, e.g. `jt65/u1` and `jt65/u2`, #799). `compare` then prints `~~` instead of `!!` for a group that is behind upstream but has no more upstream-only files than recorded, and still exits 0; a wider gap, or any extra decode, is `!!` again. Only the recall gap is excusable; unexpected decodes never are. The record is not a target: lower the number when the gap closes.
 
@@ -351,9 +345,7 @@ Counts and sizes as generated 2026-09-23 at each script's default
 
 | corpus | simulator | build via | WAVs | size |
 |---|---|---|---|---|
-| `fst4_sweep` | `fst4sim` | `scripts/build_fst4sim.sh` | 5120 | 13 G |
 | `ft8_sweep` | `ft8sim` | `scripts/build_ft8sim.sh` | 1040 | 358 M |
-| `ft4_sweep` | `ft4sim` | `scripts/build_ft4sim.sh` | 1040 | 147 M |
 
 All seven regenerate byte-identically from the same simulator build and
 `MFSK_SIM_SEED` — checked by running each generator twice and diffing the
@@ -364,13 +356,9 @@ The upstream binary for a tag other than v3.2.0-rc1: `scripts/build_jt9_upstream
 defaults to Qt 6 and CMake 3.25), then `MFSK_UPSTREAM_TAG=v3.3.0-beta13 scripts/upstream-baseline.py generate q65/u1`. The Q65 corpora's 120 s and
 300 s sub-modes carry half the files per cell (`gen_q65_usecase_wavs.py`), since disk and decode cost grow with the T/R period.
 
-Generating all seven is minutes of wall clock. *Running* the sweeps is
-not: `fst4_sweep` over all five sub-modes was 8 h+ on the 3700X box
-(~1100 audio-seconds per minute; on the Ryzen 9 9900X, 24 threads, the same
-sweep through `scripts/run-sensitivity-sweeps.sh fst4` took 22 minutes on
-2026-09-25, so re-measure before assuming the 8 h), which is what `MFSK_FST4_SWEEP_MODES`
-/ `_CHANNELS` / `_SNR_MIN` / `_SNR_MAX` and `scripts/sweep-narrow-plan.py`
-are for.
+Generating all of them is minutes of wall clock. *Running* the sweeps is longer (the old five-sub-mode `fst4_sweep`
+was 8 h+ on the 3700X box and 22 minutes on the 9900X, 2026-09-25); the use-case corpora are cut to the cells that carry a
+crossing, so a task is seconds to minutes.
 
 #### 3.4.3 The busy-band corpus
 
@@ -414,7 +402,7 @@ Results: `BENCHMARKS.md`, "The busy-band corpus".
 
 ```sh
 scripts/upstream-baseline.py tasks                 # what is defined
-scripts/upstream-baseline.py generate ft4/t1       # runs jt9 over ft4_sweep; seconds to minutes
+scripts/upstream-baseline.py generate ft4/u1       # runs jt9 over ft4_u1_sweep; seconds to minutes
 ```
 
 Regenerate when the upstream tag changes or a corpus is regenerated.
@@ -596,8 +584,6 @@ wisdom warm. The ratio is machine-independent enough to track.
 | sweep test | corpus dir | CSV | task switch |
 |---|---|---|---|
 | `ft8_sweep` | `MFSK_FT8_SWEEP_DIR` | `MFSK_FT8_SWEEP_CSV` | `MFSK_FT8_SWEEP_TASK=t1` |
-| `ft4_sweep` | `MFSK_FT4_SWEEP_DIR` | `MFSK_FT4_SWEEP_CSV` | `MFSK_FT4_SWEEP_TASK=t1` |
-| `fst4_sweep` | `MFSK_FST4_SWEEP_DIR` | `MFSK_FST4_SWEEP_CSV` | `MFSK_FST4_SWEEP_TASK=t1`; also `_MODES`, `_CHANNELS`, `_SNR_MIN`, `_SNR_MAX` |
 | `usecase_sweep` (`uc_<proto>_<u>`) | `MFSK_USECASE_DIR` (one corpus dir; the runner sets it per task) | `MFSK_USECASE_SUMMARY_CSV` | (the task is the test name) |
 | `q65_sim_sweep` | `MFSK_Q65_SWEEP_DIR` | `MFSK_Q65_SWEEP_SUMMARY_CSV` | (the sweep is the task) |
 | `jtty_sweep` | `MFSK_JTTY_SWEEP_DIR` | `MFSK_JTTY_SWEEP_CSV` | (the sweep is the task: `Params::default()`) |

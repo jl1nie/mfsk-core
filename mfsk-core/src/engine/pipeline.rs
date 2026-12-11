@@ -232,7 +232,7 @@ pub(crate) fn qso_freq(cand_freq_hz: f32, freq_hint: Option<f32>) -> QsoFreq {
 /// retry, `fec/ldpc240_101/mod.rs:148-197` — both genuinely needed, issue
 /// #146), across up to 5 LLR variants (`llra/llrb/llre/llrc/llrd`) — so
 /// escalating unnecessarily is expensive: `fst4_60_diag_osd_escalation`
-/// (`tests/fst4_sweep.rs`) measured the WSJT-X FST4-60 golden WAV at the
+/// (`tests/fst4_sweep.rs (removed 2026-12-11, in git history)`) measured the WSJT-X FST4-60 golden WAV at the
 /// unscaled gates: 24 of 50 candidates attempted OSD depth-2/3 (only 1
 /// succeeded), for 3.7 s combined, vs 2 escalating further to depth-4 for
 /// another 2.1 s — on a WAV whose real signals were all found well under
@@ -296,7 +296,7 @@ impl InfoAccept for AcceptAll {
 
 /// Exposed as `pub` (alongside [`process_candidate_basic`]) so
 /// diagnostics/benchmarks that re-implement the staircase outside this
-/// module (e.g. `tests/fst4_sweep.rs`) read the real gate instead of
+/// module (e.g. `tests/fst4_sweep.rs (removed 2026-12-11, in git history)`) read the real gate instead of
 /// duplicating the literals — a prior duplicated copy went stale after
 /// this function's `(12, 20)` FST4 branch landed while the copy stayed
 /// at the pre-fix `(12, 18)`.
@@ -314,7 +314,7 @@ impl InfoAccept for AcceptAll {
 ///
 /// No in-crate production caller (FT4/FST4 reach this gate through
 /// [`process_candidate_basic`], not directly); exists only for
-/// `tests/fst4_sweep.rs`-style diagnostics to read the real gate.
+/// `tests/fst4_sweep.rs (removed 2026-12-11, in git history)`-style diagnostics to read the real gate.
 /// Crate-private; `mfsk_core::__internal::pipeline` re-exports it under `internal-testing` (#693).
 #[cfg_attr(not(feature = "internal-testing"), allow(dead_code))]
 pub fn osd_escalation_gates<P: Protocol>() -> (u32, u32) {
@@ -511,7 +511,7 @@ where
 /// (FST4's `nsym=8`, ~99% of the BP-side cost per issue #306's
 /// measurement) entirely — both the BP attempt on it and its variant
 /// in OSD's fallback list — while leaving OSD itself untouched. Added
-/// for issue #306's recall-trade-off follow-up: `tests/fst4_sweep.rs`'s
+/// for issue #306's recall-trade-off follow-up: `tests/fst4_sweep.rs (removed 2026-12-11, in git history)`'s
 /// `fst4_60_diag_recall_tradeoff` found this specific combination
 /// (`nsym=8` off, OSD on) recovers *more* AWGN recall near the
 /// crossing than dropping OSD instead (`DecodeDepth::BP_ONLY`) despite
@@ -1240,7 +1240,7 @@ where
     // WSJT-X's `iseg=1,2,3` per-segment retry structure (try up to 3
     // different Δt positions, not just the single global best) was
     // implemented and measured here — empirically ruled out, not just
-    // unimplemented: `ft4_diag_segment_retry` (`tests/ft4_sweep.rs`,
+    // unimplemented: `ft4_diag_segment_retry` (`tests/ft4_sweep.rs (removed 2026-12-11, in git history)`,
     // issue #72, `docs/historical/FT4_BENCHMARK_LOG.md` section 11) found 0/17
     // rescues once the diagnostic was corrected to apply the same
     // `hard_errors >= osd_max_errors` gate and golden-message check
@@ -1277,7 +1277,7 @@ where
     // reverted for negligible benefit (dapper-soaring-nest plan Phase 4,
     // `FT4_BENCHMARK_LOG.md` section 15): a safely-margined cutoff only
     // filtered 0.5% of non-golden candidates in the calibration sweep
-    // (`ft4_diag_smax_calibration`, `tests/ft4_sweep.rs`) — junk scores
+    // (`ft4_diag_smax_calibration`, `tests/ft4_sweep.rs (removed 2026-12-11, in git history)`) — junk scores
     // cluster tightly just below the golden-succeeding floor rather than
     // spread far below it, so there's no safe gap wide enough to filter
     // much without risking a real signal.
@@ -1304,7 +1304,7 @@ where
     // investigating issue #306 (VK3NV) — 2 of 5 CCIR-moderate "old-only"
     // trials from that investigation's OSD-pruning root-cause work
     // recovered once given this same timing diversity
-    // (`fst4_60_diag_i0_retry_ccir_old_only`, `tests/fst4_sweep.rs`),
+    // (`fst4_60_diag_i0_retry_ccir_old_only`, `tests/fst4_sweep.rs (removed 2026-12-11, in git history)`),
     // meaning part of what looked like a pure OSD-pruning recall gap
     // under fading was really a missing-timing-diversity gap.
     //

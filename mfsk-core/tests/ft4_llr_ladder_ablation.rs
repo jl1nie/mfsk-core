@@ -46,8 +46,6 @@
     any(feature = "fft-rustfft", feature = "fft-extern")
 ))]
 
-use std::time::Instant;
-
 use mfsk_core::__internal::pipeline::osd_escalation_gates;
 use mfsk_core::engine::dsp::downsample::{build_fft_cache, downsample_cached};
 use mfsk_core::engine::frame::DecodeStrictness;
@@ -63,22 +61,12 @@ use mfsk_core::msg::wsjt77::unpack77;
 mod common;
 use common::load_wav_i16_opt;
 
-const GOLDEN_MSG: &str = "CQ JL1NIE PM95";
-const GOLDEN_FREQ_HZ: f32 = 1500.0;
-const FREQ_TOL_HZ: f32 = 5.0;
-
 const FREQ_MIN_HZ: f32 = 100.0;
-const FREQ_MAX_HZ: f32 = 3000.0;
 /// WSJT-X's own (`ft4_decode.f90:195`) — see §21.
 const SYNC_MIN: f32 = 1.2;
-const MAX_CAND: usize = 50;
 const SYNC_Q_MIN: u32 = 8;
 /// `ft4_decode.f90:194`. FT4 is the outlier; FT8/FST4 use 30.
 const BP_MAX_ITER: u32 = 40;
-
-const CHANNELS: &[&str] = &["awgn", "ccir_good", "ccir_moderate", "ccir_poor"];
-const TAGS: &[&str] = &["m14", "m15", "m16", "m17", "m18", "m19", "m20"];
-const TRIALS: u32 = 20;
 
 /// One BP rung, in the order `process_candidate_basic_impl` climbs
 /// them. `nsym` is what `compute_llr_partial` is asked for; `llrd` is
@@ -151,10 +139,6 @@ const CONFIGS: &[Config] = &[
     },
 ];
 
-fn sweep_dir() -> std::path::PathBuf {
-    common::sweep_dir("MFSK_FT4_SWEEP_DIR", "ft4_sweep")
-}
-
 /// Like [`run_ladder`] but returns the decoded message instead of
 /// matching it against the corpus's known one — the golden recording
 /// carries fourteen different signals, so "did it decode" is a set, not
@@ -226,242 +210,6 @@ fn decode_any(cfg: &Config, cs: &[num_complex::Complex<f32>], nsync: u32) -> Opt
         }
     }
     None
-}
-
-fn is_golden_info(info: &[u8]) -> bool {
-    let mut m77 = [0u8; 77];
-    m77.copy_from_slice(&info[..77]);
-    unpack77(&m77).as_deref() == Some(GOLDEN_MSG)
-}
-
-/// Run one config's ladder over one candidate's symbol spectra.
-/// Returns `(decoded_golden, elapsed)`.
-///
-/// The LLR variants are computed inside, per config and per rung
-/// reached, because that is where the cost is — a config that never
-/// climbs to `llrc` never pays for `compute_llr_partial(cs, 4)` either.
-fn run_ladder(cfg: &Config, cs: &[num_complex::Complex<f32>], nsync: u32) -> (bool, f64) {
-    let t0 = Instant::now();
-    let fec = <Ft4 as Protocol>::Fec::default();
-    let verify_info =
-        Some(<<Ft4 as Protocol>::Msg as MessageCodec>::verify_info as fn(&[u8]) -> bool);
-    let bp_opts = FecOpts {
-        bp_max_iter: BP_MAX_ITER,
-        osd_depth: 0,
-        ap_mask: None,
-        verify_info,
-        ..FecOpts::default()
-    };
-
-    // `llra` and `llrd` come out of a single `compute_llr_fast` call,
-    // exactly as `process_candidate_basic_impl` gets them — `llrd` is
-    // nsym=1 bit-normalised, a different metric rather than a deeper
-    // one, so its own LLR cost is already paid by rung A. Charging it
-    // separately would inflate what dropping it appears to save.
-    let fast = mfsk_core::engine::llr::compute_llr_fast::<Ft4, f32>(cs);
-
-    let mut hit = false;
-    let mut computed: Vec<Vec<f32>> = Vec::with_capacity(cfg.rungs.len());
-    for rung in cfg.rungs {
-        let llr: Vec<f32> = match rung {
-            Rung::A => fast.llra.clone(),
-            Rung::B => compute_llr_partial::<Ft4, f32, f32>(cs, 2),
-            Rung::C => compute_llr_partial::<Ft4, f32, f32>(
-                cs,
-                <Ft4 as mfsk_core::ModulationParams>::LLR_NSYM_MAX as usize,
-            ),
-            Rung::D => fast.llrd.clone(),
-        };
-        if !hit
-            && fec.decode_soft(&llr, &bp_opts).is_some_and(|mut r| {
-                descramble_info::<Ft4>(&mut r.info);
-                is_golden_info(&r.info)
-            })
-        {
-            hit = true;
-        }
-        computed.push(llr);
-        if hit {
-            break;
-        }
-    }
-
-    // OSD retries every variant the config carries, same order, same
-    // gates as `process_candidate_basic_impl`.
-    if !hit && cfg.osd {
-        let (osd_attempt_min, osd_depth3_min) = osd_escalation_gates::<Ft4>();
-        if nsync >= osd_attempt_min {
-            // Rungs BP never reached still have to be computed for OSD
-            // to try them — the production ladder is in the same
-            // position, since BP failing means it climbed them all.
-            while computed.len() < cfg.rungs.len() {
-                let rung = cfg.rungs[computed.len()];
-                computed.push(match rung {
-                    Rung::A => fast.llra.clone(),
-                    Rung::B => compute_llr_partial::<Ft4, f32, f32>(cs, 2),
-                    Rung::C => compute_llr_partial::<Ft4, f32, f32>(
-                        cs,
-                        <Ft4 as mfsk_core::ModulationParams>::LLR_NSYM_MAX as usize,
-                    ),
-                    Rung::D => fast.llrd.clone(),
-                });
-            }
-            let osd_depth: u8 = if nsync >= osd_depth3_min { 3 } else { 2 };
-            let osd_opts = FecOpts {
-                bp_max_iter: BP_MAX_ITER,
-                osd_depth: osd_depth as u32,
-                ap_mask: None,
-                verify_info,
-                ..FecOpts::default()
-            };
-            let max_err = DecodeStrictness::Normal.osd_max_errors(osd_depth);
-            for llr in &computed {
-                if let Some(mut r) = fec.decode_soft(llr, &osd_opts) {
-                    if r.hard_errors >= max_err {
-                        continue;
-                    }
-                    descramble_info::<Ft4>(&mut r.info);
-                    if is_golden_info(&r.info) {
-                        hit = true;
-                        break;
-                    }
-                }
-            }
-        }
-    }
-
-    (hit, t0.elapsed().as_secs_f64())
-}
-
-#[test]
-#[ignore = "tier C — needs the ft4_sweep corpus; run with --ignored --nocapture"]
-fn ft4_llr_ladder_ablation_across_the_crossing() {
-    use rayon::prelude::*;
-
-    let dir = sweep_dir();
-    let mut work: Vec<(&str, &str, u32)> = Vec::new();
-    for &ch in CHANNELS {
-        for &tag in TAGS {
-            for trial in 1..=TRIALS {
-                work.push((ch, tag, trial));
-            }
-        }
-    }
-
-    let per_file: Vec<(bool, Vec<(bool, f64)>)> = work
-        .par_iter()
-        .map(|&(ch, tag, trial)| {
-            let path = dir.join(format!("ft4_{ch}_{tag}_{trial:02}.wav"));
-            let Some(audio) = load_wav_i16_opt(&path) else {
-                return (false, Vec::new());
-            };
-            let cands = ft4_coarse_sync(&audio, FREQ_MIN_HZ, FREQ_MAX_HZ, SYNC_MIN, None, MAX_CAND);
-            let fft_cache = build_fft_cache(&audio, &FT4_DOWNSAMPLE);
-            let ds_rate = 12_000.0 / <Ft4 as mfsk_core::SyncFrontEnd>::NDOWN as f32;
-
-            let mut totals = vec![(false, 0.0f64); CONFIGS.len()];
-            for c in cands
-                .iter()
-                .filter(|c| (c.freq_hz - GOLDEN_FREQ_HZ).abs() <= FREQ_TOL_HZ)
-            {
-                let mut cd0 = downsample_cached(&fft_cache, c.freq_hz, &FT4_DOWNSAMPLE);
-                let sum2: f32 = cd0.iter().map(|z| z.norm_sqr()).sum::<f32>() / cd0.len() as f32;
-                if sum2 > f32::EPSILON {
-                    let inv = 1.0 / sum2.sqrt();
-                    for z in cd0.iter_mut() {
-                        *z *= inv;
-                    }
-                }
-                let s2 = ft4_sync_search::<Ft4>(&cd0, c);
-                let cd0 = freq_shift_cd0(&cd0, s2.freq_hz - c.freq_hz, ds_rate);
-                let cs = symbol_spectra::<Ft4>(&cd0, s2.i0);
-                let nsync = sync_quality::<Ft4>(&cs);
-                if nsync <= SYNC_Q_MIN {
-                    continue;
-                }
-                for (i, cfg) in CONFIGS.iter().enumerate() {
-                    let (hit, dt) = run_ladder(cfg, &cs, nsync);
-                    totals[i].0 |= hit;
-                    totals[i].1 += dt;
-                }
-            }
-            (true, totals)
-        })
-        .collect();
-
-    let present = per_file.iter().filter(|f| f.0).count();
-    if present == 0 {
-        common::skip_or_fail(&format!("the FT4 sweep corpus under {}", dir.display()));
-        return;
-    }
-    assert_eq!(present, work.len(), "corpus is incomplete");
-
-    eprintln!(
-        "{} files, {} configs, gates {:?}\n",
-        present,
-        CONFIGS.len(),
-        osd_escalation_gates::<Ft4>()
-    );
-    eprintln!("config                   decodes   vs FULL   CPU ms   vs FULL");
-    let full_hits = per_file
-        .iter()
-        .filter(|f| f.1.first().is_some_and(|c| c.0))
-        .count();
-    let full_ms: f64 = per_file
-        .iter()
-        .filter_map(|f| f.1.first())
-        .map(|c| c.1 * 1000.0)
-        .sum();
-    for (i, cfg) in CONFIGS.iter().enumerate() {
-        let hits = per_file
-            .iter()
-            .filter(|f| f.1.get(i).is_some_and(|c| c.0))
-            .count();
-        let ms: f64 = per_file
-            .iter()
-            .filter_map(|f| f.1.get(i))
-            .map(|c| c.1 * 1000.0)
-            .sum();
-        eprintln!(
-            "{:<22}   {hits:>7}   {:>+7}   {ms:>6.0}   {:>6.2}x",
-            cfg.name,
-            hits as i32 - full_hits as i32,
-            ms / full_ms
-        );
-    }
-    eprintln!(
-        "\nCPU ms is summed across rayon threads — a ratio between configs, \
-         not a wall-clock."
-    );
-
-    // Per-cell, for the two configs that bracket the OSD question —
-    // 56 decodes is not a currency anything else in this file is
-    // quoted in, and a per-SNR breakdown converts it into one.
-    for (label, ci) in [("FULL (abcd+OSD)", 0usize), ("EMBEDDED (abcd)", 5)] {
-        eprintln!("\n{label}: recall of {TRIALS} per cell");
-        eprint!("{:<16}", "channel");
-        for t in TAGS {
-            eprint!("{t:>5}");
-        }
-        eprintln!();
-        for (chi, ch) in CHANNELS.iter().enumerate() {
-            eprint!("{ch:<16}");
-            for ti in 0..TAGS.len() {
-                let base = (chi * TAGS.len() + ti) * TRIALS as usize;
-                let n = per_file[base..base + TRIALS as usize]
-                    .iter()
-                    .filter(|f| f.1.get(ci).is_some_and(|c| c.0))
-                    .count();
-                eprint!("{n:>5}");
-            }
-            eprintln!();
-        }
-    }
-
-    assert!(
-        full_hits > 0,
-        "the FULL config decoded nothing — harness is broken"
-    );
 }
 
 /// The same configs on the WSJT-X golden — a 19-signal slot (14 of
