@@ -85,7 +85,6 @@ fn q65_uc_u4() {
         );
         return;
     };
-    let truth = q65_truth::load(&dir);
     // q65_u4_<submode>_<where>_<snr>_s<seq>_p<period>
     let mut groups: BTreeMap<SeqKey, Vec<(usize, PathBuf)>> = BTreeMap::new();
     for e in entries.flatten() {
@@ -138,6 +137,8 @@ fn q65_uc_u4() {
         eprintln!("skipping q65_uc_u4: no complete sequences in {dir:?}");
         return;
     }
+    // after the skip: a directory with no WAVs (a clean checkout has only its .gitignore) has no truth.tsv either
+    let truth = q65_truth::load(&dir);
     #[cfg(feature = "parallel")]
     use rayon::prelude::*;
     #[cfg(feature = "parallel")]

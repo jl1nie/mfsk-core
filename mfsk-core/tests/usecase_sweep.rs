@@ -231,6 +231,11 @@ fn run(task: Task) {
         );
         return;
     };
+    if !dir.join("truth.tsv").exists() {
+        // a clean checkout has the directory (its .gitignore) and no corpus
+        eprintln!("skipping uc_{}: no truth.tsv in {dir:?}", task.tag);
+        return;
+    }
     let truth = corpus_truth::load_stations(&dir);
     let (proto, u) = task.tag.split_once('_').unwrap();
     let prefix = format!("{proto}_{u}_");
