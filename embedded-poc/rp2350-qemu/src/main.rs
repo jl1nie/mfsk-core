@@ -415,7 +415,7 @@ fn web_bench(n: usize) {
     for i in 0..ROWS {
         ring.push(Row::new(86_399, -24, -250, 4_999, i % 2 == 0, "W8ABC/P <...> RR73 +12 PM95 ABCDEFGH XYZ"));
     }
-    let status = Status { utc_s: 86_399, dial_hz: 14_074_000, source: "icom", proto: "ft8", slots: 99_999, dropped: 99, heap_kb: 380, armed: true };
+    let status = Status { utc_s: 86_399, dial_hz: 14_074_000, source: "icom", proto: "ft8", slots: 99_999, dropped: 99, heap_kb: 380, armed: true, qso: QsoStatus::OFF };
     let reqs: [&[u8]; 4] = [
         b"GET /state.json HTTP/1.1\r\nHost: 192.168.1.50\r\nAccept: */*\r\nUser-Agent: Mozilla/5.0\r\n\r\n",
         b"GET / HTTP/1.1\r\nHost: 192.168.1.50\r\n\r\n",
