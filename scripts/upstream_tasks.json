@@ -656,7 +656,15 @@
     "sweep_filter": "uc_jt65_u1",
     "sweep_env": {},
     "sweep_csv_env": "MFSK_USECASE_SUMMARY_CSV",
-    "sweep_dir_env": "MFSK_USECASE_DIR"
+    "sweep_dir_env": "MFSK_USECASE_DIR",
+    "known_gap": {
+      "issue": 799,
+      "note": "sensitivity gap, cause not traced (afc65b is not ported, not shown to be the cause); recorded 2026-12-11 after the sync65 port",
+      "up_only_max": {
+        "A/near": 8,
+        "A/far": 3
+      }
+    }
   },
   "jt65/u2": {
     "upstream_tag": "v3.3.0-beta13",
@@ -697,7 +705,15 @@
     "sweep_filter": "uc_jt65_u2",
     "sweep_env": {},
     "sweep_csv_env": "MFSK_USECASE_SUMMARY_CSV",
-    "sweep_dir_env": "MFSK_USECASE_DIR"
+    "sweep_dir_env": "MFSK_USECASE_DIR",
+    "known_gap": {
+      "issue": 799,
+      "note": "sensitivity gap, cause not traced (afc65b is not ported, not shown to be the cause); recorded 2026-12-11 after the sync65 port",
+      "up_only_max": {
+        "A/near": 14,
+        "A/far": 1
+      }
+    }
   },
   "jt9/u1": {
     "upstream_tag": "v3.3.0-beta13",

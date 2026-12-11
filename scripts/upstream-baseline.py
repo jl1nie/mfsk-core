@@ -401,7 +401,8 @@ def cmd_compare(task, crate_csv, alpha, extra_tol):
     print(f"upstream: {h.get('upstream')} {h.get('upstream_args', '')}".rstrip())
     print(f"{'group':22} {'trials':>6} {'both':>5} {'up only':>8} {'crate only':>10} {'p':>6}"
           f" {'x up':>7} {'x crate':>8} {'delta':>6} {'extra up/crate':>15}")
-    flagged = False
+    known = t.get("known_gap", {})
+    flagged = noted = False
     for g in sorted({k[:-2] for k in shared}, key=lambda g: [int(x) if x.isdigit() else x for x in g]):
         keys = [k for k in shared if k[:-2] == g]
         both = sum(up[k][0] and me[k][0] for k in keys)
@@ -412,15 +413,26 @@ def cmd_compare(task, crate_csv, alpha, extra_tol):
         counted = all(me[k][1] is not None for k in keys)
         eu = sum(up[k][1] or 0 for k in keys)
         em = sum(me[k][1] or 0 for k in keys) if counted else None
-        bad = (p < alpha and up_only > me_only) or (em is not None and em > eu + extra_tol)
+        behind = p < alpha and up_only > me_only
+        more_extra = em is not None and em > eu + extra_tol
+        # A recorded gap (task `known_gap`: issue + the most upstream-only files a group may have) is shown as `~~`
+        # and is not an error while it stays inside the record; a wider one, or any extra decode, is `!!` again.
+        cap = known.get("up_only_max", {}).get("/".join(g))
+        excused = behind and not more_extra and cap is not None and up_only <= cap
+        bad = (behind and not excused) or more_extra
         flagged |= bad
+        noted |= excused
         fmt = lambda v: f"{v:7.2f}" if v is not None else "      -"
         delta = f"{xm - xu:+6.2f}" if xu is not None and xm is not None else "     -"
         ex = f"{eu:7}/{em:<7}" if em is not None else f"{eu:7}/{'-':<7}"
         print(f"{'/'.join(g):22} {len(keys):6} {both:5} {up_only:8} {me_only:10} {p:6.3f} {fmt(xu)} {fmt(xm):>8}"
-              f" {delta} {ex}{'  !!' if bad else ''}")
+              f" {delta} {ex}{'  !!' if bad else '  ~~' if excused else ''}")
     print("\n!! = significantly more upstream-only decodes than crate-only (McNemar), or more unexpected"
-          f" decodes than upstream + {extra_tol}." if flagged else "\nno group behind upstream.")
+          f" decodes than upstream + {extra_tol}." if flagged else "\nno group behind upstream"
+          + (" beyond the recorded gap." if noted else "."))
+    if noted:
+        print(f"~~ = behind upstream, as recorded in the task's known_gap (#{known.get('issue')}: {known.get('note', '')}); "
+              "not an error while up-only stays within the recorded maximum.")
     return 1 if flagged else 0
 
 

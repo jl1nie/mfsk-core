@@ -262,6 +262,8 @@ and `jt9` reports 3-4 dB lower, its own convention). Not covered: FST4(W) 900 an
 tracked in git (`avemsg.txt`, `decoded.txt`, …). Move the WAVs, not
 the directory, when regenerating in place.
 
+**Recorded gaps.** A task may carry `known_gap` (`issue`, `note`, `up_only_max` per group, e.g. `jt65/u1` and `jt65/u2`, #799). `compare` then prints `~~` instead of `!!` for a group that is behind upstream but has no more upstream-only files than recorded, and still exits 0; a wider gap, or any extra decode, is `!!` again. Only the recall gap is excusable; unexpected decodes never are. The record is not a target: lower the number when the gap closes.
+
 #### 3.4.1 Background: what makes a corpus reproducible
 
 Every AWGN/fading 50%-crossing on this page comes from a `*sim`-generated
