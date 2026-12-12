@@ -274,6 +274,57 @@ fn cells(name: &str, audio: &[i16]) -> Vec<String> {
         resample_to_8k(audio, 12_000)
     };
     let results = match name {
+        // `retry[:<K>]`: `p0_window` and then the retry round (`CellsWorker::retry_round`, the decoded neighbours' tone cells read as noise), its OSD capped at K (default 6)
+        r if r.starts_with("retry") => {
+            use mfsk_core::engine::scalar::Cmplx;
+            use mfsk_core::engine::source::SliceSource;
+            use mfsk_core::ft8::decode_block::{
+                CellTables, CellsWorker, Found, Ft8BpScratch, OsdOptions, RETRY_MIN_SHIFT,
+                coarse_sync_gated_cells,
+            };
+            let osd_k: usize = r
+                .strip_prefix("retry:")
+                .and_then(|x| x.parse().ok())
+                .unwrap_or(6);
+            let opts = CellsOptions::p0_window();
+            let search = GatedSearch::new(200.0, 3000.0, 1.3, 30);
+            let (cands, cells) =
+                coarse_sync_gated_cells(&mut SliceSource(&a), Ft8Rate::Hz8000, &search, 1).unwrap();
+            let tables = CellTables::new();
+            let mut cs: Box<[[Cmplx<f32>; 8]; 79]> =
+                vec![[Cmplx::<f32>::default(); 8]; 79].try_into().unwrap();
+            let mut bp = Box::new(Ft8BpScratch::new());
+            let mut w = CellsWorker::new(&mut cs, &mut bp, &tables).with_options(&opts);
+            let depth = opts.depth();
+            let mut known: Vec<Found> = Vec::new();
+            let OsdOptions::Capped { k, .. } = opts.osd else {
+                unreachable!()
+            };
+            w.decode_round_osd(
+                &cells,
+                &cands,
+                opts.max_cand,
+                depth,
+                RETRY_MIN_SHIFT,
+                &mut known,
+                k,
+            );
+            let mut added: Vec<Found> = Vec::new();
+            let st = w.retry_round(
+                &cells,
+                &cands,
+                opts.max_cand,
+                depth,
+                RETRY_MIN_SHIFT,
+                &known,
+                &mut added,
+                osd_k,
+                || false,
+            );
+            eprintln!("R {} {} {}", st.eligible, st.tried, st.added);
+            known.extend(added);
+            Some(known.into_iter().map(|f| f.res).collect())
+        }
         "p0_window" => decode_block_cells_with(
             &a,
             Ft8Rate::Hz8000,

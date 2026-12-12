@@ -78,8 +78,9 @@ mod pre_bp_gate;
 pub use ap_context::{ApContext, ApLock, ApStage, UnknownApStage};
 #[cfg(feature = "cells-flow")]
 pub use cells_flow::{
-    CELLS_D_MIN_SCORE, CellTables, CellsWorker, Found, Grid, OsdAttempt, RETRY_MIN_SHIFT,
-    SnrBaseline, SnrBaselineAccum, decode_block_cells, rank_osd_attempts,
+    CELLS_D_MIN_SCORE, CellTables, CellsWorker, Claim, ERASE_BINS, ERASE_ROWS, Found, Grid,
+    OsdAttempt, RETRY_MIN_SHIFT, RetryStats, SnrBaseline, SnrBaselineAccum, decode_block_cells,
+    grid_of, rank_osd_attempts,
 };
 #[cfg(feature = "cells-flow")]
 pub use cells_options::{CellsOptions, OsdOptions, SicOptions, decode_block_cells_with};

@@ -131,6 +131,71 @@ const ON_GRID: Place = Place {
 pub(super) struct View<'a> {
     pub(super) cells: &'a HalfDbCells,
     pub(super) t: &'a CellTables,
+    /// The footprints of the signals decoded so far, whose tone cells a candidate reads as noise (empty: the cells as they are).
+    pub(super) claims: &'a [Claim],
+}
+
+/// Rows and bins either side of a decoded signal's tone cell that [`Claim::covers`] takes as that signal's. Measured on the host (`docs/notes/CELLS_NEIGHBOUR_ERASURE_DESIGN.md`
+/// section 6.1: 1 and 2 gave the most of the nine settings tried).
+pub const ERASE_ROWS: i32 = 1;
+pub const ERASE_BINS: i64 = 2;
+
+/// A decoded signal's footprint on the cells: the grid place it was decoded at and its 79 tones. A candidate that did not decode reads the cells a claim covers as the
+/// candidate's own noise level ([`CellsWorker::set_claims`]): a decoded neighbour's tone then cannot win a symbol, and a symbol it shares with the candidate's own tone
+/// becomes an erasure. **A deliberate divergence from WSJT-X** (the cells flow's cell-level counterpart of `subtractft8.f90`).
+#[derive(Clone, Debug)]
+pub struct Claim {
+    j0: i32,
+    k: i64,
+    tones: [u8; 79],
+}
+
+impl Claim {
+    /// The footprint of a decode.
+    pub fn of(f: &Found) -> Self {
+        let tones: [u8; 79] =
+            crate::engine::tx::message_to_tones::<crate::ft8::Ft8>(f.res.message77())
+                .try_into()
+                .expect("FT8 has 79 symbols");
+        Self {
+            j0: f.grid.j0,
+            k: f.grid.k,
+            tones,
+        }
+    }
+
+    /// Whether the cell (`row`, `bin`) is within [`ERASE_ROWS`] rows and [`ERASE_BINS`] bins of one of this signal's tone cells.
+    #[inline]
+    fn covers(&self, row: i32, bin: i64) -> bool {
+        // the symbols whose row (`j0 + 2 s`) is within `ERASE_ROWS` of `row`
+        let lo = (row - ERASE_ROWS - self.j0 + 1).div_euclid(2).max(0);
+        let hi = (row + ERASE_ROWS - self.j0).div_euclid(2).min(78);
+        (lo..=hi).any(|s| (bin - (self.k + 2 * self.tones[s as usize] as i64)).abs() <= ERASE_BINS)
+    }
+
+    /// Whether a candidate at `g` is this signal (or its copy beside it: within 2 rows and 3 bins): not one to retry.
+    pub fn is_at(&self, g: Grid) -> bool {
+        (self.j0 - g.j0).abs() <= 2 && (self.k - g.k).abs() <= 3
+    }
+}
+
+/// What [`CellsWorker::retry_round`] did: the candidates it could try (none at a decoded signal's own place), the ones it tried before `stop` ended it, the decodes it added.
+#[derive(Clone, Copy, Debug)]
+pub struct RetryStats {
+    pub eligible: usize,
+    pub tried: usize,
+    pub added: usize,
+    pub stopped: bool,
+}
+
+/// The grid place of a candidate on `cells` (the place [`CellsWorker::decode_candidate_hs`] starts from).
+pub fn grid_of(cells: &HalfDbCells, cand: &SyncCandidate) -> Grid {
+    let df = SAMPLE_RATE_HZ / super::types::NFFT_SPEC as f32;
+    let tstep = cells.rate().cells_nstep() as f32 / cells.rate().hz() as f32;
+    Grid {
+        j0: ((cand.dt_sec + 0.5) / tstep).round() as i32,
+        k: (cand.freq_hz / df).round() as i64,
+    }
 }
 
 impl View<'_> {
@@ -203,6 +268,11 @@ impl View<'_> {
             (1.0 - p.wa) * p.wb,
             p.wa * p.wb,
         );
+        let noise = if self.claims.is_empty() {
+            0.0
+        } else {
+            self.noise_level(g)
+        };
         for (sym, row) in cs.iter_mut().enumerate() {
             if !sym_in_mask(sym, mask) {
                 continue;
@@ -215,9 +285,43 @@ impl View<'_> {
                     (w00 * pw(0, 0) + w10 * pw(p.dr, 0) + w01 * pw(0, p.dc) + w11 * pw(p.dr, p.dc))
                         .sqrt()
                 };
+                let re = if !self.claims.is_empty()
+                    && self
+                        .claims
+                        .iter()
+                        .any(|x| x.covers(g.j0 + 2 * sym as i32, g.k + 2 * t as i64))
+                {
+                    noise
+                } else {
+                    re
+                };
                 *c = Cmplx { re, im: 0.0 };
             }
         }
+    }
+
+    /// The median amplitude of the 79 x 8 cells of the candidate at `g` (the noise level: seven of its eight tones a symbol are noise), from a histogram of the cell values
+    /// (194 counters; no sort, no allocation), cells off the slot or the store left out.
+    fn noise_level(&self, g: Grid) -> f32 {
+        let mut hist = [0u16; OUTSIDE];
+        let mut n = 0u32;
+        for sym in 0..79 {
+            for t in 0..8 {
+                let h = self.h(g, sym, t, 0, 0);
+                if h < OUTSIDE {
+                    hist[h] += 1;
+                    n += 1;
+                }
+            }
+        }
+        let mut acc = 0u32;
+        for (h, &c) in hist.iter().enumerate() {
+            acc += c as u32;
+            if acc * 2 >= n && n > 0 {
+                return self.t.amp[h];
+            }
+        }
+        0.0
     }
 
     /// All 79 symbols (the tests' form of [`fill_mask`](Self::fill_mask)).
@@ -414,7 +518,11 @@ pub(crate) fn signal_energy(
     g: Grid,
     tones: &[u8; 79],
 ) -> f32 {
-    let view = View { cells, t: tables };
+    let view = View {
+        claims: &[],
+        cells,
+        t: tables,
+    };
     let energy = |dr: i32, dc: i32| -> f32 {
         tones
             .iter()
@@ -510,6 +618,10 @@ pub struct CellsWorker<'a> {
     ladder_ap: bool,
     /// The blind-CQ rung ([`with_blind_cq`](CellsWorker::with_blind_cq)); off by default.
     blind_cq: bool,
+    /// The decoded signals whose tone cells the next attempts read as noise ([`set_claims`](CellsWorker::set_claims)); empty by default.
+    claims: Vec<Claim>,
+    /// The same, borrowed ([`set_claims_slice`](CellsWorker::set_claims_slice)): for a firmware that keeps the list in a static and cannot afford a copy on its heap. Read when `claims` is empty.
+    claims_slice: &'a [Claim],
 }
 
 /// The half width of the band [`CellsWorker::decode_partner`] searches round the partner's frequency, Hz (8 bins of 3.125 Hz), and how many candidates it keeps.
@@ -591,7 +703,105 @@ impl<'a> CellsWorker<'a> {
             ap_ctx: None,
             ladder_ap: false,
             blind_cq: false,
+            claims: Vec::new(),
+            claims_slice: &[],
         }
+    }
+
+    /// The claims as a borrowed slice (no copy, no allocation): what the attempts from now on read when [`set_claims`](Self::set_claims) was not used.
+    pub fn set_claims_slice(&mut self, claims: &'a [Claim]) {
+        self.claims_slice = claims;
+    }
+
+    /// The decoded signals whose tone cells the attempts from now on read as the candidate's noise level ([`Claim`]); an empty list (the default) reads the cells as they are.
+    /// The attempts it queues for the OSD ([`take_osd_attempts`](Self::take_osd_attempts)) are run with the claims the worker holds **when they run**.
+    pub fn set_claims(&mut self, claims: Vec<Claim>) {
+        self.claims = claims;
+    }
+
+    /// The retry round: the candidates of `cands` (the first `max_cand`) that no decode in `known` sits at, decoded once more with the cells the decodes cover read as
+    /// noise ([`Claim`]), in the list's order; each new decode (one `known` and `added` do not have) is a claim for the candidates after it and is pushed to `added`.
+    /// Then the OSD of the queued attempts of this round, `osd_k` of them (the worker's OSD must be deferred and `depth` have `osd`; `0`: no OSD, the queue dropped). `stop`
+    /// is asked before each candidate: `true` ends the round (the late path's time box). The worker's claims are cleared at the end.
+    #[allow(clippy::too_many_arguments)]
+    pub fn retry_round<'k>(
+        &mut self,
+        cells: &HalfDbCells,
+        cands: &[(SyncCandidate, u8)],
+        max_cand: usize,
+        depth: DecodeDepth,
+        min_shift: f32,
+        known: impl IntoIterator<Item = &'k Found> + Clone,
+        added: &mut Vec<Found>,
+        osd_k: usize,
+        mut stop: impl FnMut() -> bool,
+    ) -> RetryStats {
+        self.claims.clear();
+        self.claims.extend(known.clone().into_iter().map(Claim::of));
+        let eligible = cands
+            .iter()
+            .take(max_cand)
+            .filter(|(c, _)| !self.claimed_at(grid_of(cells, c)))
+            .count();
+        let (mut tried, mut stopped) = (0, false);
+        let before = added.len();
+        for (cand, hs) in cands.iter().take(max_cand) {
+            if self.claimed_at(grid_of(cells, cand)) {
+                continue;
+            }
+            if stop() {
+                stopped = true;
+                break;
+            }
+            tried += 1;
+            if let Some(f) = self.decode_candidate_hs(cells, cand, *hs, depth, min_shift)
+                && known
+                    .clone()
+                    .into_iter()
+                    .all(|o| o.res.message77() != f.res.message77())
+                && added.iter().all(|o| o.res.message77() != f.res.message77())
+            {
+                self.claims.push(Claim::of(&f));
+                added.push(f);
+            }
+        }
+        if osd_k > 0 && !stopped {
+            // the OSD's decodes are pushed after the round's own; one `known` has (same 77 bits) is not added again
+            let mut more: Vec<Found> = Vec::new();
+            self.osd_pass(cells, osd_k, depth, &mut more);
+            for f in more {
+                if known
+                    .clone()
+                    .into_iter()
+                    .all(|o| o.res.message77() != f.res.message77())
+                    && added.iter().all(|o| o.res.message77() != f.res.message77())
+                {
+                    added.push(f);
+                }
+            }
+        } else {
+            let _ = self.take_osd_attempts();
+        }
+        self.claims.clear();
+        RetryStats {
+            eligible,
+            tried,
+            added: added.len() - before,
+            stopped,
+        }
+    }
+
+    /// One more claim.
+    pub fn push_claim(&mut self, claim: Claim) {
+        self.claims.push(claim);
+    }
+
+    /// Whether a claim sits at `g` ([`Claim::is_at`]): the candidate there is a decoded signal's own place, not one to retry.
+    pub fn claimed_at(&self, g: Grid) -> bool {
+        self.claims
+            .iter()
+            .chain(self.claims_slice)
+            .any(|c| c.is_at(g))
     }
 
     /// This worker running the faithful ladder's AP step on a candidate the staircase fails (`process_candidates.rs` "Step 4": the
@@ -750,6 +960,11 @@ impl<'a> CellsWorker<'a> {
     ) -> Option<DecodeResult> {
         let gate = self.gate.zip(hs).map(|(gate, hs)| GateCtx { gate, hs });
         let view = View {
+            claims: if self.claims.is_empty() {
+                self.claims_slice
+            } else {
+                &self.claims
+            },
             cells,
             t: self.tables,
         };
@@ -924,6 +1139,7 @@ impl<'a> CellsWorker<'a> {
         self.queue_if_deferred(cand, hs, g, None);
         if found.is_none() {
             let p = View {
+                claims: &[],
                 cells,
                 t: self.tables,
             }
@@ -1151,6 +1367,7 @@ mod tests {
                 .unwrap();
             let t = CellTables::new();
             let v = View {
+                claims: &[],
                 cells: &cells,
                 t: &t,
             };
@@ -1303,6 +1520,7 @@ mod tests {
         };
         let t = CellTables::new();
         let v = View {
+            claims: &[],
             cells: &cells,
             t: &t,
         };
@@ -1338,6 +1556,7 @@ mod tests {
         let cells = HalfDbCells::from_parts(nf, nt, 0, Ft8Rate::Hz8000, data);
         let t = CellTables::new();
         let v = View {
+            claims: &[],
             cells: &cells,
             t: &t,
         };
@@ -1415,6 +1634,7 @@ mod tests {
             coarse_sync_gated_cells(&mut SliceSource(&a), Ft8Rate::Hz8000, &search(), 1).unwrap();
         let t = CellTables::new();
         let v = View {
+            claims: &[],
             cells: &cells,
             t: &t,
         };

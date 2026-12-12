@@ -846,7 +846,11 @@ pub fn sic_passes_with_known<A: PcmSource>(
     add_signals(
         &mut known,
         0,
-        &View { cells, t: tables },
+        &View {
+            claims: &[],
+            cells,
+            t: tables,
+        },
         &base,
         &mut sigs,
         df,
@@ -908,7 +912,11 @@ pub fn sic_passes_with_known<A: PcmSource>(
                     .any(|s| (c.freq_hz - s.f0).abs() < 9.0 * TONE_HZ)
             })
             .collect();
-        let view = View { cells, t: tables };
+        let view = View {
+            claims: &[],
+            cells,
+            t: tables,
+        };
         let first_new = known.len();
         let cands: Vec<_> = cands.into_iter().filter(|c| c.1 >= PASS_MIN_HS).collect();
         round(
@@ -1258,6 +1266,7 @@ mod tests {
                 &mut known,
                 0,
                 &View {
+                    claims: &[],
                     cells: &cells,
                     t: &tables,
                 },

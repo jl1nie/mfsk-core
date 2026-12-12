@@ -19,7 +19,7 @@ use embedded_alloc::LlffHeap as Heap;
 use mfsk_core::engine::fft::{Fft, Fft16, FftPlanner, FftPlanner16};
 use mfsk_core::ft8::decode_block::{
     ApContext, CellTables, CellsOptions, CellsProducer, CellsWorker, EMIT_ROWS, Found, Ft8BpScratch, Ft8Rate, GatedSearch, RETRY_MIN_SHIFT, SnrBaseline,
-    candidate_ready, gain_shift_for_peak, merge_cells_parts, rank_osd_attempts, search_cells,
+    candidate_ready, gain_shift_for_peak, grid_of, merge_cells_parts, rank_osd_attempts, search_cells, Claim,
 };
 use mfsk_core::msg::{CallsignHashTable, wsjt77::unpack77_learn};
 use mfsk_core::slotgrid::{SlotEvent, SlotGrid, SlotLevel, SlotStream};
@@ -307,6 +307,48 @@ static CORE0_OUT: embassy_sync::blocking_mutex::CriticalSectionMutex<
 static CORE0_OSD: embassy_sync::blocking_mutex::CriticalSectionMutex<
     core::cell::RefCell<Vec<mfsk_core::ft8::decode_block::OsdAttempt>>,
 > = embassy_sync::blocking_mutex::CriticalSectionMutex::new(core::cell::RefCell::new(Vec::new()));
+/// The retry round's shared state: the signals decoded so far in the slot (both cores read it before a candidate and add to it after a decode), the mode, and how many
+/// candidates were started (both cores).
+static RETRY_MODE: AtomicBool = AtomicBool::new(false);
+static RETRY_TRIED: AtomicUsize = AtomicUsize::new(0);
+static RETRY_BY_CORE0: AtomicUsize = AtomicUsize::new(0);
+/// The signals decoded so far in the slot, in a fixed static (not the heap: the emit's peak leaves about 10 KB, and a growing `Vec` that both cores copy per candidate ran it out,
+/// 2026-12-12 22:53, `LAST RUN STOPPED: out of heap, request 3 KB, live 368 KB`). Append-only while a round runs: an entry below `RETRY_LEN` is never written again, so both
+/// cores read the prefix they see without a lock.
+const RETRY_CLAIM_MAX: usize = 40;
+/// Taken from the heap once, at boot (`retry_claims_init`), not from `.bss`: a static of this size (3.8 KB) took the same from the core 0 stack, whose use was 29.4 of
+/// 32.4 KB, and the overflow broke the allocator before the first slot (2026-12-12, `panic at llff.rs:78`, three runs).
+static RETRY_PTR: core::sync::atomic::AtomicPtr<Claim> = core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
+static RETRY_LEN: AtomicUsize = AtomicUsize::new(0);
+static RETRY_PUSH: embassy_sync::blocking_mutex::CriticalSectionMutex<()> = embassy_sync::blocking_mutex::CriticalSectionMutex::new(());
+
+fn retry_claims_init() {
+    if RETRY_PTR.load(Ordering::Acquire).is_null() {
+        let mut v: Vec<Claim> = Vec::with_capacity(RETRY_CLAIM_MAX);
+        let p = v.as_mut_ptr();
+        core::mem::forget(v);
+        RETRY_PTR.store(p, Ordering::Release);
+    }
+}
+
+fn retry_claims() -> &'static [Claim] {
+    let p = RETRY_PTR.load(Ordering::Acquire);
+    if p.is_null() {
+        return &[];
+    }
+    unsafe { core::slice::from_raw_parts(p, RETRY_LEN.load(Ordering::Acquire)) }
+}
+
+fn retry_claim_push(c: Claim) {
+    RETRY_PUSH.lock(|_| {
+        let n = RETRY_LEN.load(Ordering::Relaxed);
+        let p = RETRY_PTR.load(Ordering::Acquire);
+        if n < RETRY_CLAIM_MAX && !p.is_null() {
+            unsafe { p.add(n).write(c) };
+            RETRY_LEN.store(n + 1, Ordering::Release);
+        }
+    });
+}
 /// Core 0's staging block and BP scratch (17 KB), made at the first call and kept (freeing it after each emit left holes in the heap).
 static mut CORE0_SCRATCH: Option<(Box<[[Complex32; 8]; 79]>, Box<Ft8BpScratch>)> = None;
 
@@ -342,14 +384,39 @@ pub fn core0_help() {
     // every candidate near the partner with the rung: the CoreS3's split (its partner job on core 1)
     // the blind-CQ rung in the stages it belongs to (`ApStage::allows_blind_cq`): this worker has no context to gate it by
     let slot_s = JOB_SLOT_S.load(Ordering::Relaxed);
+    // the retry round (`CellsWorker::retry_round`'s loop, split over the cores): the index is consumed, the candidate skipped, when the time box is over or a decoded signal sits at it
+    let retry = RETRY_MODE.load(Ordering::Acquire);
+    let claims = if retry {
+        if after_end_ms(slot_s) > RETRY_LIMIT_MS {
+            ACTIVE.fetch_sub(1, Ordering::AcqRel);
+            return;
+        }
+        let cl = retry_claims();
+        let g = grid_of(store, c);
+        if cl.iter().any(|x| x.is_at(g)) {
+            ACTIVE.fetch_sub(1, Ordering::AcqRel);
+            return;
+        }
+        RETRY_TRIED.fetch_add(1, Ordering::AcqRel);
+        RETRY_BY_CORE0.fetch_add(1, Ordering::AcqRel);
+        Some(cl)
+    } else {
+        None
+    };
     let blind = blind_cq() == 2 && qso_context(slot_s).is_none_or(|c| c.allows_blind_cq());
     let mut w = CellsWorker::new(&mut scratch.0, &mut scratch.1, tables)
         .with_options(&options)
         .with_blind_cq(blind);
+    if let Some(cl) = claims {
+        w.set_claims_slice(cl);
+    }
     let got = w.decode_candidate_hs(store, c, *hs, options.depth(), RETRY_MIN_SHIFT);
     let att = w.take_osd_attempts();
     drop(w);
     if let Some(f) = got {
+        if retry {
+            retry_claim_push(Claim::of(&f));
+        }
         CORE0_OUT.lock(|v| v.borrow_mut().push((f, after_end_ms(slot_s))));
     }
     if !att.is_empty() {
@@ -379,9 +446,19 @@ fn after_end_ms(slot_s: i64) -> f32 {
     (utc_now_ns() - (slot_s + 15) * 1_000_000_000) as f32 / 1e6
 }
 
+/// The retry round of `docs/notes/CELLS_NEIGHBOUR_ERASURE_DESIGN.md` (a measurement, 2026-12-12): after the slot's results are out, the candidates that failed are decoded once more with
+/// the cells the decoded signals cover read as noise. The producer is core 1's until it is given back and the next slot's audio waits in the backlog (`BACKLOG_CAP`, 1.5 s): no
+/// new candidate is started after `RETRY_LIMIT_MS` after the slot's end, and the OSD of the round is capped at `RETRY_OSD_K`.
+const RETRY: bool = true;
+const RETRY_LIMIT_MS: f32 = 1250.0;
+const RETRY_OSD_K: usize = 2;
+
 /// Core 1's loop: an emit (if core 0 posts one), then the tail, then the producer back.
 /// Core 1's FT8 loop; it returns, its memory freed, when `rx` switches to FT4 while it waits for work.
 pub fn core1_loop() {
+    if RETRY {
+        retry_claims_init();
+    }
     let tables = CellTables::new();
     let options = CellsOptions::p0_window();
     let depth = options.depth();
@@ -411,6 +488,8 @@ pub fn core1_loop() {
         let mut out: Vec<(Found, &'static str, f32)> = Vec::new();
         // the emit's candidates that were not ready, for the tail (`None`: no emit, the tail searches)
         let mut late: Option<Vec<Cand>> = None;
+        // the search's list (the first `max_cand`), kept for the retry round
+        let mut all_cands: Vec<Cand> = Vec::new();
         let partner_done = false;
         let e = EMIT.load(Ordering::Acquire);
         if !e.is_null() {
@@ -422,7 +501,11 @@ pub fn core1_loop() {
             let part = search_cells(store, &s, store.carrier_bins());
             let list = merge_cells_parts(core::slice::from_ref(&part), &s, rate);
             drop(part);
-            let (ready, not_ready): (Vec<Cand>, Vec<Cand>) = list.into_iter().take(options.max_cand).partition(|(c, _)| candidate_ready(store, c));
+            let list: Vec<Cand> = list.into_iter().take(options.max_cand).collect();
+            if RETRY {
+                all_cands = list.clone();
+            }
+            let (ready, not_ready): (Vec<Cand>, Vec<Cand>) = list.into_iter().partition(|(c, _)| candidate_ready(store, c));
             late = Some(not_ready);
             // the ready candidates shared with core 0, pulled from one counter
             NEXT.store(0, Ordering::Release);
@@ -528,6 +611,9 @@ pub fn core1_loop() {
                 merge_cells_parts(core::slice::from_ref(&part), &s, rate).into_iter().take(options.max_cand).collect()
             }
         };
+        if RETRY && searched {
+            all_cands = cands.clone();
+        }
         PHASE.store(5, Ordering::Relaxed);
         let t_search = Instant::now();
         for (c, hs) in &cands {
@@ -615,6 +701,108 @@ pub fn core1_loop() {
             }
         }
         crate::qso::slot_done(slot_s, true);
+        // the retry round: measured, logged and listed; its decodes are not given to the QSO machines (they come after the slot's results)
+        if RETRY && !all_cands.is_empty() && after_end_ms(slot_s) < RETRY_LIMIT_MS {
+            let t_r = Instant::now();
+            let at_start = after_end_ms(slot_s);
+            let mut w2 = CellsWorker::new(&mut cs, &mut bp, &tables).with_options(&options);
+            w2.reserve_osd_work();
+            let mut added: Vec<Found> = Vec::new();
+            // the claims: every signal decoded in the slot so far; both cores read the list before a candidate and add their decodes to it
+            RETRY_LEN.store(0, Ordering::Release);
+            for &i in &keep {
+                retry_claim_push(Claim::of(&out[i].0));
+            }
+            let eligible = {
+                let cl = retry_claims();
+                all_cands.iter().filter(|(c, _)| !cl.iter().any(|x| x.is_at(grid_of(store, c)))).count()
+            };
+            RETRY_TRIED.store(0, Ordering::Relaxed);
+            RETRY_BY_CORE0.store(0, Ordering::Relaxed);
+            NEXT.store(0, Ordering::Release);
+            SHARED_STORE.store(store as *const _ as *mut _, Ordering::Release);
+            SHARED_TABLES.store(&tables as *const _ as *mut _, Ordering::Release);
+            SHARED_LIST.store(all_cands.as_ptr() as *mut _, Ordering::Release);
+            SHARED_N.store(all_cands.len(), Ordering::Release);
+            RETRY_MODE.store(true, Ordering::Release);
+            loop {
+                let i = NEXT.fetch_add(1, Ordering::AcqRel);
+                if i >= all_cands.len() || after_end_ms(slot_s) > RETRY_LIMIT_MS {
+                    break;
+                }
+                let (c, hs) = &all_cands[i];
+                let cl = retry_claims();
+                if cl.iter().any(|x| x.is_at(grid_of(store, c))) {
+                    continue;
+                }
+                RETRY_TRIED.fetch_add(1, Ordering::AcqRel);
+                w2.set_claims_slice(cl);
+                if let Some(f) = w2.decode_candidate_hs(store, c, *hs, depth, RETRY_MIN_SHIFT) {
+                    retry_claim_push(Claim::of(&f));
+                    added.push(f);
+                }
+            }
+            // core 0's decode in flight, if any
+            while ACTIVE.load(Ordering::Acquire) != 0 {}
+            SHARED_N.store(0, Ordering::Release);
+            RETRY_MODE.store(false, Ordering::Release);
+            for (f, _) in CORE0_OUT.lock(|v| core::mem::take(&mut *v.borrow_mut())) {
+                added.push(f);
+            }
+            // the OSD of the round's failed attempts (both cores'), `RETRY_OSD_K` of them, while the time box allows, with every claim
+            let mut att = w2.take_osd_attempts();
+            att.extend(CORE0_OSD.lock(|v| core::mem::take(&mut *v.borrow_mut())));
+            rank_osd_attempts(&mut att, RETRY_OSD_K);
+            w2.set_claims_slice(retry_claims());
+            for x in att.iter().take(RETRY_OSD_K) {
+                if after_end_ms(slot_s) > RETRY_LIMIT_MS + 100.0 {
+                    break;
+                }
+                if let Some(f) = w2.run_osd_attempt(store, x, depth) {
+                    added.push(f);
+                }
+            }
+            w2.set_claims_slice(&[]);
+            drop(w2);
+            // the same message twice, or one the slot already has: the first kept
+            let mut uniq: Vec<Found> = Vec::new();
+            for f in added.drain(..) {
+                if keep.iter().all(|&i| out[i].0.res.message77() != f.res.message77()) && uniq.iter().all(|u| u.res.message77() != f.res.message77()) {
+                    uniq.push(f);
+                }
+            }
+            let added = uniq;
+            let st_tried = RETRY_TRIED.load(Ordering::Relaxed);
+            let st_stopped = st_tried < eligible;
+            let st_by0 = RETRY_BY_CORE0.load(Ordering::Relaxed);
+            let t_end = after_end_ms(slot_s);
+            let mut added = added;
+            for f in added.iter_mut() {
+                base.apply(store, &tables, f);
+            }
+            info!(
+                "retry {:02}{:02}{:02}: {} of {} candidates tried{} ({} by core 0), {} new decodes, {:.0} ms (from {:+.0} to {:+.0} ms after the slot's end); peak {} KB",
+                h,
+                m,
+                sec,
+                st_tried,
+                eligible,
+                if st_stopped { " (stopped at the limit)" } else { "" },
+                st_by0,
+                added.len(),
+                (Instant::now() - t_r).as_micros() as f32 / 1000.0,
+                at_start,
+                t_end,
+                PEAK.load(Ordering::Relaxed) / 1024
+            );
+            for f in &added {
+                let d = &f.res;
+                if let Some(t) = unpack77_learn(d.message77(), &mut calls) {
+                    info!("D {:02}{:02}{:02} {:+3.0} {:+5.1} {:4.0} {:+6.0} retry_p{} {}", h, m, sec, d.snr_db, d.dt_sec, d.freq_hz, t_end, d.pass, t.as_str());
+                    crate::web::push(crate::web::utc_of_slot(slot_s), d.snr_db, d.dt_sec, d.freq_hz, &t, true);
+                }
+            }
+        }
         PHASE.store(1, Ordering::Relaxed);
         JOB.store(core::ptr::null_mut(), Ordering::Release);
         BUSY.store(false, Ordering::Release);
