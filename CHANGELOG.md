@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Skimmer 1.1.3 is the skimmer on `mfsk-core` 0.18.0** (tag `skimmer-v1.1.3`, a patch: the four version files and `package.json` agree, and no skimmer code, option, setting or screen changes). It takes the library by path, so its decode side gets 0.18.0's: WSJT-X v3.3.0-beta13's results-changing ports for Q65 (the receiver stage for stage), JT65 (`sync65`'s candidate search) and WSPR (the fading trial, lower-case calls), and the FT8 faithful pipeline's `ft8b` / `sync8` / `subtractft8` fixes (#780), measured against `jt9` b13 by use case in the library's tier C. The installers' workflows run on the Node.js 24 majors of their actions (#807).
+
 ## 0.18.0 — WSJT-X v3.3.0-beta13's results-changing ports (the Q65 receiver stage for stage, JT65's `sync65`, WSPR, the a8 candidate lists; #786, #796, #798); FT8 faithful follows `jt9` on busy recordings (#780, **API change**); the cells flow gets a SIC, a retry round and 8 kHz parts for the boards (Pico 2 W, Zero 2 W, CoreS3); `cells-ap` is its own feature (breaking for a build that names `cells-flow` alone); `fft_10` no longer recomputes its twiddles
 
 WSJT-X v3.3.0-beta11 → beta13 ported (#786; the tracked reference is now v3.3.0-beta13, `scripts/upstream-diff.sh` finds nothing newer), the FT8 faithful pipeline brought closer to `jt9` on busy recordings (#780), and the cells flow of the boards built out (SIC, retry round, 8 kHz streams, `mfsk-serve`). A minor: `scripts/semver-check.sh` against 0.17.0 reports one break (generic parameters on `build_fft_cache`, `compute_baseline_spectrum`, `subtract_signal_lpf[_refine_dt]`, `subtract_tones_lpf[_refine_dt]`: the #780 entry), and `cells-ap` and the Q65 decoder entries are breaking. Tier C (`ft8`, `jtty`, 2026-12-13): no group moved beyond 0.5 dB, 0 unexpected decodes; `scripts/verify.sh --embedded` passes (`rp2350-usbhost-probe` skipped: `get-embassy.sh` not run).
