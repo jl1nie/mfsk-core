@@ -34,20 +34,38 @@ pub const N: usize = 2560;
 const N1: usize = 256;
 const N2: usize = 10;
 
-/// Forward 10-point complex FFT, in place: `X[k] = sum_n x[n] exp(-j 2 pi n k / 10)`.
+/// The ten twiddles `w^k = exp(-j 2 pi k / 10)` of [`fft_10`], each from `trig::cosf` / `sinf` (about 11 us apiece on a Cortex-M33's soft double).
+///
+/// Make them **once** and call [`fft_10_with`]: [`fft_10`] makes them on every call, which costs 20 trig calls where the 10-point DFT itself is a few hundred
+/// instructions. A caller that inlines `fft_10` in a loop gets the trig hoisted by the optimiser by luck, and loses it when the inlining decision changes:
+/// the Pico 2 W's front end ran its 256 columns a transform at 6 us each, then at 228 us each after unrelated code (FT4) grew the image, 2026-12-13
+/// (`advance_window` 527 -> 5 716 ms a slot, the audio socket overflowing: `docs/notes/PICO_FFT10_TRIG_20261213.md`).
+pub fn twiddles_10() -> [Complex32; 10] {
+    let mut w = [Complex32::new(0.0, 0.0); 10];
+    for (k, w) in w.iter_mut().enumerate() {
+        let phi = -core::f32::consts::TAU * k as f32 / 10.0;
+        *w = Complex32::new(trig::cosf(phi), trig::sinf(phi));
+    }
+    w
+}
+
+/// Forward 10-point complex FFT, in place: `X[k] = sum_n x[n] exp(-j 2 pi n k / 10)`, with the twiddles `w` of [`twiddles_10`] (made by the caller, once).
 ///
 /// `10 = 2 x 5`: the even and the odd samples each go through [`fft_5`], and `X[k] = E[k mod 5] + w^k O[k mod 5]` with
 /// `w = exp(-j 2 pi / 10)`. No division, as every outer step of these plans.
-pub fn fft_10(x: &mut [Complex32; 10]) {
+pub fn fft_10_with(x: &mut [Complex32; 10], w: &[Complex32; 10]) {
     let mut e = [x[0], x[2], x[4], x[6], x[8]];
     let mut o = [x[1], x[3], x[5], x[7], x[9]];
     fft_5(&mut e);
     fft_5(&mut o);
     for k in 0..10 {
-        let phi = -core::f32::consts::TAU * k as f32 / 10.0;
-        let w = Complex32::new(trig::cosf(phi), trig::sinf(phi));
-        x[k] = e[k % 5] + w * o[k % 5];
+        x[k] = e[k % 5] + w[k] * o[k % 5];
     }
+}
+
+/// [`fft_10_with`] with the twiddles made for this call: for one transform (a test); in a loop, make them once ([`twiddles_10`]).
+pub fn fft_10(x: &mut [Complex32; 10]) {
+    fft_10_with(x, &twiddles_10());
 }
 
 /// The inter-stage twiddles: `t[n2 * 256 + k1] = exp(-j 2 pi n2 k1 / 2560)`.
@@ -69,6 +87,8 @@ pub struct Plan2560Sc16 {
     /// The 256-point radix-2 twiddles (bit-reversed sc16), the 3840 plan's.
     w_inner: Vec<Complex<i16>>,
     twiddles_outer: Box<[Complex32; N]>,
+    /// The 10-point DFT's twiddles, made once (`twiddles_10`).
+    w10: [Complex32; 10],
 }
 
 impl core::fmt::Debug for Plan2560Sc16 {
@@ -82,6 +102,7 @@ impl Plan2560Sc16 {
         Self {
             w_inner: gen_w_r2_sc16(N1),
             twiddles_outer: build_twiddles(),
+            w10: twiddles_10(),
         }
     }
 
@@ -112,7 +133,7 @@ impl Plan2560Sc16 {
             for k2 in 0..N2 {
                 col[k2] = m[k2 * N1 + k1];
             }
-            fft_10(&mut col);
+            fft_10_with(&mut col, &self.w10);
             for k2 in 0..N2 {
                 m[k2 * N1 + k1] = col[k2];
             }

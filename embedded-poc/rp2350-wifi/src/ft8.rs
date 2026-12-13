@@ -191,11 +191,13 @@ impl Fft16 for F32Plan2560 {
             }
         }
         let mut col = [Complex32::new(0.0, 0.0); N2];
+        // the 10-point DFT's twiddles once, not 20 trig calls a column (`fft_10`: 6 us a column inlined, 228 us not; 2026-12-13)
+        let w10 = mfsk_core::engine::dsp::fft_mixed_2560_sc16::twiddles_10();
         for k1 in 0..N1 {
             for (k2, c) in col.iter_mut().enumerate() {
                 *c = m[k2 * N1 + k1];
             }
-            mfsk_core::engine::dsp::fft_mixed_2560_sc16::fft_10(&mut col);
+            mfsk_core::engine::dsp::fft_mixed_2560_sc16::fft_10_with(&mut col, &w10);
             for (k2, c) in col.iter().enumerate() {
                 buf[N1 * k2 + k1] = Complex::new(round_i16(c.re), round_i16(c.im));
             }
