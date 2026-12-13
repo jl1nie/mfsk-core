@@ -87,10 +87,11 @@ done
 python3 elf2uf2.py target/thumbv8m.main-none-eabihf/release/rp2350-wifi target/fw.uf2 >/dev/null
 sum=$(sha256sum target/fw.uf2 | cut -d' ' -f1)
 board=$(powershell.exe -NoProfile -c "Get-PnpDevice -PresentOnly | ? InstanceId -match 'VID_2E8A&PID_000A' | select -first 1 -expand InstanceId" 2>/dev/null | tr -d '\r')
-if [ "$force" = 1 ] || [ -z "$board" ] || [ "$(cat logs/.flashed 2>/dev/null)" != "$sum" ]; then
+# the record is flash.sh's, shared by every worktree (a per-worktree one was stale after a build from another worktree was flashed)
+flashed_rec="$(git rev-parse --git-common-dir 2>/dev/null)/pico-rp2350-wifi-flashed"
+if [ "$force" = 1 ] || [ -z "$board" ] || [ "$(cat "$flashed_rec" 2>/dev/null)" != "$sum" ]; then
     echo "flashing (${build[*]}) ..."
     ./flash.sh "${tag}_boot" 2 "${build[@]}" >/dev/null || { echo "flash failed (run flash.sh alone for its output)"; exit 1; }
-    mkdir -p logs; echo "$sum" > logs/.flashed
 else
     echo "the board runs this image already: not flashed (--flash to force)"
 fi
