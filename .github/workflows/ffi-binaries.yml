@@ -38,7 +38,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.100.0
         with:
           targets: x86_64-pc-windows-gnu
@@ -48,7 +48,7 @@ jobs:
       # download is what costs, so the .debs are cached; the win32 threading
       # variant is the one the DLL is linked with.
       - name: Restore the MinGW packages
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/apt-mingw
           key: apt-mingw-win32-${{ runner.os }}-noble-v1
@@ -103,7 +103,7 @@ jobs:
           The DLL needs only system DLLs (no libgcc / libwinpthread).
           EOF
           zip -r "$PKG".zip "$PKG"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: ffi-windows-x86_64-gnu
           path: mfsk-ffi-*-windows-x86_64-gnu.zip
@@ -121,7 +121,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.100.0
       - uses: Swatinem/rust-cache@v2
       - uses: ilammy/msvc-dev-cmd@v1
@@ -167,7 +167,7 @@ jobs:
       # The package `windows-x86_64-gnu` made, loaded by the same executable (it
       # imports by name, so any `mfsk.dll` exporting the ABI binds): the MinGW DLL
       # starting on Windows without the MinGW runtime beside it is what is checked.
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: ffi-windows-x86_64-gnu
           path: gnu
@@ -212,7 +212,7 @@ jobs:
           # entry names, which unzip elsewhere reads as part of a file name.
           python -m zipfile -c "$pkg.zip" $pkg
           if ($LASTEXITCODE -ne 0) { throw "zip failed" }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: ffi-windows-x86_64-msvc
           path: mfsk-ffi-*-windows-x86_64-msvc.zip
@@ -224,7 +224,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.100.0
         with:
           targets: aarch64-linux-android
@@ -277,7 +277,7 @@ jobs:
             'with cargo-ndk (see mfsk-ffi/README.md); this one is the only one CI checks (#368).' \
             > "$PKG"/ANDROID.txt
           tar -czvf "$PKG".tar.gz "$PKG"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: ffi-android-arm64
           path: mfsk-ffi-*-android-arm64-v8a.tar.gz
@@ -289,7 +289,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.100.0
         with:
           targets: aarch64-apple-ios, aarch64-apple-ios-sim
@@ -310,7 +310,7 @@ jobs:
           (cd target/xcframework && ditto -c -k --sequesterRsrc --keepParent Mfsk.xcframework "$ZIP")
           shasum -a 256 "$ZIP" | awk '{print $1}' > "$ZIP".sha256
           echo "checksum: $(cat "$ZIP".sha256)"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: ffi-ios
           path: |
