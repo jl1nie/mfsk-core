@@ -45,7 +45,7 @@ a strong signal left 15 dB of residue and a weak signal 10 Hz away stayed decoda
 re-subtraction). With the right alignment the flat strategies trail: `sic_rounds(3)` 902 synthetic 838 -> 828 (`sic_early` 861), `qso3_busy.wav`
 20 -> 19 (`WA2FZW DL5AXX RR73`; `sic_early`: all 21 of `jt9`'s), 22 recordings 376 -> 381 (`sic_early` 390). Making `sic_rounds` subtract
 with the DT-refining variant brings it to `jt9`'s level (860 / 902, 21 on `qso3_busy.wav`, 380) at 343 ms per file against 194 (`sic_early`: 433);
-not done: `sic_rounds` stays the cheap, simplified strategy, and `decode_block` has no budget for a second subtraction. Their pins moved:
+not done: `sic_rounds` stays the cheap, simplified strategy, and `decode_block` stays the simplified driver (the host's `decode_block_multipass` subtracts but never re-subtracts with a refined DT; the embedded variant never subtracts: see its module docs). Their pins moved:
 `sic_rounds(3)` golden 20 -> 19 messages, the `decode_block` full-parity floor 20 -> 19 (both back to 20 with cause 3 in the host path).
 
 ## Causes 3-6, fixed (#721): what the 11 remaining `jt9`-only decodes were

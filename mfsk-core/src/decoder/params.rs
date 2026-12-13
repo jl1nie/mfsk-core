@@ -19,6 +19,13 @@ use alloc::string::String;
 #[non_exhaustive]
 pub enum Depth {
     /// `ndepth = 1`.
+    ///
+    /// **FT8 runs it as the simplified strategy, not as a smaller `Normal`**: `Ft8Strategy::SicRounds(2)` (two flat subtraction rounds over the whole slot,
+    /// `sync_min` 2.1, OSD off), where `Normal` and `Deep` run `SicEarly` (the checkpoints of `ft8_decode.f90`, which `ndepth == 1` does not run). A flat
+    /// round does not re-subtract with a refined DT between rounds, as `jt9` and `SicEarly` do, so it trails on a crowded band: for `SicRounds(3)` on the 22
+    /// real recordings 387 of `jt9`'s 401 decodes against `SicEarly`'s 401, at 615 ms a file against 1 291 (`docs/notes/FT8_REAL_VS_JT9.md`); `Fast`'s own
+    /// two rounds were not measured on that set. Time, one thread (x86, `qso3_busy.wav`, `docs/notes/FT8_SLOT_PROFILE.md` section 2): `Fast` 58.9 ms,
+    /// `Normal` 183.5, `Deep` 392.0. FT4 at `Fast` is `SinglePass`, OSD off, and runs no AP.
     Fast,
     /// `ndepth = 2`.
     Normal,

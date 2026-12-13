@@ -45,6 +45,19 @@
 //! Same FFT trait, same compute path on host (rustfft) and on target
 //! (esp-dsp) — sensitivity sweeps run on host and the result transfers
 //! directly to hardware.
+//!
+//! # What this driver is not: the simplified strategy
+//!
+//! It is the cheap strategy, like `Ft8Strategy::SicRounds`, and not `SicEarly` (see `docs/notes/FT8_REAL_VS_JT9.md`, #722):
+//!
+//! - **No subtraction at all in the embedded variant** (no `fft-rustfft`). The host variant (`decode_block_multipass`, `fft-rustfft`) subtracts a decode,
+//!   a re-found message included, before it drops it, but it never re-subtracts with a refined DT between rounds, which `jt9` and `SicEarly` do.
+//!   (An earlier wording blamed the embedded driver's budget for a missing duplicate subtraction; there is none to budget.)
+//! - **A lean candidate list.** The embedded driver asks for 30 candidates, where host configurations ask for 60-200 and more. `coarse_sync` dedupes on
+//!   `sync8.f90`'s integer-lag DT only for a list of `FAITHFUL_DEDUPE_MIN_CAND` (60) or more; the cap of 30 keeps the interpolated-DT rule, because the
+//!   faithful rule's extra near-duplicates pushed `OH3NIV ZS6S -03` out of `qso1.wav` (`ft8_decode_block_real_qso`, 4 of 5 became 3 of 5).
+//!
+//! Its pins follow that (the full-parity floor on `qso3_busy.wav` is 20 messages; `SicEarly` finds 21).
 
 // ── Submodule layout (`docs/CLEANUP_2026_05.md` ε) ──────────────────────────
 //

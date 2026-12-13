@@ -162,6 +162,22 @@ than the last 1-2 points of recall. Other differences measured and not the cause
 forcing OSD to ndeep 2 as upstream does (22 -> 19), and upstream's post-CRC filters
 (`/R`, `TU; `, i3/n3 range) would drop only a quarter to a third of the extras.
 
+### What "same as `jt9`" covers, and the real-recording row
+
+The claims above that mfsk-core matches `jt9 -d3` are for **`.sic_early()`** (`Depth::Normal` and `Deep`), not for `decode()` with its default single pass,
+`.sic_rounds(n)` (`Depth::Fast` runs two flat rounds) or `decode_block`: those are the simplified strategies, cheaper and behind on a crowded band (#722; the
+roles and the evidence in [`FT8_REAL_VS_JT9.md`](FT8_REAL_VS_JT9.md)).
+
+On **real recordings** (22 files: ft8_lib's `test/wav`, 13 WebSDR and 9 baseline; `jt9` makes 401 decodes; `FT8_REAL_VS_JT9.md`, after #721 and cause 7):
+
+| strategy | of `jt9`'s 401 | time a file (Ryzen 7 3700X, one thread) | outputs `jt9` lacks |
+|---|---:|---:|---:|
+| `sic_early` (the default depths) | **401** | 1 291 ms | 7 |
+| `sic_rounds(3)` | 387 | 615 ms | not recorded |
+
+The synthetic tables above and this row disagree in size, not in order: the flat strategy trails on real, crowded recordings, and it did so on the synthetic busy sets
+too (`decode()` 66.1 % against `.sic_early()` 81.0 % on `busy40`). `Depth::Fast` itself (two rounds, OSD off) was not run on the 22 recordings.
+
 ### Reading a crossing: pair it against `jt9` on the same corpus
 
 Moved to [`TIER_C_MANUAL.md`](TIER_C_MANUAL.md) §4.1.1. In short, a single
