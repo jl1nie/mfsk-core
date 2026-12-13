@@ -104,7 +104,7 @@ jobs:
       apps: ${{ steps.filter.outputs.apps }}
       features: ${{ steps.features.outputs.features }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       # The feature matrix's rows, from the one list pre-push uses too (scripts/feature-matrix.txt).
       - id: features
@@ -113,7 +113,7 @@ jobs:
           echo "features=$(jq -Rsc '[split("\n")[] | select(length > 0 and (startswith("#") | not)) | if . == "\"\"" then "" else . end]' scripts/feature-matrix.txt)" >> "$GITHUB_OUTPUT"
 
       - id: filter
-        uses: dorny/paths-filter@v3
+        uses: dorny/paths-filter@v4
         with:
           filters: |
             # `src` is the docs-only escape hatch (issue #113). True when
@@ -275,7 +275,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install Rust (stable, with rustfmt + clippy)
         uses: dtolnay/rust-toolchain@1.100.0
@@ -484,7 +484,7 @@ jobs:
             changes_key: catchall
             push_only: true
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Gate (paths-filter + main-push + tier override)
         id: gate
@@ -660,7 +660,7 @@ jobs:
       matrix:
         features: ${{ fromJSON(needs.changes.outputs.features) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install Rust (pinned, rust-toolchain.toml)
         uses: dtolnay/rust-toolchain@1.100.0
@@ -724,7 +724,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install Rust (pinned, rust-toolchain.toml)
         uses: dtolnay/rust-toolchain@1.100.0
@@ -758,7 +758,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install Rust (pinned, rust-toolchain.toml)
         uses: dtolnay/rust-toolchain@1.100.0
@@ -873,7 +873,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.100.0
         with:
           targets: x86_64-pc-windows-gnu, aarch64-linux-android
@@ -890,7 +890,7 @@ jobs:
       # linked with. And the .debs are cached, so only a version bump
       # in the runner image's package lists reaches the network.
       - name: Restore the MinGW packages
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/apt-mingw
           key: apt-mingw-win32-${{ runner.os }}-noble-v1
@@ -1003,10 +1003,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.100.0
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -1052,7 +1052,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install Rust (stable, with the iOS target)
         uses: dtolnay/rust-toolchain@1.100.0
@@ -1091,7 +1091,7 @@ jobs:
     env:
       RUSTDOCFLAGS: -D warnings
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install Rust (pinned, rust-toolchain.toml)
         uses: dtolnay/rust-toolchain@1.100.0
@@ -1140,7 +1140,7 @@ jobs:
     env:
       RUSTUP_TOOLCHAIN: 1.93.0
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install Rust (pinned to the declared MSRV)
         uses: dtolnay/rust-toolchain@1.93.0
@@ -1181,14 +1181,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.100.0
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: wasm-smoke
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
 
@@ -1208,7 +1208,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install Rust (pinned, rust-toolchain.toml)
         uses: dtolnay/rust-toolchain@1.100.0
