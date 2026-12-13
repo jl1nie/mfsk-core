@@ -3,7 +3,7 @@
 0.15.0 and 0.15.1, split out from the top-level `CHANGELOG.md` when 0.17.0 was prepared. `CHANGELOG.md`
 keeps the unreleased section and the two latest minor series; the release PR of each new minor
 moves the oldest series here (`CLAUDE.md`, "Releases"). Full detail preserved verbatim, just
-relocated. See [`../../CHANGELOG.md`](../../CHANGELOG.md) for 0.16.0 onward,
+relocated. See [`CHANGELOG-0.16.md`](CHANGELOG-0.16.md) for 0.16.0 onward,
 [`CHANGELOG-0.14.md`](CHANGELOG-0.14.md) for what came before.
 
 ## 0.15.1 — FT8 follows `jt9` on real recordings: 401 of `jt9`'s 401 decodes on ft8_lib's 22 recordings (was 383), reported and subtracted where WSJT-X does (`xdt`), `sync8.f90`'s lag grid and candidate dedupe, blind-CQ AP on every candidate, `i3=4` 11-character calls, `ft8b`'s last bit-metric group (#721)
