@@ -400,7 +400,8 @@ pub enum DecodeMethod {
 
 impl DecodeMethod {
     /// The method of an a-priori decode from its pass id: the id each `iaptype` carries in
-    /// `decoder::frame::pass_of` (1 → 12, 2 → 5, 3 → 8, 4 → 9, 5 → 11, 6 → 10). That holds for
+    /// `decoder::frame::pass_of` (1 → 12, 2 → 5, 3 → 8, 4 → 9, 5 → 11, 6 → 10, and 13 for
+    /// `iaptype` 6 with `RR73` as a grid square, `ApHint::grid_rr73`). That holds for
     /// the QSO context's hypotheses (`decoder::frame::qso_hint`) only: a free-form
     /// `extras.ap_hint` uses the same ids for whatever bits it locked (its `call1` need not be
     /// MyCall), so the decoder layer clears `iaptype` for those rows (`frame_decode`'s
@@ -413,7 +414,7 @@ impl DecodeMethod {
             8 => Some(3),
             9 => Some(4),
             11 => Some(5),
-            10 => Some(6),
+            10 | 13 => Some(6),
             _ => None,
         };
         DecodeMethod::Ap { iaptype }

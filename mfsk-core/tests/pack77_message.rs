@@ -287,3 +287,41 @@ fn options_and_error_types() {
         Err(Pack77Error::FreeTextInvalid)
     );
 }
+
+/// [`Pack77Options::grid_rr73`] is rc1's own packing: with it every accepted row has the bits
+/// the fixture was generated with, the `... RR73` rows that [`rows`] moves to the code of
+/// v3.3.0-beta3 included, and it moves nothing but those rows; a refused message is refused
+/// the same way.
+#[test]
+fn grid_rr73_is_the_packing_of_rc1() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/pack77_rc1.tsv");
+    let text = std::fs::read_to_string(path).expect("tests/fixtures/pack77_rc1.tsv is vendored");
+    let (mut moved, mut remapped) = (0, 0);
+    for line in text.lines().filter(|l| !l.starts_with('#')) {
+        let (prefer, rest) = line.split_once('\t').expect("prefer column");
+        let f: Vec<&str> = rest.rsplitn(6, '\t').collect();
+        let (msg, status, i3n3, rc1_bits) = (f[5], f[4], f[3], f[2]);
+        let plain = options(prefer == "1");
+        let with = pack77_message(msg, &plain.grid_rr73(true));
+        let without = pack77_message(msg, &plain);
+        if status != "ok" {
+            assert_eq!(with, without, "{msg:?}");
+            continue;
+        }
+        let (with, without) = (with.expect("accepted"), without.expect("accepted"));
+        assert_eq!(bit_string(&with.bits), rc1_bits, "{msg:?}");
+        assert_eq!((with.i3, with.n3), (without.i3, without.n3), "{msg:?}");
+        assert_eq!(unpack77(&with.bits), unpack77(&without.bits), "{msg:?}");
+        if with.bits != without.bits {
+            moved += 1;
+            assert_eq!(with.bits[..59], without.bits[..59], "{msg:?}");
+            assert_eq!(with.bits[74..], without.bits[74..], "{msg:?}");
+        }
+        if common::pack77_fixture::beta4_rr73(msg, i3n3, rc1_bits) != rc1_bits {
+            remapped += 1;
+        }
+    }
+    assert!(moved > 0, "the fixture has no `... RR73` row");
+    assert_eq!(moved, remapped);
+    assert!(!Pack77Options::default().grid_rr73);
+}

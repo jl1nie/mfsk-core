@@ -3097,14 +3097,14 @@ fn ap_rung_cells<Pol: MessagePolicy>(
 
 /// How an FT8 ladder row with this pass id was decoded: the ids the ladder above assigns, which
 /// do not collide inside FT8 (FT4 and FST4 reuse some for other things and set their own method).
-/// 0..=4 are BP on `llra`, `llrd`, `llrb`, `llrc` and `llre`; 5..=12 the a-priori passes (5 is
-/// the call alone, 6..=11 `msg::pipeline_ap::ap_passes`, 12 the blind CQ); 14..=23 the OSD
+/// 0..=4 are BP on `llra`, `llrd`, `llrb`, `llrc` and `llre`; 5..=13 the a-priori passes (5 is
+/// the call alone, 6..=11 and 13 `msg::pipeline_ap::ap_passes`, 12 the blind CQ); 14..=23 the OSD
 /// staircase (`osd_strategy::PASS_ID_OSD_ZSAVE1_A` + variant, `..ZSAVE2_A` + variant). The list
 /// decoders (30, 31) build their rows in `list_decode`. Anything else is `None`.
 fn method_of_pass(pass: u8) -> Option<DecodeMethod> {
     match pass {
         0..=4 => Some(DecodeMethod::Bp),
-        5..=12 => Some(DecodeMethod::ap_from_pass(pass)),
+        5..=13 => Some(DecodeMethod::ap_from_pass(pass)),
         14..=23 => Some(DecodeMethod::Osd),
         _ => None,
     }
