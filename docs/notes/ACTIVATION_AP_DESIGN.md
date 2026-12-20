@@ -133,7 +133,7 @@ A1-A4 -> B1 -> B2 (board) -> B3 -> B4 -> B5; C at the next minor's window; D wit
 ### Test design (2026-12-09)
 What is asserted where: bit identity (`ApContext::lock` = `ApHint::build_bits` = `pack77_message`) on the host, tier A; recall and the noise-only ceiling on the host, f32 (`cells_ap.rs`) and in the board's build (`fixed-point`, `hosttest/embedded-host/tests/embedded_ap.rs`, standard and `/P`);
 the QSO machines and the operator's status on the host (`hosttest/mfsk-app-shared`, `apps/portable/tests/qso.rs`). A board run only for what the host cannot measure: time, stack, heap, the radio path.
-`/P` changes none of those (the same 32 / 61 / 77 locked bits and passes): Pico `flash.sh tsic`, `PICO_QSO` `JA1ABC/P` against `K1JT`, the injected reply decodes in both, 12 decodes, times within 1 %; no CoreS3 run.
+`/P` changes none of those (the same 32 / 61 / 77 locked bits and passes): Pico `flash.sh tsic`, `PICO_QSO` `JA1ABC/P` against `K1JT`, the injected reply decodes in both, 12 decodes, times within 1 %; the CoreS3 runs are in section 6.
 A board measurement is due for step 3.2 (the hashed call's integers in `ApContext`) and step 4 (pass 5's time per candidate on `fixed-point`).
 **`/R` has no recall test, by design**: `ft8b.f90`'s post-CRC filter (`wsjtx_quirky`, `process_candidates.rs`) drops every message with a `/R` piece outside the contests, so a `/R` reply is not decoded with or without the context (measured: 0 of 20 at -5 dB without it). The lock is bit-identical (`a_suffixed_call_locks_what_pack77_sends`); it only matters in a contest.
 
@@ -149,7 +149,7 @@ Done on the host: forms in `TxMsg::fields` (`hosttest/mfsk-app-shared/tests/hash
 Forms a `/digit` partner sends a standard MyCall (`pack77_message`): `M <H> -10 | R-10` (type 1), `<M> H RR73 | RRR | 73` (type 4, iflip 0); its first reply to our CQ, `<M> H`, is the `Calling` stage's (no pass: B5). `ApContext` locks them, 61 / 77 bits, tested bit for bit against `pack77_message`; board build 12/12 at -20 dB, 0/100 noise slots. Open: the host faithful `ApHint` has no hashed-partner pass, and no board run (the passes cost the same per candidate, see the Pico measurement above).
 
 ## 5. Not done (as of this note)
-- A board: the Pico 2 W was flashed for step 1 and for the hashed MyCall / partner (section 6, logs under `embedded-poc/rp2350-pico/logs`); **the CoreS3 ran the cells flow with a standard and a `/P` MyCall (section 6), not a `/digit` one**, and no QSO has been run on the air.
+- A board: the Pico 2 W was flashed for step 1 and for the hashed MyCall / partner (section 6, logs under `embedded-poc/rp2350-pico/logs`); **the CoreS3 ran the cells flow with a standard, a `/P` and a `/digit` MyCall (section 6), in the sim only**, and no QSO has been run on the air.
 - The fixed-point numeric path (section 2): the cells tests above run f32.
 - Tier C; the hunter's side in simulation (section 1 is from reading the Fortran, not a run).
 
@@ -283,4 +283,22 @@ With 2 the job (13.6 s + 0.56 s = 14.2 s) still runs through the emit at 13.9 s 
 settled: what 1 candidate does for a real partner whose remembered place is off by more than the candidate search's spread, and other neighbours than this one message. Not changed in the code:
 the constant is a trade of recall in a case this table does not hold against the reply's time, and the choice is the maintainer's.
 
-Not measured: a `/digit` call on the CoreS3, the radio's USB host on top (it takes more internal DRAM), and more than 10 slots.
+**CoreS3 with a `/digit` MyCall** (`K1JT/2`, 2026-12-20; the same build and sim, `MFSK_CORES3_TEST_CALL=K1JT/2`, 10 slots a run, logs `cores3_ap_sim_digit_*` and `_digit_rep_*`, local, redacted). Two slots from `embedded-inject`:
+`<K1JT/2> W9ABC RR73` (the partner's last message: the QSO is logged in period 1 and no partner is left, so **no AP job runs**: 10 x "no AP job") and `<K1JT/2> W9ABC -10` (the report: the QSO
+stays open, we send `W9ABC <K1JT/2> R+04` and the AP rung is aimed at the partner's RR73).
+
+| | `<K1JT/2> W9ABC RR73` | `<K1JT/2> W9ABC -10` |
+|---|---|---|
+| panic / restart | none | none |
+| the reply read as `<K1JT/2> W9ABC ...` (the board's hash table resolves the call) | every slot | every slot |
+| the QSO | `TX <W9ABC> K1JT/2 73`, `LOGGED W9ABC` in period 1 | `TX W9ABC <K1JT/2> R+04` every period |
+| AP job on core 1 | none | 17, 12, 12 ms (1 BP call, 0 passes), slots 4, 6, 8 |
+| after the end, slots with an ordinary 15 s | 199-226 ms | 181-217 ms |
+| decodes a slot | 12-13 | 12-13 |
+| internal DRAM free, largest block | 91.8-101.0 KB, 31 744 B | 91.4-102.4 KB, 31 744 B |
+| late task stack, lowest free | 21 404 B | 21 432 B |
+
+Two slots end later (819 ms in the first run, 444 ms in the second): they are slots the sim fed short (172 248 and 176 136 samples of 180 000, "the source took 14 190 / 14 576 ms"), so
+the slot's "end" came early; the same happens in the earlier runs (179 121 samples, a `/P` run's slot 5). Not the AP job (it was 17 ms, or absent). **What this does not show**: the AP rung deciding a reply the window path
+could not (here the window path decodes it, so the pass costs one BP call), the pass's cost with failing neighbours (the `/P` slot has them, this one has the same neighbours but the partner's own message decodes at once: 1 BP call
+with one candidate), a `/digit` *partner* (`ApContext`'s hashed partner) on the CoreS3, the radio's USB host, and more than 10 slots.
