@@ -610,3 +610,19 @@ fn the_session_claims_its_words_and_no_others() {
         );
     }
 }
+
+/// The a-priori rung is reported to the operator: `Off` when there is a partner and no context, and the transition is said once per QSO.
+#[test]
+fn the_rung_off_is_reported_once_per_qso() {
+    use mfsk_app_shared_hosttest::web_ui::ApRung;
+    let mut s = Session::new();
+    assert_eq!(s.snapshot().ap, ApRung::Idle);
+    assert!(!s.set_ap(true, true), "built: on, nothing to say");
+    assert_eq!(s.snapshot().ap, ApRung::On);
+    assert!(s.set_ap(true, false), "a partner and no context: said");
+    assert_eq!(s.snapshot().ap, ApRung::Off);
+    assert!(!s.set_ap(true, false), "the same QSO: not again");
+    assert!(!s.set_ap(false, false));
+    assert_eq!(s.snapshot().ap, ApRung::Idle);
+    assert!(s.set_ap(true, false), "the next QSO: said again");
+}

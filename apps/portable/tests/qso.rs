@@ -144,12 +144,18 @@ fn halt_mid_contact_keys_nothing_more() {
 }
 
 /// The same guard with the AP context on: a partner is expected (`call W1AW`) and the far station never answers, so the decoder is aimed at
-/// a call that is not there. Nothing may be decoded or logged out of the noise. A standard call for us: the library's `ApContext` is `None` for a compound one
-/// (see `ap_is_not_engaged_for_a_compound_call`), and then this would guard nothing.
+/// a call that is not there. Nothing may be decoded or logged out of the noise. A standard call and a `/P` one (whose locks carry the flag bit and i3 = 010); a `/1` is refused by
+/// `me` (the QSO machines send type 1 and 2 messages only), so it has no run to guard.
 #[test]
 fn noise_after_a_call_logs_nothing() {
+    for me in ["JL1NIE", "JL1NIE/P"] {
+        noise_after_a_call_logs_nothing_as(me);
+    }
+}
+
+fn noise_after_a_call_logs_nothing_as(me: &str) {
     let mut e = engine(Far::silent(), -10.0);
-    send(&mut e, "me JL1NIE PM95");
+    send(&mut e, &format!("me {me} PM95"));
     // W1AW is "heard" by hand (the far station is silent), so the call is accepted and the decoder is aimed at it
     send(&mut e, "sim CQ W1AW FN31");
     send(&mut e, "call W1AW");
@@ -162,23 +168,33 @@ fn noise_after_a_call_logs_nothing() {
     }
     assert!(
         engaged >= 3,
-        "the AP context was set after {engaged} slots: this run guarded little"
+        "{me}: the AP context was set after {engaged} slots: this run guarded little"
     );
-    assert!(e.decodes.is_empty(), "phantom decodes: {:?}", e.decodes);
+    assert!(
+        e.decodes.is_empty(),
+        "{me}: phantom decodes: {:?}",
+        e.decodes
+    );
     assert!(e.logged.is_empty());
     assert!(
-        e.tx_log.iter().all(|t| t.text.starts_with("W1AW JL1NIE")),
+        e.tx_log
+            .iter()
+            .all(|t| t.text.starts_with(&format!("W1AW {me}"))),
         "{:?}",
         texts(&e)
     );
 }
 
-/// What a portable station gets: `JL1NIE/P` is a compound call and `ApContext::new` is `None` for it ("a hashed or compound call has no fixed 28 bits"), so the decoder
-/// is never aimed at the partner. Pinned so that a library change that lets it engage shows here (then this test, and the note's line, change).
+/// A portable station with `/P` gets the partner's context: `ApContext` locks the call's 28 bits, the flag bit after them and i3 = 010 (#792 step 1). **Fails if** a `/P`
+/// MyCall goes back to no context (the rung silently off on a summit).
 #[test]
-fn ap_is_not_engaged_for_a_compound_call() {
+fn ap_is_engaged_for_a_p_call() {
+    assert!(engaged_as("JL1NIE/P"));
+}
+
+fn engaged_as(me: &str) -> bool {
     let mut e = engine(Far::hunter("W1AW", "FN31", 0, 1_000.0), -10.0);
-    send(&mut e, "me JL1NIE/P PM95");
+    send(&mut e, &format!("me {me} PM95"));
     send(&mut e, "cq 1");
     send(&mut e, "arm 40");
     let mut engaged = false;
@@ -186,8 +202,32 @@ fn ap_is_not_engaged_for_a_compound_call() {
         e.step_slot((START + 15 * i) * 1000);
         engaged |= e.ap_active();
     }
-    assert!(!e.logged.is_empty(), "the contact itself runs without it");
-    assert!(!engaged);
+    assert!(!e.logged.is_empty(), "{me}: the contact itself runs");
+    engaged
+}
+
+/// The operator is told when the rung is off (#792 step 2): a `/P` MyCall beside a `/R` partner holds in no type 1 or 2 message, so `ApContext::new` is `None`; the status
+/// (`state.json`'s `qso.ap`) says `off` while the partner is being called and `on` for a context that exists. **Fails if** the rung goes off silently again.
+#[test]
+fn the_status_says_when_the_ap_rung_is_off() {
+    use mfsk_app_shared_hosttest::web_ui::ApRung;
+    let rung = |me: &str, partner: &str| {
+        let mut e = engine(Far::silent(), -10.0);
+        send(&mut e, &format!("me {me} PM95"));
+        send(&mut e, &format!("sim CQ {partner} FN31"));
+        send(&mut e, &format!("call {partner}"));
+        send(&mut e, "arm 40");
+        let mut seen = Vec::new();
+        for i in 0..6 {
+            e.step_slot((START + 15 * i) * 1000);
+            seen.push(e.session.snapshot().ap);
+        }
+        seen
+    };
+    assert!(rung("JL1NIE/P", "W1AW").contains(&ApRung::On));
+    let off = rung("JL1NIE/P", "W1AW/R");
+    assert!(off.contains(&ApRung::Off), "{off:?}");
+    assert!(!off.contains(&ApRung::On), "{off:?}");
 }
 
 /// What the AP buys, measured: the same eight noise seeds at -20 dB (2500 Hz), a standard call, our CQ answered by a station that calls, runs its report and signs off. With the
@@ -344,7 +384,7 @@ fn a_halt_during_our_keyed_slot_drops_the_frame() {
     );
 }
 
-/// What a `/P` call costs, measured (2026-12-08): the same sixteen noise seeds at -20.5 dB (2500 Hz), our CQ answered by a station that calls, twenty slots. `JL1NIE/P` is a compound
+/// What a `/P` call costs, measured (2026-12-08, before `ApContext` took `/P`; after it, 2026-12-09, the same run gives 11 / 8: `activation_qso_sweep` has more seeds): the same sixteen noise seeds at -20.5 dB (2500 Hz), our CQ answered by a station that calls, twenty slots. `JL1NIE/P` is a compound
 /// call, so neither the AP nor (on the other side, not simulated here) the partner's can be aimed (`ap_is_not_engaged_for_a_compound_call`). Completed QSOs: standard call 11 / 16,
 /// `/P` 5 / 16; at -20 dB 15 / 11, at -21 dB 3 / 0, and the same at -19 dB or stronger. Seeds this few move the borderline numbers; the test asserts the direction only.
 /// **Not all of it is the AP**: with the standard call's AP forced off the same seeds give 8 / 16, so about half the gap (11 -> 8) is the AP and the rest (8 -> 5) is not accounted for
@@ -633,4 +673,109 @@ fn a_frame_the_radio_refused_is_marked_not_sent() {
         e.tx_log
     );
     assert!(e.logged.is_empty(), "the far station never heard us");
+}
+
+/// QSOs completed by an activator's CQ, by MyCall form, AP and SNR (2500 Hz): our CQ answered by a station that calls, twenty slots, `SEEDS` noise seeds. Our receive side only:
+/// the simulated far station does not decode, so its own loss (it cannot aim an AP at a `/P` or `/1` call either, in WSJT-X's standard decoder) is not in it. A measurement,
+/// prints a table; `--ignored --nocapture`. `/P no-ap` is the board before `ApContext` took `/P` (no context). Numbers: `docs/notes/ACTIVATION_AP_DESIGN.md`.
+#[test]
+#[ignore = "measurement, prints; run with --release --ignored --nocapture"]
+fn activation_qso_sweep() {
+    const SEEDS: u64 = 48;
+    let completed = |me: &str, ap: bool, snr: f64| {
+        let mut n = 0;
+        for seed in 1..=SEEDS {
+            let mut e = Engine::new(
+                Box::new(VirtualClock::new(START * 1_000_000_000)),
+                Box::new(SimAir::new(
+                    seed,
+                    snr,
+                    Far::hunter("W1AW", "FN31", 0, 1_000.0),
+                )),
+            );
+            e.ap_enabled = ap;
+            send(&mut e, &format!("me {me} PM95"));
+            send(&mut e, "cq 1");
+            send(&mut e, "arm 40");
+            run(&mut e, START, 20);
+            n += !e.logged.is_empty() as usize;
+        }
+        n
+    };
+    println!("QSOs completed of {SEEDS} (CQ answered, 20 slots)");
+    println!(
+        "{:>6} | {:>14} {:>14} {:>14} {:>14}",
+        "SNR", "JL1NIE ap", "JL1NIE no-ap", "/P ap", "/P no-ap"
+    );
+    for snr in [-20.0, -20.5, -21.0] {
+        let row: Vec<usize> = std::thread::scope(|sc| {
+            let hs: Vec<_> = [
+                ("JL1NIE", true),
+                ("JL1NIE", false),
+                ("JL1NIE/P", true),
+                ("JL1NIE/P", false),
+            ]
+            .into_iter()
+            .map(|(me, ap)| sc.spawn(move || completed(me, ap, snr)))
+            .collect();
+            hs.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        println!(
+            "{snr:>6} | {:>14} {:>14} {:>14} {:>14}",
+            row[0], row[1], row[2], row[3]
+        );
+    }
+}
+
+/// A `/digit` activator (`JL1NIE/1`, the usual call in Japan) calls CQ and a standard station answers: the messages are WSJT-X's forms for a hashed call (`CQ CALL`, `HIS <MY> -10`,
+/// `<HIS> MY RR73`, #792 step 3.1), packed as type 4 / 1, decoded for real, and the contact completes. **Fails if** the QSO stalls for want of a form or a hash that does not resolve
+/// (the partner's `<JL1NIE/1> W1AW FN31` reads `<...> W1AW FN31` unless the decoder was told the call). The AP rung is on for it once a partner is known (`ApContext` holds a hashed call, step 3.2).
+#[test]
+fn a_digit_call_completes_a_qso_with_a_standard_station() {
+    use mfsk_app_shared_hosttest::web_ui::ApRung;
+    let mut e = engine(Far::hunter("W1AW", "FN31", 0, 1_000.0), -10.0);
+    send(&mut e, "me JL1NIE/1 PM95");
+    send(&mut e, "cq 1");
+    send(&mut e, "arm 40");
+    let mut rung = Vec::new();
+    for i in 0..8 {
+        e.step_slot((START + 15 * i) * 1000);
+        rung.push(e.session.snapshot().ap);
+    }
+    let tx = texts(&e);
+    assert_eq!(tx[0], "CQ JL1NIE/1", "{tx:?}");
+    assert!(tx[1].starts_with("W1AW <JL1NIE/1> "), "the report: {tx:?}");
+    assert_eq!(tx[2], "<W1AW> JL1NIE/1 RR73", "{tx:?}");
+    assert_eq!(e.logged.len(), 1, "tx {tx:?}, decodes {:?}", e.decodes);
+    assert_eq!(e.logged[0].rec.call.as_str(), "W1AW");
+    assert!(e.logged[0].sent, "the closing message went out");
+    // the decoder's QSO context holds a hashed MyCall (#792 step 3.2), so the rung is on once a partner is known
+    assert!(rung.contains(&ApRung::On), "{rung:?}");
+    // a standard station's decodes read with the hash resolved: the partner never shows as `<...>`
+    assert!(
+        e.decodes.iter().all(|(_, t)| !t.contains("<...>")),
+        "{:?}",
+        e.decodes
+    );
+}
+
+/// The other half (#792 step 3.1): a standard activator (`JL1NIE`) is answered by a `/digit` station (`W1AW/1`). Its messages are WSJT-X's forms for a hashed call: `<JL1NIE> W1AW/1` (no grid, type 4),
+/// `JL1NIE <W1AW/1> R-10` and `<W1AW/1> ...`; ours to it `<W1AW/1> JL1NIE -14` and `W1AW/1 <JL1NIE> RR73`. **Fails if** the QSO stalls (a caller with no grid is not answered, or a hash does not resolve).
+#[test]
+fn a_standard_activator_completes_a_qso_with_a_digit_station() {
+    let mut e = engine(Far::hunter("W1AW/1", "FN31", 0, 1_000.0), -10.0);
+    send(&mut e, "me JL1NIE PM95");
+    send(&mut e, "cq 1");
+    send(&mut e, "arm 40");
+    run(&mut e, START, 8);
+    println!("tx:      {:?}", texts(&e));
+    println!("decodes: {:?}", e.decodes);
+    assert_eq!(
+        e.logged.len(),
+        1,
+        "tx {:?}, decodes {:?}",
+        texts(&e),
+        e.decodes
+    );
+    assert_eq!(e.logged[0].rec.call.as_str(), "W1AW/1");
 }

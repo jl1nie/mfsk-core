@@ -15,7 +15,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 
 use mfsk_app_shared_hosttest::activator::PartnerStage;
 use mfsk_app_shared_hosttest::session::{Effect, Logged, Outcome, Session, Slot};
-use mfsk_app_shared_hosttest::web_ui::{self, QsoPhase, QsoRole, QsoStatus, Status};
+use mfsk_app_shared_hosttest::web_ui::{self, ApRung, QsoPhase, QsoRole, QsoStatus, Status};
 use mfsk_app_shared_hosttest::{adif, all_txt};
 use mfsk_core::ft8::decode_block::{ApContext, ApStage};
 use mfsk_serve::{EMIT_ROWS, Step, Stream};
@@ -68,6 +68,7 @@ pub struct StatusOwned {
     pub logged: u16,
     pub target: u16,
     pub armed_left: u16,
+    pub ap: ApRung,
 }
 
 impl StatusOwned {
@@ -87,6 +88,7 @@ impl StatusOwned {
             logged: 0,
             target: 0,
             armed_left: 0,
+            ap: ApRung::Idle,
         }
     }
 
@@ -109,6 +111,7 @@ impl StatusOwned {
                 logged: self.logged,
                 target: self.target,
                 armed_left: self.armed_left,
+                ap: self.ap,
             },
         }
     }
@@ -167,7 +170,13 @@ pub struct Engine {
 }
 
 fn packs(call: &str, grid: &str) -> bool {
-    mfsk_core::msg::wsjt77::pack77("CQ", call, grid).is_some()
+    use mfsk_core::msg::wsjt77::{Pack77Options, pack77_message};
+    // the general packer: a `/digit` call packs as type 4 (`CQ CALL`, no grid), which `pack77` (types 1 and 2) refuses
+    pack77_message(
+        format!("CQ {call} {grid}").trim_end(),
+        &Pack77Options::new(),
+    )
+    .is_ok()
 }
 
 impl Engine {
@@ -261,6 +270,7 @@ impl Engine {
             logged: q.logged,
             target: q.target,
             armed_left: q.armed_left,
+            ap: q.ap,
         }
     }
 
@@ -275,6 +285,12 @@ impl Engine {
         let period_ms = self.proto.timing().period_ms;
         let r = match self.session.command(line, now_ms, packs) {
             Some(Ok(effect)) => {
+                // our own call is a `<CALL>` in a reply from a station whose call goes out as a hash (`/digit`): the decoder resolves it only if it was told
+                if line.trim_start().starts_with("me ")
+                    && let Some(call) = line.split_whitespace().nth(1)
+                {
+                    let _ = self.stream.learn(&call.to_ascii_uppercase());
+                }
                 if matches!(effect, Effect::Abort | Effect::Stop) {
                     // no frame waits, and the one on the air (if any) is dropped
                     self.frame = None;
@@ -452,6 +468,7 @@ impl Engine {
         }
         // the decoder's QSO context: the partner and what they are expected to send, in their slots (the other parity)
         let par = 1 - self.session.tx_parity();
+        let partner = o.ctx.is_some();
         self.ap = o.ctx.and_then(|(my, his, stage, f, dt)| {
             let stage = match stage {
                 PartnerStage::Calling => ApStage::Calling,
@@ -464,6 +481,12 @@ impl Engine {
                 par,
             ))
         });
+        // the rung is off for a partner whose call does not lock: say it once per QSO
+        if self.session.set_ap(partner, self.ap.is_some()) {
+            eprintln!(
+                "qso: no a-priori rung for this partner (my call or theirs does not lock): their replies decode without it"
+            );
+        }
     }
 
     /// A QSO context is set: the decoder is aimed at the partner in their slots.

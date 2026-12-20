@@ -16,7 +16,7 @@ use mfsk_core::ft8::decode_block::{ApContext, ApStage};
 use crate::decode_pipeline::{MY_CALL as CFG_CALL, MY_GRID as CFG_GRID};
 
 /// `MFSK_CORES3_TEST_CALL` / `MFSK_CORES3_TEST_GRID` (compile time): act as another station for a bench run on a baked or simulated band (`cfg.toml`'s call stays untouched).
-const MY_CALL: &str = match option_env!("MFSK_CORES3_TEST_CALL") {
+pub(crate) const MY_CALL: &str = match option_env!("MFSK_CORES3_TEST_CALL") {
     Some(c) => c,
     None => CFG_CALL,
 };

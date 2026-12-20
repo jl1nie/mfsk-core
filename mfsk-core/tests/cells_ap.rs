@@ -162,6 +162,27 @@ fn a_weak_reply_is_decoded_with_the_context_and_not_without() {
     assert!(without <= 3, "without {without} of 20");
 }
 
+/// A `/P` MyCall (a SOTA / POTA activator's): the lock carries the flag bit and i3 = 010, so the partner's type 2 reply decodes with the context as a standard call's does (#792
+/// step 1). **Fails if** the suffix is dropped from the lock (flag 0, i3 = 001: the lock contradicts every type 2 message, and the rung finds nothing).
+#[test]
+fn a_weak_reply_to_a_p_call_is_decoded_with_the_context() {
+    let me = "K1JT/P";
+    let msg = format!("{me} {PARTNER} RR73");
+    let bits = mfsk_core::msg::wsjt77::pack77_message(&msg, &Default::default())
+        .expect("pack")
+        .bits;
+    assert_eq!(bits[74..77], [0, 1, 0], "a type 2 message");
+    let clean = synthesize_i16::<Ft8>(&message_to_tones::<Ft8>(&bits), 12_000, F0, 6_000);
+    let ctx = ApContext::new(me, PARTNER, ApStage::Rogers, F0 + 1.0, 0.02);
+    assert!(ctx.is_some());
+    let (with, without) = (
+        hits(&clean, -20.0, 20, ctx, &msg),
+        hits(&clean, -20.0, 20, None, &msg),
+    );
+    assert!(with >= 15, "with the context {with} of 20");
+    assert!(without <= 3, "without {without} of 20");
+}
+
 #[test]
 fn the_rung_runs_only_near_the_partner() {
     let clean = reply("RR73");
@@ -183,15 +204,26 @@ fn the_rung_runs_only_near_the_partner() {
 
 #[test]
 fn the_context_adds_no_message_with_the_locked_calls_out_of_noise() {
+    noise_guard(MYCALL);
+}
+
+/// The same guard for a `/P` MyCall: its locks (the flag bit and i3 = 010) are as many bits as a standard call's, so the same bound.
+#[test]
+fn a_p_context_adds_no_message_with_the_locked_calls_out_of_noise() {
+    noise_guard("K1JT/P");
+}
+
+fn noise_guard(mycall: &str) {
     // 300 noise-only slots for each stage. Measured over 6 000 slots each (after the DT window): see section 24; a false accept is a message with the locked calls, which noise has no
     // business to produce. The bound is the measured count (0 in this size) plus one, so that the ceiling, the lock check and the window are what keep it there.
     let mut n = 0;
     for stage in [ApStage::Rogers, ApStage::Replying] {
-        let ctx = ApContext::new(MYCALL, PARTNER, stage, F0, 0.0);
+        let ctx = ApContext::new(mycall, PARTNER, stage, F0, 0.0);
+        assert!(ctx.is_some(), "{mycall}");
         for seed in 1..=300u64 {
             for f in window(&slot(None, -20.0, 90_000 + seed), ctx) {
                 let text = unpack77(f.res.message77()).unwrap_or_default();
-                if text.contains(MYCALL) || text.contains(PARTNER) {
+                if text.contains(mycall) || text.contains(PARTNER) {
                     n += 1;
                     eprintln!(
                         "noise {stage:?} {seed}: {text} ({} errors)",
@@ -203,14 +235,20 @@ fn the_context_adds_no_message_with_the_locked_calls_out_of_noise() {
     }
     assert!(
         n <= 1,
-        "{n} messages with the locked calls out of 600 noise slots"
+        "{mycall}: {n} messages with the locked calls out of 600 noise slots"
     );
 }
 
 /// The decodes of the AP-less window at `(f, dt)` are where the rung runs on real signals: a context whose calls are in none of the recordings must decode nothing with them there.
 #[test]
 fn a_context_with_calls_nobody_has_decodes_nothing_on_real_recordings() {
-    let (mine, his) = ("JA1ZZZ", "VK3YYY");
+    // a standard pair, and a `/P` MyCall (type 2 locks)
+    for (mine, his) in [("JA1ZZZ", "VK3YYY"), ("JA1ZZZ/P", "VK3YYY")] {
+        calls_nobody_has(mine, his);
+    }
+}
+
+fn calls_nobody_has(mine: &str, his: &str) {
     let mut places = 0;
     for name in ["qso3_busy", "websdr_test4", "websdr_test7", "191111_110630"] {
         let a = assets(name);

@@ -266,6 +266,8 @@ impl Far {
         if w[0] == "CQ" {
             // `CQ CALL GRID` or `CQ TOKEN CALL GRID`: a hunter answers it once
             let (from, grid) = match w.len() {
+                // `CQ CALL` of a `/digit` call: type 4, no grid
+                2 => (w[1], ""),
                 3 => (w[1], w[2]),
                 4 => (w[2], w[3]),
                 _ => return,
