@@ -338,5 +338,5 @@ The sim's phase also moved between runs (the report at +0.62, +0.29, -0.26 or -0
   | 12 | -20 dB | **`[ap] pass 8`** again (-20.2 dB), AP job 213 ms (8 BP calls) |
   | 14 | -21.5 dB | no decode (the capture ends before its AP line) |
 
-  So the hashed MyCall's AP rung reads a reply on the board too (pass 8, `MyCall DxCall ...`, iaptype 3), twice in two tries at -20 / -21.5 dB; at -20 dB in slot 2, with no AP job yet, nothing was read. The AP jobs of 213-503 ms are the cost of the candidates of a failing busy-free noise slot
+  So the hashed MyCall's AP rung reads a reply on the board too (pass 8, `MyCall DxCall ...`, iaptype 3), twice in two tries at -20 / -21.5 dB; at -20 dB in slot 2, with no AP job yet, nothing was read. The AP jobs of 213-503 ms are the cost of the failing candidates in a noise slot
   (the `/P` run's 115 ms at one failing candidate); the window path's end was not read from this run.
