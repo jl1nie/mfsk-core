@@ -325,3 +325,18 @@ The sim's phase also moved between runs (the report at +0.62, +0.29, -0.26 or -0
 - Levels -20, -21.5, -23, -24.5 and -26 dB in five slots (amplitude 274 / 230 / 194 / 163 / 137 over the same noise, the report at -10 dB in the slots between; one 235 s run, so each level once, in the slot order the sim's phase gave): the reply at the first level was read untagged
   (-19.5 dB, blind); at the third (-22.4 dB as the decode reports it) **`K1JT/P W9ABC RR73 [ap] pass 10`** (iaptype 6, `... RR73`), the AP job 115 ms (4 BP calls); the other three levels gave no decode. One decode a level: it is a demonstration that the AP rung on the board reads a reply
   the blind passes did not, **not a threshold**: the host's sweeps (section 6 above, and `mfsk-core/tests/cells_ap.rs`) are the figures.
+- The same five levels with `K1JT/2` (the hashed MyCall; `<K1JT/2> W9ABC RR73`, the report `<K1JT/2> W9ABC -10`; 14 slots in one run; a first run is not counted: the grid slid by 266 ms in its second slot and the slots no longer matched the file). The replies sit in the even slots,
+  the level in slot 2 / 4 / 6 / 8 / 10 being -20 / -21.5 / -23 / -24.5 / -26 dB and slots 12, 14 repeating the first two:
+
+  | slot | level | result |
+  |---|---|---|
+  | 2 | -20 dB | no decode (no AP job yet: the partner was first heard in slot 1) |
+  | 4 | -21.5 dB | **`<K1JT/2> W9ABC RR73 [ap] pass 8`** (-20.2 dB as reported), AP job 503 ms, 17 BP calls |
+  | 6 | -23 dB | no decode, no AP job logged |
+  | 8 | -24.5 dB | AP job 255 ms (9 BP calls), nothing decoded |
+  | 10 | -26 dB | AP job 9 ms (0 BP calls), nothing decoded |
+  | 12 | -20 dB | **`[ap] pass 8`** again (-20.2 dB), AP job 213 ms (8 BP calls) |
+  | 14 | -21.5 dB | no decode (the capture ends before its AP line) |
+
+  So the hashed MyCall's AP rung reads a reply on the board too (pass 8, `MyCall DxCall ...`, iaptype 3), twice in two tries at -20 / -21.5 dB; at -20 dB in slot 2, with no AP job yet, nothing was read. The AP jobs of 213-503 ms are the cost of the candidates of a failing busy-free noise slot
+  (the `/P` run's 115 ms at one failing candidate); the window path's end was not read from this run.
