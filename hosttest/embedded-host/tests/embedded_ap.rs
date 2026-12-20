@@ -243,3 +243,111 @@ fn a_hashed_partner_is_decoded_by_the_ap_rung_in_the_boards_build() {
         2 * slots
     );
 }
+
+/// `qso3_busy` (a real busy band) with `text` mixed in at `freq`, `dt`, `amp`; 12 kHz.
+fn busy_with(text: &str, freq: f32, dt: f32, amp: i16) -> Vec<i16> {
+    let mut x = embedded_host_hosttest::wav::load_i16(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../embedded-poc/assets/qso3_busy.wav"
+    ));
+    let bits =
+        mfsk_core::msg::wsjt77::pack77_message(text, &mfsk_core::msg::wsjt77::Pack77Options::new())
+            .expect("pack")
+            .bits;
+    let pcm = synthesize_i16::<Ft8>(&message_to_tones::<Ft8>(&bits), 12_000, freq, amp);
+    let start = ((dt + 0.5) * 12_000.0) as usize;
+    for (d, &p) in x[start..].iter_mut().zip(pcm.iter()) {
+        *d = d.saturating_add(p);
+    }
+    x
+}
+
+/// The window path, then the partner pass: the decodes and the partner pass's BP calls.
+fn window_and_partner(audio12: &[i16], ctx: Option<ApContext>) -> (Vec<String>, u32) {
+    let a = resample(audio12, 12_000, 8_000);
+    let opts = CellsOptions::p0_window();
+    let (cands, cells) = coarse_sync_gated_cells(
+        &mut SliceSource(&a),
+        Ft8Rate::Hz8000,
+        &GatedSearch::new(200.0, 3000.0, 1.3, 30),
+        1,
+    )
+    .expect("8 kHz");
+    let tables = CellTables::new();
+    let mut cs: Box<[[Cmplx<f32>; 8]; 79]> = vec![[Cmplx::<f32>::default(); 8]; 79]
+        .try_into()
+        .expect("79 x 8");
+    let mut bp = Box::new(Ft8BpScratch::new());
+    let mut w = CellsWorker::new(&mut cs, &mut bp, &tables)
+        .with_options(&opts)
+        .with_ap_context(ctx);
+    let mut known = Vec::new();
+    w.decode_round_osd(
+        &cells,
+        &cands,
+        opts.max_cand,
+        opts.depth(),
+        0.25,
+        &mut known,
+        6,
+    );
+    let _ = w.take_bp_stats();
+    w.decode_partner(&cells, opts.depth(), 0.25, &mut known);
+    let calls = w.take_bp_stats().calls;
+    (
+        known
+            .iter()
+            .filter_map(|f| unpack77(f.res.message77()))
+            .collect(),
+        calls,
+    )
+}
+
+/// **Fails if** the partner pass is dear again, or loses the weak replies it exists for (#792, `docs/notes/ACTIVATION_AP_DESIGN.md` section 6). With four candidates the pass on the CoreS3's
+/// `/P` slot of `qso3_busy` took 37-46 BP calls (1.2 s on a core of the board, which then ended the slot's window path 0.45 s late); with one it takes 1. The weak replies (36 cases: three
+/// places, three DTs, four levels, `/P`) decoded 18 with the context and 9 without, with four candidates and with one alike.
+#[test]
+fn the_partner_pass_is_cheap_and_still_finds_the_weak_reply_in_a_busy_slot() {
+    let my = "K1JT/P";
+    let text = format!("{my} W9ABC -10");
+    for dt in [-0.03f32, -0.34] {
+        let ctx = ApContext::new(my, "W9ABC", ApStage::Rogers, 1100.0, dt);
+        let (m, calls) = window_and_partner(&busy_with(&text, 1100.0, 0.0, 120), ctx);
+        assert!(
+            m.iter().any(|s| s.contains("W9ABC")),
+            "dt {dt}: not decoded"
+        );
+        assert!(
+            fft_shim::factory_calls() > 0,
+            "built with fft-rustfft: this ran the host driver (run `-p embedded-host-hosttest` alone)"
+        );
+        assert!(
+            calls <= 19,
+            "dt {dt}: the partner pass took {calls} BP calls"
+        );
+    }
+    let (mut with, mut without) = (0, 0);
+    for amp in [5i16, 7, 9, 12] {
+        for dt in [-0.2f32, 0.0, 0.2] {
+            for f in [1100.0f32, 1290.0, 1750.0] {
+                let audio = busy_with(&text, f, dt, amp);
+                let ctx = ApContext::new(my, "W9ABC", ApStage::Rogers, f, dt);
+                with += u32::from(
+                    window_and_partner(&audio, ctx)
+                        .0
+                        .iter()
+                        .any(|s| s.contains("W9ABC")),
+                );
+                without += u32::from(
+                    window_and_partner(&audio, None)
+                        .0
+                        .iter()
+                        .any(|s| s.contains("W9ABC")),
+                );
+            }
+        }
+    }
+    println!("busy slot, 36 weak {my} replies: with the context {with}, without {without}");
+    assert!(with >= 16, "with the context {with} of 36");
+    assert!(without <= 12, "without {without} of 36");
+}
