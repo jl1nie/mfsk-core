@@ -1,0 +1,140 @@
+name: external inbox
+
+# Keeps one issue, labelled `external-inbox`, listing every open issue and pull request by someone other than the owner that still
+# waits for the owner's reply; @-mentions the owner when an item joins the list and again when one has waited 3 days; closes the
+# issue when the list is empty. Each listed item carries the label `awaiting-owner`, and an outside pull request gets the owner as
+# requested reviewer (the "Review requested" list on github.com and in the mobile app).
+#
+# Why (2026-12-20): #781 (an outside issue, 2026-12-05) had no reply after 15 days, and #809 (an outside pull request) waited 6 days
+# before it was merged: the ordinary watch notifications drowned among the repository's own PR and CI traffic. Same approach as
+# `main-red.yml`: an issue with an @-mention reaches the owner through the ordinary notification settings and leaves a record.
+#
+# "Waiting" = open, the author is neither the owner nor a bot, and the owner has not commented or reviewed since the author's last
+# comment (or ever). Every run recomputes the whole list from the API, so a missed event costs nothing: the daily run repairs it.
+# `pull_request_target` runs this file from the default branch with a write token and never checks out the pull request's code.
+
+on:
+  pull_request_target:
+    types: [opened, reopened, ready_for_review, closed]
+  issues:
+    types: [opened, reopened, closed]
+  issue_comment:
+    types: [created]
+  schedule:
+    - cron: '17 23 * * *' # daily, 08:17 JST
+  workflow_dispatch:
+
+permissions:
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: external-inbox
+  cancel-in-progress: false
+
+jobs:
+  inbox:
+    # A comment on the inbox issue itself (or by a bot) changes nothing.
+    if: >-
+      github.event_name != 'issue_comment' ||
+      (github.event.comment.user.type != 'Bot' && !contains(github.event.issue.labels.*.name, 'external-inbox'))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v8
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const INBOX = 'external-inbox', WAIT = 'awaiting-owner';
+            const REMIND_DAYS = 3;
+            const now = Date.now();
+            const days = t => (now - new Date(t).getTime()) / 86400e3;
+            const isBot = u => !u || u.type === 'Bot' || u.login.endsWith('[bot]');
+            const isOwner = u => u && u.login === owner;
+
+            async function ensureLabel(name, color, description) {
+              try { await github.rest.issues.getLabel({ owner, repo, name }); }
+              catch (e) { if (e.status !== 404) throw e; await github.rest.issues.createLabel({ owner, repo, name, color, description }); }
+            }
+            await ensureLabel(WAIT, 'fbca04', 'An outside issue or PR waiting for the owner (set and cleared by external-inbox.yml)');
+            await ensureLabel(INBOX, '0e8a16', 'The list of outside issues and PRs awaiting a reply (external-inbox.yml)');
+
+            // Every open issue and pull request (the issues endpoint returns both).
+            const open = await github.paginate(github.rest.issues.listForRepo, { owner, repo, state: 'open', per_page: 100 });
+            const waiting = [];
+            for (const it of open) {
+              const labels = it.labels.map(l => l.name);
+              if (labels.includes(INBOX) || isBot(it.user) || isOwner(it.user)) continue;
+              const isPR = !!it.pull_request;
+              // Human activity on the thread: comments, plus reviews and review comments on a pull request.
+              const acts = [{ user: it.user, at: it.created_at }];
+              const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: it.number, per_page: 100 });
+              acts.push(...comments.map(c => ({ user: c.user, at: c.created_at })));
+              if (isPR) {
+                const reviews = await github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number: it.number, per_page: 100 });
+                acts.push(...reviews.filter(r => r.submitted_at).map(r => ({ user: r.user, at: r.submitted_at })));
+                const rc = await github.paginate(github.rest.pulls.listReviewComments, { owner, repo, pull_number: it.number, per_page: 100 });
+                acts.push(...rc.map(c => ({ user: c.user, at: c.created_at })));
+              }
+              const human = acts.filter(a => !isBot(a.user)).sort((a, b) => new Date(a.at) - new Date(b.at));
+              const last = human[human.length - 1];
+              const ownerReplied = last && isOwner(last.user);
+              if (ownerReplied) {
+                if (labels.includes(WAIT)) await github.rest.issues.removeLabel({ owner, repo, issue_number: it.number, name: WAIT }).catch(() => {});
+                continue;
+              }
+              // Waiting since the outside party's first message after the owner's last one.
+              const lastOwner = human.map(a => isOwner(a.user)).lastIndexOf(true);
+              const since = human[lastOwner + 1]?.at ?? it.created_at;
+              waiting.push({ n: it.number, title: it.title, who: it.user.login, isPR, since, url: it.html_url });
+              if (!labels.includes(WAIT)) await github.rest.issues.addLabels({ owner, repo, issue_number: it.number, labels: [WAIT] });
+              if (isPR && !it.draft) {
+                const pr = await github.rest.pulls.get({ owner, repo, pull_number: it.number });
+                const asked = pr.data.requested_reviewers.some(isOwner);
+                const reviewed = human.some(a => isOwner(a.user));
+                if (!asked && !reviewed && !pr.data.draft)
+                  await github.rest.pulls.requestReviewers({ owner, repo, pull_number: it.number, reviewers: [owner] }).catch(e => core.warning(`review request on #${it.number}: ${e.message}`));
+              }
+            }
+            // Closed items lose the label.
+            const stale = await github.paginate(github.rest.issues.listForRepo, { owner, repo, state: 'closed', labels: WAIT, per_page: 100 });
+            for (const it of stale) await github.rest.issues.removeLabel({ owner, repo, issue_number: it.number, name: WAIT }).catch(() => {});
+
+            waiting.sort((a, b) => new Date(a.since) - new Date(b.since));
+            const inbox = (await github.paginate(github.rest.issues.listForRepo, { owner, repo, state: 'open', labels: INBOX, per_page: 100 }))[0];
+            const listed = new Set(inbox ? [...(inbox.body ?? '').matchAll(/^- (?:PR|issue) #(\d+)/gm)].map(m => +m[1]) : []);
+            const fresh = waiting.filter(w => !listed.has(w.n));
+
+            if (!waiting.length) {
+              if (inbox) {
+                await github.rest.issues.createComment({ owner, repo, issue_number: inbox.number, body: 'Nothing from outside waits for a reply: closing.' });
+                await github.rest.issues.update({ owner, repo, issue_number: inbox.number, state: 'closed', state_reason: 'completed' });
+              }
+              core.info('inbox empty');
+              return;
+            }
+
+            const line = w => `- ${w.isPR ? 'PR' : 'issue'} #${w.n} by \`${w.who}\`, waiting ${Math.floor(days(w.since))} d (since ${w.since.slice(0, 10)}): ${w.title}`;
+            const body = `Outside issues and pull requests waiting for a reply from @${owner}, oldest first:\n\n${waiting.map(line).join('\n')}\n\n` +
+              `An item leaves this list when @${owner} comments on it or reviews it, or when it closes; this issue closes itself when the list is empty. ` +
+              `Kept by \`.github/workflows/external-inbox.yml\` (on every issue / PR / comment event and daily).`;
+            const title = `External inbox: ${waiting.length} waiting for a reply`;
+
+            if (!inbox) {
+              await github.rest.issues.create({ owner, repo, labels: [INBOX], title, body });
+              return; // the new issue's @-mention notifies
+            }
+            await github.rest.issues.update({ owner, repo, issue_number: inbox.number, title, body });
+            if (fresh.length) {
+              await github.rest.issues.createComment({ owner, repo, issue_number: inbox.number,
+                body: `@${owner} new from outside:\n\n${fresh.map(line).join('\n')}` });
+              return;
+            }
+            // Remind on the daily run only, when something has waited REMIND_DAYS and nothing was posted for REMIND_DAYS.
+            if (context.eventName !== 'schedule') return;
+            const overdue = waiting.filter(w => days(w.since) >= REMIND_DAYS);
+            if (!overdue.length) return;
+            const cs = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: inbox.number, per_page: 100 });
+            const lastPost = cs.length ? cs[cs.length - 1].created_at : inbox.created_at;
+            if (days(lastPost) < REMIND_DAYS) return;
+            await github.rest.issues.createComment({ owner, repo, issue_number: inbox.number,
+              body: `@${owner} reminder: waiting ${REMIND_DAYS} days or more:\n\n${overdue.map(line).join('\n')}` });
