@@ -149,11 +149,11 @@ Done on the host: forms in `TxMsg::fields` (`hosttest/mfsk-app-shared/tests/hash
 Forms a `/digit` partner sends a standard MyCall (`pack77_message`): `M <H> -10 | R-10` (type 1), `<M> H RR73 | RRR | 73` (type 4, iflip 0); its first reply to our CQ, `<M> H`, is the `Calling` stage's (no pass: B5). `ApContext` locks them, 61 / 77 bits, tested bit for bit against `pack77_message`; board build 12/12 at -20 dB, 0/100 noise slots. Open: the host faithful `ApHint` has no hashed-partner pass, and no board run (the passes cost the same per candidate, see the Pico measurement above).
 
 ## 5. Not done (as of this note)
-- A board: the Pico 2 W was flashed for step 1 and for the hashed MyCall / partner (section 6, logs under `embedded-poc/rp2350-pico/logs`); **the CoreS3 was compiled, not run**, and no QSO has been run on the air.
+- A board: the Pico 2 W was flashed for step 1 and for the hashed MyCall / partner (section 6, logs under `embedded-poc/rp2350-pico/logs`); **the CoreS3 ran the cells flow with a standard MyCall only (section 6), not a `/P` or `/digit` one**, and no QSO has been run on the air.
 - The fixed-point numeric path (section 2): the cells tests above run f32.
 - Tier C; the hunter's side in simulation (section 1 is from reading the Fortran, not a run).
 
-## 6. Measured 2026-12-20 (the boards' numeric path on the host, and a Pico 2 W)
+## 6. Measured 2026-12-20 (the boards' numeric path on the host, a Pico 2 W and a CoreS3)
 
 **Effect** (`hosttest/embedded-host`, `fixed-point`, cells flow `p0_window` + `decode_partner`, 40 seeds a cell, AWGN, the reply at 1 500 Hz):
 decoded of 40, with the context / without it (without = what `main` did for `/P` and `/digit`, where `ApContext::new` is `None`).
@@ -177,3 +177,25 @@ and the other way round). On the host, 20 placements: an extra attempt in 6 (sta
 245 KB in every case; stacks 33 / 17 KB (standard, `/P`) and 37 / 17 KB (`/2`). An earlier reading of one placement (8.9 against 226.7 ms) as
 a cost of the hashed passes was wrong.
 
+**Pico 2 W, `main` (07db5f56)**, the same placement and build as above (`logs/main_{std,P,hash}_hot_*`): the reply decodes in all three, the
+partner pass 8.9 / 9.0 / 227.0 ms (8.8 / 8.9 / 226.7 before the merges), whole 1.73 / 1.74 / 1.97 s, peak heap 245 KB, stacks 33 / 33 / 37 KB.
+
+**CoreS3, the cells flow in the whole app** (`MFSK_CORES3_SIM=1`, `uac` mode, `ft8-cells-flow`, the station `K1JT`, WiFi on, no radio and no USB host,
+10 slots of `qso3_busy`; logs `cores3_ap_sim_{base,main,main_run2}_2026-12-20.log` in `m5stack-cores3-app/logs`, kept locally: that directory is
+git-ignored, and their SSID, MACs and LAN addresses are replaced). **A standard call only**: `qso3_busy` has no message to a `/P` or `/digit` call,
+and the sim has no way to inject one as the Pico bench does. `base` is 87524446 (before #809 / #810), `main` is 07db5f56 (two runs).
+
+| | base | main | main, run 2 |
+|---|---|---|---|
+| panic / restart | none | none | none |
+| partner place | 1650 Hz, +0.13 s | 1648 Hz, +0.10 s | 1650 Hz, +0.13 s |
+| AP job on core 1 | 264 ms, then 17 ms x 3 | 242-249 ms x 4 (9 BP calls) | 16-17 ms x 3 |
+| decodes a slot, steady | 12 | 11 | 12 |
+| internal DRAM free, largest block | 88.9-94.3 KB, 31 744 B | 89.1-92.8 KB, 31 744 B | 88.9-94.1 KB, 31 744 B |
+| late task stack, lowest free | 20 204 B | 19 960 B | 21 368 B |
+| decode stack | 9 536 B | 9 536 B | 9 536 B |
+
+The AP job's time and the decode count follow where the partner lands, not the code: the first `main` run settled at +0.10 s and the other two at
++0.13 s, as the Pico's reply did at two placements (each run of the sim finds its own grid). Memory is the same to within 250 B, and the late
+task's stack differs more between two runs of `main` (19 960 and 21 368 B) than between `base` and `main`. Not measured: a `/P` or `/digit` call on the
+CoreS3 (it needs a baked slot with a reply to that call), the radio's USB host on top (it takes more internal DRAM), and more than 10 slots.
