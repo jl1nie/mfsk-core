@@ -625,10 +625,13 @@ pub struct CellsWorker<'a> {
 }
 
 /// The half width of the band [`CellsWorker::decode_partner`] searches round the partner's frequency, Hz (8 bins of 3.125 Hz), and how many candidates it keeps.
+/// One candidate, not four (2026-12-20, #792): each further one that fails costs 9-18 BP calls, a `/P` reply's slot of `qso3_busy` took 37-46 calls (1.2 s on the CoreS3's core 1, which
+/// then could not share the emit's search: the window path ended 0.66-0.68 s after the slot's end against 0.2 s), and the weak replies decoded were the same with 4, 2 and 1
+/// (`docs/notes/ACTIVATION_AP_DESIGN.md` section 6: 108 cases beside a neighbour 45 against 46 with 1; none lost without one).
 #[cfg(feature = "cells-ap")]
 const PARTNER_HALF_BAND_HZ: f32 = 25.0;
 #[cfg(feature = "cells-ap")]
-const PARTNER_CANDIDATES: usize = 4;
+const PARTNER_CANDIDATES: usize = 1;
 /// The search keeps this many before the DT window is applied (the window drops the ones that sit far from where the partner was).
 #[cfg(feature = "cells-ap")]
 const PARTNER_POOL: usize = 12;
