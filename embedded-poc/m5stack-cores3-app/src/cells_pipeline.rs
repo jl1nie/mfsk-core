@@ -729,14 +729,14 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                     }
                     let tz_q = now_us();
                     stamp(&mut tl, slots[w].first_at, b'n', tz_n, tz_q);
-                    let mut published: Vec<(String, f32, f32, f32, u32)> = Vec::new();
+                    let mut published: Vec<(String, f32, f32, f32, u32, Option<mfsk_core::decoder::DecodeMethod>, u8)> = Vec::new();
                     for f in &slots[w].found {
                         let r = &f.res;
                         if let Some(text) = crate::cells_sic::render(&r.message77()) {
                             // an own period is two slots; a decode belongs to the period of its slot
                             let bits = r.message77();
                             qso.push(&text, &bits[..], r.snr_db, slot_n / 2, r.freq_hz, r.dt_sec);
-                            published.push((text, r.freq_hz, r.snr_db, r.dt_sec, r.hard_errors));
+                            published.push((text, r.freq_hz, r.snr_db, r.dt_sec, r.hard_errors, r.method, r.pass));
                         }
                     }
                     let tz_u = now_us();
@@ -744,7 +744,7 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                     if let Ok(mut ui) = UI.lock() {
                         let rows: Vec<SlotDecode> = published
                             .iter()
-                            .map(|(text, freq_hz, snr_db, dt_sec, hard)| SlotDecode {
+                            .map(|(text, freq_hz, snr_db, dt_sec, hard, _, _)| SlotDecode {
                                 freq_hz: *freq_hz,
                                 snr_db: *snr_db,
                                 dt_sec: *dt_sec,
@@ -763,8 +763,21 @@ pub fn run_with_source<F: FnOnce(QueueHandle_t)>(source: &'static str, source_sp
                     stamp(&mut tl, slots[w].first_at, b'u', tz_u, done);
                     // the decode log: after the hand-off to the QSO logic and the UI (about 4-5 ms a line on the serial console, 50 ms for 11 decodes, measured: `timeline`'s `q`); the reply
                     // path does not wait for it, and `done` (the time after the end the line below reports) no longer includes it
-                    for (text, freq_hz, snr_db, dt_sec, _) in &published {
-                        log::info!("{:+5.1}dB {:+5.2}s {:4.0}Hz {}", snr_db, dt_sec, freq_hz, text);
+                    for (text, freq_hz, snr_db, dt_sec, _, method, pass) in &published {
+                        // a decode that assumed bits (the a-priori and a7 / a8 rows) says so and with which pass (`docs/notes/PASS_IDS.md`): the blind rows' lines are unchanged. Without it a
+                        // log cannot tell a weak reply read by the AP rung from one the blind passes read (#792)
+                        use mfsk_core::decoder::DecodeMethod as M;
+                        let tag = match method {
+                            Some(M::Ap { .. }) => " [ap]",
+                            Some(M::ListA7) => " [a7]",
+                            Some(M::ListA8) => " [a8]",
+                            _ => "",
+                        };
+                        if tag.is_empty() {
+                            log::info!("{:+5.1}dB {:+5.2}s {:4.0}Hz {}", snr_db, dt_sec, freq_hz, text);
+                        } else {
+                            log::info!("{:+5.1}dB {:+5.2}s {:4.0}Hz {}{} pass {}", snr_db, dt_sec, freq_hz, text, tag, pass);
+                        }
                     }
                     log::info!("CELLS slot {slot_n}: {ap_note}");
                     log::info!(
