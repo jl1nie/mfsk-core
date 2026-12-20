@@ -237,13 +237,12 @@ The AP job's own time is not what is added: its log line comes before the slot's
 window path's emit (13.9 s into the slot, 0.89 s before the end) shares its search with core 1 only when core 1 is free (`share`, `cells_pipeline.rs`), and a
 1.2 s AP job that starts when the partner's rows are in (about 13.2 s) is still running at the emit. The tail then runs on core 0 alone (the 676 ms slot: late
 decodes 292 ms, OSD 156 ms, other 82 ms, after the end). *The start time of the AP job and its overlap with the emit are read from the code and the log order, not
-stamped; the timeline's `P` / `D` marks of the 676 ms slot show no core-1 work in the tail, as that reading says.*
+stamped; the 13.2 s is my estimate from the partner's DT and `rows_needed`, not a reading. A run that stamps the AP job's start and end would settle it.*
 
 So with a `/P` call and a failing neighbour near the partner, the window path ends 0.16-0.18 s **after** the 15.5 s audio start with L = 0. A start that late is
 inside the receiver's tolerance (section 4 there: the crate accepts DT up to +3.0 s, "soft"), but it is a DT of +0.2 s plus L that the partner's decoder sees
 on our reply, and it is not the nominal start. Against a boundary deadline (section 5 there) every slot in the table misses, the standard call's too (this
-CoreS3 has no transmit yet: `qso_activator.rs` decides at the window path's end and shows it). The same slots on the Pico are not this case: it has one
-decode core and the partner pass is part of its 1.7-2.0 s whole decode (section 6 above), a different budget (`PROFILES.md` P0).
+CoreS3 has no transmit yet: `qso_activator.rs` decides at the window path's end and shows it).
 
 The cut that follows from the cause, to be measured against the reply's recall and not chosen from this table: the partner pass's candidates
 (`PARTNER_CANDIDATES`) or the BP depth of its failing neighbours, so that the AP job is out before the emit, or the emit not waiting for core 1's share. Not
