@@ -317,5 +317,11 @@ The files were built on the host (`embedded-inject` over a numpy noise slot; the
 
 So on the board no message that is not the partner's own came out of any of the slots: **0 phantoms in the 6 noise-only slots with the AP job armed (3 and 3), none among the weak slots either**. This is a smoke test of the board's real path
 (fixed-point, the AP job on core 1, the QSO machine), not a statistic: 6 slots against the host's 100 a stage (0 of 100 for standard, `/P` and `/2`, section 6 above), and the host's count stands as the guard. The weak RR73 was read 5 times in all (3 and 2), in the
-weak runs; **whether the AP rung or the blind passes read it is not told by the log** (it prints the text, not the pass), and the host's figure for -20 dB is 0 / 1 of 12 without the context against 12 of 12 with it.
+weak runs; **whether the AP rung or the blind passes read it was not told by the log then** (it printed the text, not the pass; the next paragraph does), and the host's figure for -20 dB is 0 / 1 of 12 without the context against 12 of 12 with it.
 The sim's phase also moved between runs (the report at +0.62, +0.29, -0.26 or -0.03 s; short slots of 172-176 k samples), which is why the run's AP slots are not the same ones in each.
+
+**Who read the weak reply** (CoreS3 log change, 2026-12-20: a decode that assumed bits is now logged with ` [ap] pass N` / ` [a7]` / ` [a8]`, the blind rows' lines unchanged; `PASS_IDS.md` for N). Two more runs, `K1JT/P`:
+- `K1JT/2` weak, rerun with the tag: the RR73 at -18.8 dB has **no tag**: the blind passes read it. So "-20 dB" in the runs above is within the blind passes' reach on this board (and the host's "without the context 0 of 12" at -20 dB was with noise clipped at 16 bits), and those runs do not show the AP rung working.
+- Levels -20, -21.5, -23, -24.5 and -26 dB in five slots (amplitude 274 / 230 / 194 / 163 / 137 over the same noise, the report at -10 dB in the slots between; one 235 s run, so each level once, in the slot order the sim's phase gave): the reply at the first level was read untagged
+  (-19.5 dB, blind); at the third (-22.4 dB as the decode reports it) **`K1JT/P W9ABC RR73 [ap] pass 10`** (iaptype 6, `... RR73`), the AP job 115 ms (4 BP calls); the other three levels gave no decode. One decode a level: it is a demonstration that the AP rung on the board reads a reply
+  the blind passes did not, **not a threshold**: the host's sweeps (section 6 above, and `mfsk-core/tests/cells_ap.rs`) are the figures.
