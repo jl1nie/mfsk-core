@@ -237,15 +237,37 @@ The AP job's own time is not what is added: its log line comes before the slot's
 window path's emit (13.9 s into the slot, 0.89 s before the end) shares its search with core 1 only when core 1 is free (`share`, `cells_pipeline.rs`), and a
 1.2 s AP job that starts when the partner's rows are in (about 13.2 s) is still running at the emit. The tail then runs on core 0 alone (the 676 ms slot: late
 decodes 292 ms, OSD 156 ms, other 82 ms, after the end). *The start time of the AP job and its overlap with the emit are read from the code and the log order, not
-stamped; the 13.2 s is my estimate from the partner's DT and `rows_needed`, not a reading. A run that stamps the AP job's start and end would settle it.*
+stamped.* **Stamped later the same day** (a temporary log line where the job is sent, one run, 10 slots, not kept): the AP job is sent **13.60-13.65 s** after the slot's
+first audio (not 13.2 s: `rows_needed` is the partner's end plus `WINDOW_DT_S` = 0.4 s), the emit is at 13.91-13.94 s, and the slot ends at 14.80-14.84 s; a 1.2 s job therefore
+overlaps the emit and ends at the slot's end, and the 0.26 s one (10 BP calls) ends at the emit.
 
 So with a `/P` call and a failing neighbour near the partner, the window path ends 0.16-0.18 s **after** the 15.5 s audio start with L = 0. A start that late is
 inside the receiver's tolerance (section 4 there: the crate accepts DT up to +3.0 s, "soft"), but it is a DT of +0.2 s plus L that the partner's decoder sees
 on our reply, and it is not the nominal start. Against a boundary deadline (section 5 there) every slot in the table misses, the standard call's too (this
 CoreS3 has no transmit yet: `qso_activator.rs` decides at the window path's end and shows it).
 
-The cut that follows from the cause, to be measured against the reply's recall and not chosen from this table: the partner pass's candidates
-(`PARTNER_CANDIDATES`) or the BP depth of its failing neighbours, so that the AP job is out before the emit, or the emit not waiting for core 1's share. Not
-done.
+**The cut, measured** (2026-12-20). The partner pass keeps `PARTNER_CANDIDATES` = 4 candidates inside the partner's +-25 Hz and +-0.4 s; the first is the reply's own place
+(1 BP call when the window path has decoded it), the others are tried with the AP rung and cost 9-18 BP calls each when they fail. Host, `fixed-point`, `decode_partner` only:
+
+| `PARTNER_CANDIDATES` | the CoreS3's `/P` slot, partner pass BP calls (3 DTs) | weak replies in `qso3_busy`, 36 cases (amplitude 5-12, 3 DT, 3 places), `/P` and standard: with the context | weak replies, partner place off by 0, +-6, +-12 Hz | -20 / -18 / -16 dB AWGN, 24 seeds, `/P` and standard |
+|---|---|---|---|---|
+| 4 (now) | 46, 46, 37 | 18 (without: 9); mean 7.0 calls, max 19 | 18 of 36 in all five | 23-24, 24, 24 of 24 |
+| 2 | 19 | 18; 7.0, max 19 | 18 of 36 in all five | the same |
+| 1 | 1 | 18; 5.5, max 18 | 18 of 36 in all five | the same |
+
+(The recall cells do not move with the candidate count in any of these. What they cannot show: a **strong neighbour** inside the +-25 Hz / +-0.4 s window that outranks a weak
+reply, which with 1 candidate would take the only place; none of the three places in `qso3_busy` has one. That case is not covered by this table.)
+
+Board, the same `/P` slot and station, one 10-slot run each, no panic: the window path's "after the end" in the slots with an AP job
+
+| `PARTNER_CANDIDATES` | AP job on core 1 | after the end | slack before L |
+|---|---|---|---|
+| 4 | 1.2 s (37 BP calls) | 660-676 ms | -160 to -176 ms |
+| 2 | 0.55-0.57 s (19 BP calls) | 406-465 ms | 35-94 ms |
+| 1 | 12-20 ms (1 BP call) | 173-332 ms (7 of 10 slots under 260 ms) | 168-327 ms |
+
+With 2 the job (13.6 s + 0.56 s = 14.2 s) still runs through the emit at 13.9 s and costs the tail 0.2 s; with 1 it is out of the way. Decodes a slot are 12-14 in all three. Not
+settled: the strong-neighbour case above, and what 1 candidate does for a real partner whose remembered place is off by more than the candidate search's spread. Not changed in the code:
+the constant is a trade of recall in a case this table does not hold against the reply's time, and the choice is the maintainer's.
 
 Not measured: a `/digit` call on the CoreS3, the radio's USB host on top (it takes more internal DRAM), and more than 10 slots.
