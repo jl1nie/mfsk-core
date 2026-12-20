@@ -255,8 +255,21 @@ CoreS3 has no transmit yet: `qso_activator.rs` decides at the window path's end 
 | 2 | 19 | 18; 7.0, max 19 | 18 of 36 in all five | the same |
 | 1 | 1 | 18; 5.5, max 18 | 18 of 36 in all five | the same |
 
-(The recall cells do not move with the candidate count in any of these. What they cannot show: a **strong neighbour** inside the +-25 Hz / +-0.4 s window that outranks a weak
-reply, which with 1 candidate would take the only place; none of the three places in `qso3_busy` has one. That case is not covered by this table.)
+(The recall cells do not move with the candidate count in any of these. A **strong neighbour** inside the +-25 Hz / +-0.4 s window, which with 1 candidate could take the only place, is the
+next table.)
+
+**A neighbour in the partner's window** (host, `fixed-point`, `K1JT/P`, the reply amplitude 9 / 12 / 16 at 3 DTs and 3 places in `qso3_busy`, a second message `CQ DX1AAA JN00` at +-15 and +-23 Hz,
+0.1 s later, 108 cases a row; the neighbour is decoded in every case). A neighbour 20 dB louder than the reply (amplitude 25-60, +-10 and +-20 Hz) takes the reply out of every
+case, with or without the context and with 4 candidates (0 of 144): a first run with it said nothing about the candidate count and is not in the table.
+
+| neighbour | candidates | reply decoded, with the context | without | partner-pass BP calls, mean |
+|---|---|---|---|---|
+| amplitude 20 | 4 | 46 | 16 | 10.9 |
+| | 2 | 46 | 16 | 9.2 |
+| | 1 | **45** | 16 | 1.2 |
+| amplitude 30 | 4 / 2 / 1 | 10 | 0 | 9.1 / 7.6 / 1.0 |
+
+One reply of 108 is lost with 1 candidate, 0 with 2 (the neighbour took the place); the probe did not look at which. A single run of one slot with one message, so the one case is a count, not a rate.
 
 Board, the same `/P` slot and station, one 10-slot run each, no panic: the window path's "after the end" in the slots with an AP job
 
@@ -267,7 +280,7 @@ Board, the same `/P` slot and station, one 10-slot run each, no panic: the windo
 | 1 | 12-20 ms (1 BP call) | 173-332 ms (7 of 10 slots under 260 ms) | 168-327 ms |
 
 With 2 the job (13.6 s + 0.56 s = 14.2 s) still runs through the emit at 13.9 s and costs the tail 0.2 s; with 1 it is out of the way. Decodes a slot are 12-14 in all three. Not
-settled: the strong-neighbour case above, and what 1 candidate does for a real partner whose remembered place is off by more than the candidate search's spread. Not changed in the code:
+settled: what 1 candidate does for a real partner whose remembered place is off by more than the candidate search's spread, and other neighbours than this one message. Not changed in the code:
 the constant is a trade of recall in a case this table does not hold against the reply's time, and the choice is the maintainer's.
 
 Not measured: a `/digit` call on the CoreS3, the radio's USB host on top (it takes more internal DRAM), and more than 10 slots.
