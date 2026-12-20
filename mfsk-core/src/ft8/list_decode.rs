@@ -35,7 +35,7 @@
 //!   depend on it).
 //! - Both run on the request's audio. Upstream runs them on `dd` after the passes'
 //!   subtractions.
-//! - With `grid_rr73` (`DecodeRequest::<Ft8>::grid_rr73`, off by default) both lists hold
+//! - DIVERGENCE: with `grid_rr73` (`DecodeRequest::<Ft8>::grid_rr73`, off by default, #781) both lists hold
 //!   one message more: list message 3, `call_1 call_2 RR73`, with RR73 as the grid square
 //!   32373. That is how `genft8` packs message 3 in rc1 (`ft8_a7.f90:292`, `:401`;
 //!   `packjt77_grammar.f90:852-860`), and how the stations that run that code send it;

@@ -100,7 +100,8 @@ pub(crate) fn ap_passes(base: &ApHint) -> Vec<(ApHint, u8)> {
     }
     passes.push((base.clone(), 6));
     passes.retain(|(_, pid)| base.allow.allows(*pid));
-    // `ApHint::grid_rr73`: the hypothesis of pass 10 with RR73 in its other code, the grid
+    // DIVERGENCE (`ApHint::grid_rr73`, #781, off by default): no WSJT-X version has this pass. It is
+    // the hypothesis of pass 10 with RR73 in its other code, the grid
     // square 32373. That is what `iaptype` 6 locks in v3.2.0-rc1: `mrr73` (`ft8b.f90:47`,
     // `fst4_decode.f90:79`), and in FT4 the `apbits` of a packed `MyCall HisCall RR73`
     // (`ft4_decode.f90:163-166`, `:402`).
