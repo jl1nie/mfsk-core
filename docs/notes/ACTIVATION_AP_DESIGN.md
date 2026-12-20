@@ -149,7 +149,7 @@ Done on the host: forms in `TxMsg::fields` (`hosttest/mfsk-app-shared/tests/hash
 Forms a `/digit` partner sends a standard MyCall (`pack77_message`): `M <H> -10 | R-10` (type 1), `<M> H RR73 | RRR | 73` (type 4, iflip 0); its first reply to our CQ, `<M> H`, is the `Calling` stage's (no pass: B5). `ApContext` locks them, 61 / 77 bits, tested bit for bit against `pack77_message`; board build 12/12 at -20 dB, 0/100 noise slots. Open: the host faithful `ApHint` has no hashed-partner pass, and no board run (the passes cost the same per candidate, see the Pico measurement above).
 
 ## 5. Not done (as of this note)
-- A board: the Pico 2 W was flashed for step 1 and for the hashed MyCall / partner (section 6, logs under `embedded-poc/rp2350-pico/logs`); **the CoreS3 ran the cells flow with a standard MyCall only (section 6), not a `/P` or `/digit` one**, and no QSO has been run on the air.
+- A board: the Pico 2 W was flashed for step 1 and for the hashed MyCall / partner (section 6, logs under `embedded-poc/rp2350-pico/logs`); **the CoreS3 ran the cells flow with a standard and a `/P` MyCall (section 6), not a `/digit` one**, and no QSO has been run on the air.
 - The fixed-point numeric path (section 2): the cells tests above run f32.
 - Tier C; the hunter's side in simulation (section 1 is from reading the Fortran, not a run).
 
@@ -182,8 +182,7 @@ partner pass 8.9 / 9.0 / 227.0 ms (8.8 / 8.9 / 226.7 before the merges), whole 1
 
 **CoreS3, the cells flow in the whole app** (`MFSK_CORES3_SIM=1`, `uac` mode, `ft8-cells-flow`, the station `K1JT`, WiFi on, no radio and no USB host,
 10 slots of `qso3_busy`; logs `cores3_ap_sim_{base,main,main_run2}_2026-12-20.log` in `m5stack-cores3-app/logs`, kept locally: that directory is
-git-ignored, and their SSID, MACs and LAN addresses are replaced). **A standard call only**: `qso3_busy` has no message to a `/P` or `/digit` call,
-and the sim has no way to inject one as the Pico bench does. `base` is 87524446 (before #809 / #810), `main` is 07db5f56 (two runs).
+git-ignored, and their SSID, MACs and LAN addresses are replaced). **A standard call only**: `qso3_busy` has no message to a `/P` or `/digit` call (the `/P` run below mixes one in). `base` is 87524446 (before #809 / #810), `main` is 07db5f56 (two runs).
 
 | | base | main | main, run 2 |
 |---|---|---|---|
@@ -197,5 +196,34 @@ and the sim has no way to inject one as the Pico bench does. `base` is 87524446 
 
 The AP job's time and the decode count follow where the partner lands, not the code: the first `main` run settled at +0.10 s and the other two at
 +0.13 s, as the Pico's reply did at two placements (each run of the sim finds its own grid). Memory is the same to within 250 B, and the late
-task's stack differs more between two runs of `main` (19 960 and 21 368 B) than between `base` and `main`. Not measured: a `/P` or `/digit` call on the
-CoreS3 (it needs a baked slot with a reply to that call), the radio's USB host on top (it takes more internal DRAM), and more than 10 slots.
+task's stack differs more between two runs of `main` (19 960 and 21 368 B) than between `base` and `main`. 
+
+**CoreS3 with a `/P` MyCall** (2026-12-20). `qso3_busy` has no message to a `/P` call, so one is mixed in on the host
+(`hosttest/embedded-host` `embedded-inject`: `K1JT/P W9ABC -10`, 1100 Hz, DT 0.0, amplitude 120) and baked with `MFSK_CORES3_SIM_WAV=<that wav>`
+(`.cargo/config.toml` has the default, `qso3_busy.wav`); `MFSK_CORES3_TEST_CALL=K1JT/P`. The control is the same slot with `JA1ABC W9ABC -10` and the
+station `JA1ABC`. 10 slots each, logs `cores3_ap_sim_{P,std_inject}_2026-12-20.log` (local, redacted).
+
+| | standard (`JA1ABC`) | `/P` (`K1JT/P`) |
+|---|---|---|
+| panic / restart | none | none |
+| the reply decoded, the QSO answers `W9ABC ... R+04` | every period | every period |
+| AP job on core 1 | 14 ms x 4 (1 BP call, 0 passes) | 265 ms (10 BP calls), then 1 217-1 223 ms x 3 (37 BP calls, 1 087 passes) |
+| decode finished, ms after the slot's end (the log's field) | 208-224 | 201-239 in the slots without the AP job, 660-676 in the three with the long one (445 in the first) |
+| decodes a slot | 12-13 | 12-13 |
+| internal DRAM free, largest block | the same as above | 88.5-93.3 KB, 31 744 B |
+| late task stack, lowest free | | 19 904 B (19 960-21 368 B in the runs above) |
+
+The host reproduces the difference without the board (`embedded_ap.rs`'s window and `decode_partner`, `fixed-point`, the same slot, the reply
+`MyCall W9ABC -NN` for NN = 01..18 at 1100 Hz; one run, one slot, not a distribution): the partner pass's BP calls for a standard call 1 (13 of 18), 19 (3), 37 (2); for
+`/P` 1 (8 of 18), 10 (2), 19 (5), 28, 37, 46 (one each). The first candidate (the reply itself, already decoded by the window) costs 1 call in both; the rest are
+the other candidates inside the partner's +-band and +-DT window (3-4 of them), each costing 9 or 18 BP calls on a failure (one slot, `/P` at -10: 18, 18 and 9). So a `/P` call is not
+dearer by a different pass: the cost is the number of failing neighbours the slot has near the partner, and for these 18 slots the `/P` messages had
+more of them (mean 13 calls against 8). Whether that is a property of the `/P` tones or of this slot and these 18 reports is not separated by this run.
+
+What it means for the reply: with a failing neighbour the partner pass takes 0.7-1.2 s on core 1 and the decode of that slot ends 0.45-0.68 s after the
+slot's end (0.2 s in the slots without the AP job). Against the budget of `FT8_REPLY_TIMELINE.md` section 4 this has **not** been
+worked out here: the log's "end" and the budget's last symbol are different instants, and the sum has been got wrong before. It is the number to take there.
+The cheapest cut, if it is needed, is the partner pass's candidate count (`PARTNER_CANDIDATES`, 4 here) or its BP depth, both of them to be measured against the
+reply's recall, not chosen from this table.
+
+Not measured: a `/digit` call on the CoreS3, the radio's USB host on top (it takes more internal DRAM), and more than 10 slots.

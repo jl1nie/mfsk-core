@@ -13,3 +13,6 @@ build-std = ["std", "panic_abort"]
 MCU = "esp32s3"
 ESP_IDF_VERSION = "v5.5.3"
 ESP_IDF_TOOLS_INSTALL_DIR = "global"
+# The slot the sim / decode modes bake (`decode_pipeline::QSO_WAVS`). Override with `MFSK_CORES3_SIM_WAV=<absolute path>` for a bench on a slot
+# that has a message to the call under test (`hosttest/embedded-host` `embedded-inject`; `docs/notes/ACTIVATION_AP_DESIGN.md` section 6).
+MFSK_CORES3_SIM_WAV = { value = "../assets/qso3_busy.wav", relative = true }

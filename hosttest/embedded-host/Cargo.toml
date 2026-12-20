@@ -42,6 +42,10 @@ name = "embedded-slot8k"
 path = "src/bin/embedded-slot8k.rs"
 
 [[bin]]
+name = "embedded-inject"
+path = "src/bin/embedded-inject.rs"
+
+[[bin]]
 name = "embedded-p0"
 path = "src/bin/embedded-p0.rs"
 required-features = ["fixed-point"]

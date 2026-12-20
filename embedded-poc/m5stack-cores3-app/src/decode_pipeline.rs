@@ -33,7 +33,7 @@ pub(crate) const MY_GRID: &str = env!("MY_GRID");
 /// The baked FT8 slot. `pub` so the `MFSK_CORES3_SIM` harness can feed
 /// it through `Ft8ChunkSink` (the real UAC sink) instead of the direct
 /// `wav_sim` path.
-pub static QSO_WAVS: &[&[u8]] = &[include_bytes!("../../assets/qso3_busy.wav")];
+pub static QSO_WAVS: &[&[u8]] = &[include_bytes!(env!("MFSK_CORES3_SIM_WAV"))];
 
 /// Pass-1 candidate cap and refined-candidate cap.
 ///
