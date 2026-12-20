@@ -220,10 +220,33 @@ the other candidates inside the partner's +-band and +-DT window (3-4 of them), 
 dearer by a different pass: the cost is the number of failing neighbours the slot has near the partner, and for these 18 slots the `/P` messages had
 more of them (mean 13 calls against 8). Whether that is a property of the `/P` tones or of this slot and these 18 reports is not separated by this run.
 
-What it means for the reply: with a failing neighbour the partner pass takes 0.7-1.2 s on core 1 and the decode of that slot ends 0.45-0.68 s after the
-slot's end (0.2 s in the slots without the AP job). Against the budget of `FT8_REPLY_TIMELINE.md` section 4 this has **not** been
-worked out here: the log's "end" and the budget's last symbol are different instants, and the sum has been got wrong before. It is the number to take there.
-The cheapest cut, if it is needed, is the partner pass's candidate count (`PARTNER_CANDIDATES`, 4 here) or its BP depth, both of them to be measured against the
-reply's recall, not chosen from this table.
+**Against the reply budget** (`FT8_REPLY_TIMELINE.md` section 4, 2026-12-20; the sum is the one of section 4, not rebuilt from the log's words). The log's
+"after the end" is measured from the slot's last audio (`cells_pipeline.rs`: "how long after the slot's last audio its decodes were all out"), so it is the
+time after the period boundary, 15.0 s. The reply's audio starts at 15.5 s (the owner's reading for a VOX-keyed sender, section 5 there), so
+`slack = 500 ms - after the end - E - L`, with E = 0.65 ms (the streamed waveform, section 8.5 there) and L (the USB audio and the rig's turnaround) **not measured**, so
+the slack below is before L:
+
+| slot | after the end | slack before L |
+|---|---|---|
+| standard call, 10 slots | 208-224 ms | 276-292 ms |
+| `/P`, slots without the AP job | 201-239 ms | 261-299 ms |
+| `/P`, the first AP slot (partner at -0.34 s, 265 ms of AP) | 445 ms | 55 ms |
+| `/P`, the three long AP slots (partner at -0.03 s, 1.22 s of AP) | 660-676 ms | **-160 to -176 ms** |
+
+The AP job's own time is not what is added: its log line comes before the slot's end-of-slot lines, so it is out before the end. What it takes is core 1: the
+window path's emit (13.9 s into the slot, 0.89 s before the end) shares its search with core 1 only when core 1 is free (`share`, `cells_pipeline.rs`), and a
+1.2 s AP job that starts when the partner's rows are in (about 13.2 s) is still running at the emit. The tail then runs on core 0 alone (the 676 ms slot: late
+decodes 292 ms, OSD 156 ms, other 82 ms, after the end). *The start time of the AP job and its overlap with the emit are read from the code and the log order, not
+stamped; the timeline's `P` / `D` marks of the 676 ms slot show no core-1 work in the tail, as that reading says.*
+
+So with a `/P` call and a failing neighbour near the partner, the window path ends 0.16-0.18 s **after** the 15.5 s audio start with L = 0. A start that late is
+inside the receiver's tolerance (section 4 there: the crate accepts DT up to +3.0 s, "soft"), but it is a DT of +0.2 s plus L that the partner's decoder sees
+on our reply, and it is not the nominal start. Against a boundary deadline (section 5 there) every slot in the table misses, the standard call's too (this
+CoreS3 has no transmit yet: `qso_activator.rs` decides at the window path's end and shows it). The same slots on the Pico are not this case: it has one
+decode core and the partner pass is part of its 1.7-2.0 s whole decode (section 6 above), a different budget (`PROFILES.md` P0).
+
+The cut that follows from the cause, to be measured against the reply's recall and not chosen from this table: the partner pass's candidates
+(`PARTNER_CANDIDATES`) or the BP depth of its failing neighbours, so that the AP job is out before the emit, or the emit not waiting for core 1's share. Not
+done.
 
 Not measured: a `/digit` call on the CoreS3, the radio's USB host on top (it takes more internal DRAM), and more than 10 slots.
