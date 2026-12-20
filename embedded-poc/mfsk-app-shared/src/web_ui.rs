@@ -177,6 +177,30 @@ impl QsoPhase {
     }
 }
 
+/// Whether the decoder's QSO-context a-priori rung (`ApContext`) is aimed at the partner. `Off` is the case the operator must be told about: there is a partner, but
+/// `ApContext::new` returned `None` (a call that does not pack to 28 bits, `/R` beside `/P`, a token), so the rung that decodes the partner's reply below the blind
+/// passes does not run for this QSO.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ApRung {
+    /// No partner yet: nothing to aim at.
+    #[default]
+    Idle,
+    /// The rung is aimed at the partner.
+    On,
+    /// A partner, and no rung: the QSO decodes without it.
+    Off,
+}
+
+impl ApRung {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ApRung::Idle => "idle",
+            ApRung::On => "on",
+            ApRung::Off => "off",
+        }
+    }
+}
+
 /// The QSO part of the status: what the operator needs to see to trust (or stop) the transmitter.
 pub struct QsoStatus<'a> {
     pub role: QsoRole,
@@ -191,6 +215,8 @@ pub struct QsoStatus<'a> {
     pub target: u16,
     /// Transmissions left before the board disarms itself; 0 = dry.
     pub armed_left: u16,
+    /// The a-priori rung for the partner (see [`ApRung`]); set by the firmware, which builds the decoder's context.
+    pub ap: ApRung,
 }
 
 impl QsoStatus<'static> {
@@ -203,6 +229,7 @@ impl QsoStatus<'static> {
         logged: 0,
         target: 0,
         armed_left: 0,
+        ap: ApRung::Idle,
     };
 }
 
@@ -620,6 +647,7 @@ pub const QSO_FIELDS: &[&str] = &[
     "logged",
     "target",
     "armed_left",
+    "ap",
     "next",
 ];
 
@@ -652,8 +680,11 @@ pub fn state_qso<W: Write>(out: &mut W, q: &QsoStatus<'_>) -> fmt::Result {
     json_str(out, cut(q.partner, 13))?;
     write!(
         out,
-        ",\"logged\":{},\"target\":{},\"armed_left\":{}",
-        q.logged, q.target, q.armed_left
+        ",\"logged\":{},\"target\":{},\"armed_left\":{},\"ap\":\"{}\"",
+        q.logged,
+        q.target,
+        q.armed_left,
+        q.ap.as_str()
     )
 }
 

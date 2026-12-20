@@ -15,7 +15,7 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::wsjt77::{pack_grid4, pack28};
+use super::wsjt77::{has_rp_suffix, pack_grid4, pack28};
 use crate::engine::MessageCodec;
 
 /// Marker trait for `MessageCodec`s whose information-bit layout matches the
@@ -77,6 +77,92 @@ impl ApPassMask {
 impl Default for ApPassMask {
     fn default() -> Self {
         Self::ALL
+    }
+}
+
+/// The suffix of a call that a type 1 (`/R`) or type 2 (`/P`) message carries as the flag bit after its
+/// 28 bits (`ipa` / `ipb`), not in them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ApSuffix {
+    /// No suffix: the flag bit is 0.
+    None = 0,
+    /// `/R`: the flag bit is 1, and the message is a type 1 one.
+    R = 1,
+    /// `/P`: the flag bit is 1, and the message is a type 2 one.
+    P = 2,
+}
+
+/// `call` without its trailing `/R` or `/P` (one, on a call longer than 3 characters: the test of
+/// `stdcall_suffix`, [`has_rp_suffix`]), and which it was.
+fn split_suffix(call: &str) -> (&str, ApSuffix) {
+    let c = call.trim();
+    if has_rp_suffix(c) {
+        let (base, tail) = c.split_at(c.len() - 2);
+        return (
+            base,
+            if tail == "/R" {
+                ApSuffix::R
+            } else {
+                ApSuffix::P
+            },
+        );
+    }
+    (c, ApSuffix::None)
+}
+
+/// A call an a-priori lock can hold in its 28 bits: a standard call, with or without one `/R` or `/P`,
+/// or a token `pack28` packs (`CQ`, `DE`, `QRZ`, a directed CQ). Parsed once, `Copy`, 4 bytes, so the
+/// boards' fixed-size QSO context (`ft8::decode_block::ApContext`) holds it without allocating. A call with no 28 bits (`/1`, compound, `<hashed>`) is not one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ApCall(u32);
+
+impl ApCall {
+    /// `call` as a lockable call, or `None` (empty, or no 28 bits).
+    pub fn parse(call: &str) -> Option<Self> {
+        let (base, suffix) = split_suffix(call);
+        if base.is_empty() {
+            return None;
+        }
+        Some(Self(pack28(base)? | (suffix as u32) << 28))
+    }
+
+    /// `pack28` of the call without its suffix.
+    pub const fn n28(self) -> u32 {
+        self.0 & 0x0FFF_FFFF
+    }
+
+    /// The call's `/R` or `/P`.
+    pub const fn suffix(self) -> ApSuffix {
+        match self.0 >> 28 {
+            1 => ApSuffix::R,
+            2 => ApSuffix::P,
+            _ => ApSuffix::None,
+        }
+    }
+
+    /// The call's 29 bits in message order, the 28 bits and then the flag: bit `28 - i` of the result
+    /// is message bit `start + i`.
+    pub const fn bits29(self) -> u32 {
+        self.n28() << 1 | (self.suffix() as u32 != 0) as u32
+    }
+
+    /// The `i3` of a message that holds these calls: 2 if one is `/P`, else 1; `None` for `/R` beside
+    /// `/P` (no type 1 or 2 message holds both).
+    pub const fn message_type(a: Option<ApCall>, b: Option<ApCall>) -> Option<u8> {
+        let sa = match a {
+            Some(c) => c.suffix() as u8,
+            None => 0,
+        };
+        let sb = match b {
+            Some(c) => c.suffix() as u8,
+            None => 0,
+        };
+        match (sa, sb) {
+            (1, 2) | (2, 1) => None,
+            (2, _) | (_, 2) => Some(2),
+            _ => Some(1),
+        }
     }
 }
 

@@ -442,6 +442,7 @@ fn no_piece_is_longer_than_the_staging_buffer() {
             logged: u16::MAX,
             target: u16::MAX,
             armed_left: u16::MAX,
+            ap: mfsk_app_shared_hosttest::web_ui::ApRung::Idle,
         },
     };
     let (_, longest) = pieces(&ring, &big);
@@ -512,6 +513,7 @@ fn state_json_keys_match_the_table() {
         logged: 2,
         target: 10,
         armed_left: 5,
+        ap: mfsk_app_shared_hosttest::web_ui::ApRung::Off,
     };
     let s = Status { qso: q, ..st() };
     let text = render(&Ring::new(), &s);
@@ -533,6 +535,7 @@ fn state_json_keys_match_the_table() {
     assert_eq!(v["qso"]["logged"], 2);
     assert_eq!(v["qso"]["target"], 10);
     assert_eq!(v["qso"]["armed_left"], 5);
+    assert_eq!(v["qso"]["ap"], "off");
 }
 
 /// A call or a message longer than its field is cut, never overflowing a piece.

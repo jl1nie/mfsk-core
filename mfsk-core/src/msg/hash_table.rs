@@ -30,12 +30,18 @@ const HASH_MAGIC: u64 = 47_055_833_459;
 /// * `call` — callsign (up to 11 chars, will be uppercased and padded)
 /// * `m` — bit width: 10, 12, or 22
 pub fn ihashcall(call: &str, m: u32) -> u32 {
-    let call = call.to_ascii_uppercase();
-    let bytes = call.as_bytes();
+    ihashcall_bytes(call.as_bytes(), m)
+}
 
+/// [`ihashcall`] of the bytes of a call, upper-cased as it reads them and with no allocation: what a board's fixed-size QSO context computes (`ft8::decode_block::ApContext`).
+pub(crate) fn ihashcall_bytes(bytes: &[u8], m: u32) -> u32 {
     let mut n64: u64 = 0;
     for i in 0..11 {
-        let c = if i < bytes.len() { bytes[i] } else { b' ' };
+        let c = if i < bytes.len() {
+            bytes[i].to_ascii_uppercase()
+        } else {
+            b' '
+        };
         let j = C38.iter().position(|&x| x == c).unwrap_or(0);
         n64 = n64.wrapping_mul(38).wrapping_add(j as u64);
     }
