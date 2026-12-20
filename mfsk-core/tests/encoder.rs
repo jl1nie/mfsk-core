@@ -654,3 +654,46 @@ fn wspr_type_3_call_resolves_once_the_decoder_has_heard_it() {
     assert_eq!(texts(&mut heard, &t1), ["K1ABC FN42 37"]);
     assert_eq!(texts(&mut heard, &t3), ["<K1ABC> FN42LX 27"]);
 }
+
+/// `EncodeOptions::grid_rr73`: FT8 and FT4 send the tones of the message packed with
+/// `Pack77Options::grid_rr73` and say the same text; a message without that RR73, and Q65,
+/// which sends the acknowledgment whatever was packed, are as they were.
+#[cfg(all(feature = "ft8", feature = "ft4"))]
+#[test]
+fn grid_rr73_sends_rr73_as_the_grid_square() {
+    use mfsk_core::engine::tx::message_to_tones;
+    use mfsk_core::msg::wsjt77::{Pack77Options, pack77_message};
+
+    let text = "K1ABC W9XYZ RR73";
+    let grid = EncodeOptions::new().grid_rr73(true);
+    assert!(!EncodeOptions::default().grid_rr73);
+    let bits = pack77_message(text, &Pack77Options::new().grid_rr73(true))
+        .unwrap()
+        .bits;
+    for mode in [Mode::Ft8, Mode::Ft4] {
+        let off = encode(mode, text).unwrap();
+        let on = encode_with(mode, text, &grid).unwrap();
+        assert_ne!(off.tones(), on.tones(), "{}", mode.name());
+        assert_eq!(off.text(), on.text());
+        assert_eq!(on.text(), text);
+    }
+    assert_eq!(
+        encode_with(Mode::Ft8, text, &grid).unwrap().tones(),
+        message_to_tones::<mfsk_core::Ft8>(&bits)
+    );
+    assert_eq!(
+        encode_with(Mode::Ft4, text, &grid).unwrap().tones(),
+        message_to_tones::<mfsk_core::Ft4>(&bits)
+    );
+    assert_eq!(
+        encode_with(Mode::Ft8, "CQ JA1ABC PM95", &grid)
+            .unwrap()
+            .tones(),
+        encode(Mode::Ft8, "CQ JA1ABC PM95").unwrap().tones()
+    );
+    #[cfg(feature = "q65")]
+    assert_eq!(
+        encode_with(Mode::Q65A60, text, &grid).unwrap().tones(),
+        encode(Mode::Q65A60, text).unwrap().tones()
+    );
+}

@@ -1128,6 +1128,7 @@ may change between periods.
 |---|---|---|---|
 | `tuning` | `Tuning<S>` | all `None` | the library's own search settings, overriding what `Depth` sets **only when set**: `sync_min`, `max_cand`, `osd`, `strictness` (`DecodeStrictness`, [§6](#6-engine-primitives)) and `strategy`. Embedded (15 candidates, one pass) and the tier-C sweeps use it |
 | `ap_hint` | `Option<ApHint>` | none | a free-form a-priori hint beside upstream's QSO-context AP: the skimmer's "hunt one DX" case, which upstream expresses only through the QSO context. When set it replaces the derived hint. Hypotheses that lock both callsigns run only for a candidate within 50 Hz of `rx_freq_hz` (`ft4_decode.f90` / `ft8b.f90` always have an `nfqso`) |
+| `grid_rr73` | `bool` | `false` | also expect the `RR73` of a standard message in the code WSJT-X up to 3.2 (and the programs on its code) sends, the grid `RR73` (field 32373), beside 3.3's acknowledgment 32403 that the packer and the AP use: one more a-priori hypothesis where `iaptype` 6 runs (pass id 13, right after 10; what `mrr73` locks in rc1, `ft8b.f90:47`), with `ap_hint` too, and on FT8 one more message in the a7 and a8 lists. `EncodeOptions::grid_rr73` (`Pack77Options::grid_rr73`) sends that code. What the air sends, measured: issue #781 |
 | `eq` | `EqMode` | `Off` | `Off` / `Local`. A property of the **input audio**, not the search |
 | `filter` | `MessageFilter` | `Default` | message acceptance, [§2.6](#26-message-acceptance) |
 
@@ -2217,7 +2218,8 @@ neither the registry nor `tests/protocol_invariants.rs`.
   `ft4_decode.f90` moved from 1.2 / 100). The message packer follows
   `pack77`: `RR73` after a non-CQ call goes out as the acknowledgment
   `MAXGRID4 + 3` (field 32403, v3.3.0-beta3 onward; `CQ ... RR73` stays the
-  grid 32373, and `R RR73` is `ir = 1` with the grid), reports −35..−31 dB wrap by 101 as upstream does, and
+  grid 32373, and `R RR73` is `ir = 1` with the grid; `Pack77Options::grid_rr73` / `EncodeOptions::grid_rr73`
+  pack the grid 32373 there as WSJT-X up to 3.2 does, off by default, #781), reports −35..−31 dB wrap by 101 as upstream does, and
   `/P` / `/R` calls pack (Type 2 when either carries `/P`) (#464).
   **OSD runs the way `decode174_91` runs it (#456).** For FT4 (and FT8's
   AP rung) that is BP, then OSD on the BP sum after 1 and after 2
@@ -2326,7 +2328,7 @@ slot model with a burst scan, and JTTY with an incremental receiver.
 
 | Protocol | Strategy by `Depth` | Optional (extras and params) |
 |----------|---------------------|------------------------------|
-| **FT8**  | `Fast` 2 flat SIC rounds, no OSD; `Normal` / `Deep` `SicEarly` | `Tuning::strategy` (`SinglePass`, `SicRounds(n)`, `SicEarly`); AP iaptype loop (1–12) from the QSO context or `ap_hint`; the **a7 / a8 list decoders** (pass ids 30 / 31, run at the end of every FT8 strategy; a7 via the `a7` extra and `SlotInput::period`, a8 via MyCall, HisCall and HisGrid plus `rx_freq_hz`); `sniper` |
+| **FT8**  | `Fast` 2 flat SIC rounds, no OSD; `Normal` / `Deep` `SicEarly` | `Tuning::strategy` (`SinglePass`, `SicRounds(n)`, `SicEarly`); AP iaptype loop (1–12, and 13 with `grid_rr73`) from the QSO context or `ap_hint`; the **a7 / a8 list decoders** (pass ids 30 / 31, run at the end of every FT8 strategy; a7 via the `a7` extra and `SlotInput::period`, a8 via MyCall, HisCall and HisGrid plus `rx_freq_hz`); `sniper` |
 | **FT4**  | `Fast` single pass, no OSD, no AP; `Normal` `SicRounds(3)`; `Deep` `SicRounds(3)` with OSD | `Tuning::strategy` (`SinglePass`, `SicRounds(n)`); full-slot coherent sync (`sync2d`) |
 | **FST4** | single-pass BP + OSD at every depth; the `i0 ± 1` timing retry from `Normal` | full-slot two-stage coherent sync search; `noise_blanker` (fixed % or sweep) |
 | **WSPR** | wsprd's `-qB` / `-C 500 -o 4` / `+ -d` passes over the quarter-symbol spectrogram scan | `max_cycles_per_bit` |

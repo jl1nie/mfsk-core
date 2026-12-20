@@ -294,6 +294,11 @@ pub struct Ft8Extras {
     /// WSJT-X's a7 list decoder (`ft8_a7.f90`), fed by the decoder's own
     /// decodes of period `n - 2`.
     pub a7: bool,
+    /// Also expect the `RR73` of a standard message as WSJT-X up to 3.2 sends it, the grid
+    /// square RR73 (32373), beside the acknowledgment 32403 of WSJT-X 3.3: one more
+    /// message in the a7 and a8 lists (`DecodeRequest::<Ft8>::grid_rr73`) and one more
+    /// a-priori hypothesis where `iaptype` 6 runs ([`ApHint::grid_rr73`]). Off by default.
+    pub grid_rr73: bool,
 }
 
 /// FT4's library options.
@@ -304,6 +309,10 @@ pub struct Ft4Extras {
     pub ap_hint: Option<ApHint>,
     pub eq: EqMode,
     pub filter: MessageFilter,
+    /// Also expect the `RR73` of a standard message as WSJT-X up to 3.2 sends it, the grid
+    /// square RR73 (32373): one more a-priori hypothesis where `iaptype` 6 runs
+    /// ([`ApHint::grid_rr73`]). Off by default.
+    pub grid_rr73: bool,
 }
 
 /// FST4's library options.
@@ -316,6 +325,10 @@ pub struct Fst4Extras {
     pub filter: MessageFilter,
     /// WSJT-X's NB setting for FST4 (`nexp_decode / 256 - 3`).
     pub noise_blanker: Option<crate::msg::decode_request::NoiseBlanker>,
+    /// Also expect the `RR73` of a standard message as WSJT-X up to 3.2 sends it, the grid
+    /// square RR73 (32373): one more a-priori hypothesis where `iaptype` 6 runs
+    /// ([`ApHint::grid_rr73`]). Off by default.
+    pub grid_rr73: bool,
 }
 
 /// What a frame-family decoder keeps across periods: the callsign hash
@@ -522,16 +535,20 @@ fn qso_hint(params: &DecodeParams, table: ApTable, enabled: bool) -> ApHint {
 }
 
 /// The hint a decode uses: the library's free-form one when given
-/// (`extras.ap_hint`, hunting a DX), else the QSO-context one.
+/// (`extras.ap_hint`, hunting a DX), else the QSO-context one. With `grid_rr73` (the
+/// extras' switch) either also tries RR73 as a grid square ([`ApHint::grid_rr73`]).
 fn ap_for(
     params: &DecodeParams,
     extras_hint: &Option<ApHint>,
     table: ApTable,
     enabled: bool,
+    grid_rr73: bool,
 ) -> ApHint {
-    extras_hint
+    let hint = extras_hint
         .clone()
-        .unwrap_or_else(|| qso_hint(params, table, enabled))
+        .unwrap_or_else(|| qso_hint(params, table, enabled));
+    let grid_rr73 = grid_rr73 || hint.grid_rr73;
+    hint.with_grid_rr73(grid_rr73)
 }
 
 fn run<P: SupportsMessageFilter>(
@@ -954,7 +971,13 @@ fn ft8_decode(
         .as_ref()
         .is_none_or(|(_, step)| *step == StagedStep::Final);
     let staged = core::cell::RefCell::new(staged);
-    let ap = ap_for(params, &extras.ap_hint, ApTable::Ft8, true);
+    let ap = ap_for(
+        params,
+        &extras.ap_hint,
+        ApTable::Ft8,
+        true,
+        extras.grid_rr73,
+    );
     let (out, results) = frame_decode::<crate::Ft8, _>(
         state,
         slot,
@@ -998,7 +1021,8 @@ fn ft8_decode(
                 pcm, params, s.sync_min, s.max_cand, s.osd, strictness, extras.eq, slot, cb,
             )
             .contest(params.contest != super::Contest::None)
-            .eme_delay(params.eme_delay);
+            .eme_delay(params.eme_delay)
+            .grid_rr73(extras.grid_rr73);
             req.wsjtx_low_depth = s.low_depth;
             req.given_candidates = given.map(|g| g.0);
             if let Some(g) = given {
@@ -1098,6 +1122,7 @@ impl Decodable for crate::Ft4 {
             &extras.ap_hint,
             ApTable::Ft4Fst4,
             params.depth != Depth::Fast && params.contest.ncontest() < 6,
+            extras.grid_rr73,
         );
         frame_decode::<crate::Ft4, _>(
             state,
@@ -1167,6 +1192,7 @@ macro_rules! fst4_decodable {
                     &extras.ap_hint,
                     ApTable::Ft4Fst4,
                     params.depth != Depth::Fast,
+                    extras.grid_rr73,
                 );
                 frame_decode::<$ty, _>(
                     state,

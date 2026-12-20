@@ -48,6 +48,7 @@ impl WsjtApCompatible for super::Q65Message {}
 /// Which a-priori hypotheses a decode may try, by the pass id each carries
 /// (5 `MyCall ??? ???`, 6 the hint as supplied, 7 `CQ DxCall`, 8 both calls,
 /// 9 / 10 / 11 both calls and `RRR` / `RR73` / `73`, 12 the blind `CQ`).
+/// Pass 13, `RR73` in its other code ([`ApHint::grid_rr73`]), runs where pass 10 may.
 ///
 /// Upstream chooses its `iaptype`s from where the QSO stands
 /// (`naptypes(nQSOProgress, ...)`, `ft8b.f90:55-70`), so a hint can name
@@ -99,6 +100,15 @@ pub struct ApHint {
     pub grid: Option<String>,
     /// Known response token: "RRR", "RR73", or "73". Locks bits 58–73.
     pub report: Option<String>,
+    /// Also try the pair's `RR73` as WSJT-X up to 3.2 sends it, the grid square RR73
+    /// (32373), wherever pass 10 tries the acknowledgment `MAXGRID4 + 3` (32403): pass 13,
+    /// right after pass 10. It is what `iaptype` 6 locks in rc1 (`mrr73`, `ft8b.f90:47` and
+    /// `fst4_decode.f90:79`; in `ft4_decode.f90:163-166` a packed `MyCall HisCall RR73`),
+    /// and what the stations that run that code send. Default: off.
+    ///
+    /// **A divergence from WSJT-X**: each version locks one code, its own (rc1 the grid,
+    /// v3.3.0-beta3 on the acknowledgment); with this a decode tries both.
+    pub grid_rr73: bool,
 }
 
 impl ApHint {
@@ -123,6 +133,11 @@ impl ApHint {
     }
     pub fn with_allow(mut self, allow: ApPassMask) -> Self {
         self.allow = allow;
+        self
+    }
+    /// Set [`grid_rr73`](Self::grid_rr73).
+    pub fn with_grid_rr73(mut self, on: bool) -> Self {
+        self.grid_rr73 = on;
         self
     }
     pub fn with_cq(mut self, token: &str) -> Self {

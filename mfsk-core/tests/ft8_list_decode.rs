@@ -163,6 +163,80 @@ fn a8_finds_the_qso_message_at_the_qso_frequency() {
     );
 }
 
+/// `K1ABC W9XYZ RR73` as a sender up to WSJT-X 3.2 packs it, the grid square RR73.
+fn grid_rr73() -> [u8; 77] {
+    use mfsk_core::msg::wsjt77::{Pack77Options, pack77_message};
+    pack77_message("K1ABC W9XYZ RR73", &Pack77Options::new().grid_rr73(true))
+        .unwrap()
+        .bits
+}
+
+/// a7 with `grid_rr73`: the pair's RR73 sent as the grid square is on the list, and found with
+/// the bits it was sent with; without it the list has only the acknowledgment of
+/// WSJT-X 3.3, and the message is not found.
+#[test]
+fn a7_finds_an_rr73_sent_as_the_grid_square_when_asked() {
+    let prev_audio = slot(Some("K1ABC W9XYZ -10"), -10.0, 1);
+    let prev = DecodeRequest::<Ft8>::new(&prev_audio, 100.0, 3000.0, 1.3, 50)
+        .decode()
+        .results;
+    let sent = grid_rr73();
+    let cur = slot_bits(Some(&sent), -23.0, 2);
+    let without = DecodeRequest::<Ft8>::new(&cur, 100.0, 3000.0, 1.3, 50)
+        .previous_cycle(&prev)
+        .decode()
+        .results;
+    assert!(
+        !texts(&without).iter().any(|(_, t)| t == "K1ABC W9XYZ RR73"),
+        "found without the grid RR73 on the list, so this does not test it: {:?}",
+        texts(&without)
+    );
+    let with = DecodeRequest::<Ft8>::new(&cur, 100.0, 3000.0, 1.3, 50)
+        .previous_cycle(&prev)
+        .grid_rr73(true)
+        .decode()
+        .results;
+    assert!(
+        with.iter()
+            .any(|r| r.pass == PASS_ID_A7 && r.message77() == &sent),
+        "a7 did not find it: {:?}",
+        texts(&with)
+    );
+}
+
+/// a8 with `grid_rr73`: the same for the QSO's own list.
+#[test]
+fn a8_finds_an_rr73_sent_as_the_grid_square_when_asked() {
+    let hint = ApHint::new()
+        .with_call1("K1ABC")
+        .with_call2("W9XYZ")
+        .with_grid("EN37");
+    let sent = grid_rr73();
+    let cur = slot_bits(Some(&sent), -24.0, 3);
+    let without = DecodeRequest::<Ft8>::new(&cur, 100.0, 3000.0, 1.3, 50)
+        .ap_hint(&hint)
+        .freq_hint(1500.0)
+        .decode()
+        .results;
+    assert!(
+        !without.iter().any(|r| r.message77() == &sent),
+        "found without the grid RR73 on the list, so this does not test it: {:?}",
+        texts(&without)
+    );
+    let with = DecodeRequest::<Ft8>::new(&cur, 100.0, 3000.0, 1.3, 50)
+        .ap_hint(&hint)
+        .freq_hint(1500.0)
+        .grid_rr73(true)
+        .decode()
+        .results;
+    assert!(
+        with.iter()
+            .any(|r| r.pass == PASS_ID_A8 && r.message77() == &sent),
+        "a8 did not find it: {:?}",
+        texts(&with)
+    );
+}
+
 /// Noise alone, with a previous cycle and a full a8 hint: nothing comes back. Run for a plain
 /// DX call (the 206-candidate list) and for a `/R` one (411 candidates, v3.3.0-beta4): the
 /// larger list must not produce phantom decodes.
@@ -205,6 +279,39 @@ fn list_decoders_find_nothing_in_noise() {
             .decode()
             .results;
         assert!(r.is_empty(), "seed {seed}: {:?}", texts(&r));
+    }
+}
+
+/// The same noise with `grid_rr73`: the a7 and a8 lists are one message longer, and the hint
+/// (both calls) also runs the a-priori pass 13. Nothing may come back either, for the pair of
+/// the previous cycle, for another MyCall, and for a `/R` DX call (the 411-candidate run).
+#[test]
+fn list_decoders_find_nothing_in_noise_with_the_grid_rr73() {
+    let prev_audio = slot(Some("K1ABC W9XYZ -10"), -10.0, 1);
+    let prev = DecodeRequest::<Ft8>::new(&prev_audio, 100.0, 3000.0, 1.3, 50)
+        .decode()
+        .results;
+    for (my, dx, grid) in [
+        ("K1ABC", "W9XYZ", "EN37"),
+        ("JA1ABC", "W9XYZ", "EN37"),
+        ("JA1ABC", "K1ABC/R", "FN42"),
+    ] {
+        let hint = ApHint::new()
+            .with_call1(my)
+            .with_call2(dx)
+            .with_grid(grid)
+            .with_grid_rr73(true);
+        for seed in 10..14 {
+            let noise = slot(None, 0.0, seed);
+            let r = DecodeRequest::<Ft8>::new(&noise, 100.0, 3000.0, 1.3, 50)
+                .previous_cycle(&prev)
+                .ap_hint(&hint)
+                .freq_hint(1500.0)
+                .grid_rr73(true)
+                .decode()
+                .results;
+            assert!(r.is_empty(), "{my} {dx} seed {seed}: {:?}", texts(&r));
+        }
     }
 }
 

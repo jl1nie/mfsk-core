@@ -100,6 +100,12 @@ pub struct EncodeOptions {
     /// (`genq65.f90`'s `iflag`; `q65::encode_channel_symbols_flagged`).
     /// Ignored by the other modes.
     pub q65_copied_last_tx: bool,
+    /// FT8, FT4 and FST4: send the `RR73` that ends a standard message as the grid square
+    /// RR73, as WSJT-X up to 3.2 does
+    /// ([`Pack77Options::grid_rr73`](crate::msg::wsjt77::Pack77Options::grid_rr73)).
+    /// Ignored by the other modes: Q65 sends the acknowledgment whatever was packed
+    /// (`genq65.f90`).
+    pub grid_rr73: bool,
 }
 
 impl EncodeOptions {
@@ -107,12 +113,19 @@ impl EncodeOptions {
     pub const fn new() -> Self {
         Self {
             q65_copied_last_tx: false,
+            grid_rr73: false,
         }
     }
 
     /// Set [`q65_copied_last_tx`](Self::q65_copied_last_tx).
     pub const fn q65_copied_last_tx(mut self, on: bool) -> Self {
         self.q65_copied_last_tx = on;
+        self
+    }
+
+    /// Set [`grid_rr73`](Self::grid_rr73).
+    pub const fn grid_rr73(mut self, on: bool) -> Self {
+        self.grid_rr73 = on;
         self
     }
 }
@@ -318,8 +331,12 @@ impl Encoded {
 type Routed = (Vec<u8>, String, Vec<String>);
 
 #[cfg(any(feature = "ft8", feature = "ft4", feature = "fst4"))]
-fn route_s77<P: crate::engine::Protocol>(mode: Mode, text: &str) -> Result<Routed, EncodeError> {
-    let p = pack77_message(text, &Pack77Options::new())
+fn route_s77<P: crate::engine::Protocol>(
+    mode: Mode,
+    text: &str,
+    options: &EncodeOptions,
+) -> Result<Routed, EncodeError> {
+    let p = pack77_message(text, &Pack77Options::new().grid_rr73(options.grid_rr73))
         .map_err(|reason| EncodeError::Message { mode, reason })?;
     let tones = crate::engine::tx::message_to_tones::<P>(&p.bits);
     Ok((
@@ -461,7 +478,7 @@ fn route_jt65(mode: Mode, text: &str) -> Result<Routed, EncodeError> {
 #[allow(unused_macros)] // unused when no protocol feature is on
 macro_rules! route_one {
     (s77, $ty:ty, $mode:expr, $text:expr, $opts:expr) => {
-        route_s77::<$ty>($mode, $text)
+        route_s77::<$ty>($mode, $text, $opts)
     };
     (q65, $ty:ty, $mode:expr, $text:expr, $opts:expr) => {
         route_q65($mode, $text, $opts)

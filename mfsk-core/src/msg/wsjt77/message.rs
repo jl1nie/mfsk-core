@@ -47,6 +47,15 @@ pub struct Pack77Options {
     /// (`genfst4.f90:49-51`); with it unset `<CALL> GRID6` is a Type-4-or-free-text
     /// message, not a WSPR one (`packjt77.f90:2288`).
     pub prefer_wspr_50bit: bool,
+    /// Pack the `RR73` that ends a standard message (`K1ABC W9XYZ RR73`, types 1 and 2)
+    /// as the grid square RR73 (32373), as WSJT-X up to 3.2 and the programs built on its
+    /// code send it: `pack77_parse_type12_source` tests the tail for a grid first
+    /// (`packjt77_grammar.f90:852-860`), as `pack77_1` did before it
+    /// (`v3.0.2:lib/77bit/packjt77.f90:1287`). Unset, the default, it is the acknowledgment
+    /// `MAXGRID4 + 3` (32403) that WSJT-X sends from v3.3.0-beta3 on (58c7a522f). Every
+    /// decoder prints `RR73` for both; the a-priori lock up to 3.2 (`mrr73`, `ft8b.f90:47`) is
+    /// the grid.
+    pub grid_rr73: bool,
 }
 
 impl Pack77Options {
@@ -54,12 +63,19 @@ impl Pack77Options {
     pub const fn new() -> Self {
         Self {
             prefer_wspr_50bit: false,
+            grid_rr73: false,
         }
     }
 
     /// Set [`prefer_wspr_50bit`](Self::prefer_wspr_50bit).
     pub const fn prefer_wspr_50bit(mut self, on: bool) -> Self {
         self.prefer_wspr_50bit = on;
+        self
+    }
+
+    /// Set [`grid_rr73`](Self::grid_rr73).
+    pub const fn grid_rr73(mut self, on: bool) -> Self {
+        self.grid_rr73 = on;
         self
     }
 }
@@ -171,7 +187,7 @@ pub fn pack77_message(text: &str, options: &Pack77Options) -> Result<Packed77, P
         .take(37)
         .map(|b| if b < 0x80 { b as char } else { '\u{7f}' })
         .collect();
-    match encode_core(&msg, options.prefer_wspr_50bit) {
+    match encode_core(&msg, options) {
         Ok(p) => Ok(p),
         // `pack77_encode_result` (`:610-627`): the WSPR shape wins over the
         // free-text verdict when the caller asked for the 50-bit family.
@@ -198,7 +214,7 @@ struct Candidate {
 }
 
 /// `pack77_encode_core` (`packjt77.f90:527-608`), without the DX macro.
-fn encode_core(msg: &str, prefer_wspr_50bit: bool) -> Result<Packed77, Pack77Error> {
+fn encode_core(msg: &str, options: &Pack77Options) -> Result<Packed77, Pack77Error> {
     // Convert msg to upper case; collapse multiple blanks; parse into words
     // (at most 19 of at most 13 characters).
     let words = split_words(msg, 19, 13);
@@ -229,8 +245,8 @@ fn encode_core(msg: &str, prefer_wspr_50bit: bool) -> Result<Packed77, Pack77Err
         }
     }
     for cand in [
-        candidate_06(msg, prefer_wspr_50bit),
-        candidate_1(msg),
+        candidate_06(msg, options.prefer_wspr_50bit),
+        candidate_1(msg, options.grid_rr73),
         // Check Type 3 (ARRL RTTY contest exchange)
         candidate_3(msg),
         // Check Type 4 (One nonstandard call and one hashed call)
@@ -910,7 +926,8 @@ fn parse_type12_call(token: &str, allow_special: bool) -> Option<CallSource> {
 /// `encode_pack77_type{1,2}` (`packjt77_schema.f90:529-545`): `CQ POTA K1ABC FN42`,
 /// 28 1 28 1 1 15. The existing [`pack77`](super::pack77) takes the pieces
 /// separately and has a narrower report range; this parses the text as upstream does.
-fn candidate_1(msg: &str) -> Option<Candidate> {
+/// `grid_rr73` is [`Pack77Options::grid_rr73`].
+fn candidate_1(msg: &str, grid_rr73: bool) -> Option<Candidate> {
     let w = split_words(msg, 5, 13)?;
     let nwords = w.len();
     if nwords < 2 {
@@ -973,6 +990,9 @@ fn candidate_1(msg: &str) -> Option<Candidate> {
         } else {
             match tail {
                 "RRR" => Some(1),
+                // `Pack77Options::grid_rr73`: left to the grid test below, which is where
+                // rc1 takes it (`packjt77_grammar.f90:852-860`).
+                "RR73" if grid_rr73 => None,
                 "RR73" => Some(2),
                 "73" => Some(3),
                 _ => None,
