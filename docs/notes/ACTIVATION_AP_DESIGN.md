@@ -302,3 +302,20 @@ Two slots end later (819 ms in the first run, 444 ms in the second): they are sl
 the slot's "end" came early; the same happens in the earlier runs (179 121 samples, a `/P` run's slot 5). Not the AP job (it was 17 ms, or absent). **What this does not show**: the AP rung deciding a reply the window path
 could not (here the window path decodes it, so the pass costs one BP call), the pass's cost with failing neighbours (the `/P` slot has them, this one has the same neighbours but the partner's own message decodes at once: 1 BP call
 with one candidate), a `/digit` *partner* (`ApContext`'s hashed partner) on the CoreS3, the radio's USB host, and more than 10 slots.
+
+**CoreS3, the AP rung against noise on the board** (2026-12-20; the acceptance's "same noise-only guard on a board"). Ten synthetic slots, baked as one WAV (`MFSK_CORES3_SIM_WAV`, 3.6 MB, looped in whole slots): Gaussian noise (sigma 3000, so the
+reply at amplitude 274 is at -20 dB in 2 500 Hz), and in every other slot the partner's report at -10 dB (`K1JT/P W9ABC -10`, or `<K1JT/2> W9ABC -10`: the QSO stays in the `Rogers` stage and the AP job is aimed at 1100 Hz); in the
+slots between them either the partner's `RR73` at -20 dB (`weak`) or noise alone (`noise`). Four runs of 215 s (about 11 slots, the first slots and the sim's short ones among them), one a configuration, `K1JT/P` and `K1JT/2`.
+The files were built on the host (`embedded-inject` over a numpy noise slot; the script is not kept), the logs are `cores3_guard_{P,D}_{weak,noise}_2026-12-20.log` (local, redacted). No panic in any.
+
+| run | decodes in the log | AP jobs on core 1 |
+|---|---|---|
+| `K1JT/P`, weak | 4 reports (-9.1 to -9.9 dB) and 3 `K1JT/P W9ABC RR73` (-19.2, -19.6, -19.6 dB), nothing else | 1: 97 ms (4 BP calls) |
+| `K1JT/P`, noise | 4 reports, nothing else; slots 5, 7, 9: 0 decodes | 2: 12 ms (1 BP call) |
+| `K1JT/2`, weak | 4 reports and 2 `<K1JT/2> W9ABC RR73` (-18.8, -18.9 dB), nothing else | 2: 225 and 275 ms (9 and 8 BP calls) |
+| `K1JT/2`, noise | 4 reports, nothing else; slots 5, 7, 9: 0 decodes | 2: 12 ms (1 BP call) |
+
+So on the board no message that is not the partner's own came out of any of the slots: **0 phantoms in the 6 noise-only slots with the AP job armed (3 and 3), none among the weak slots either**. This is a smoke test of the board's real path
+(fixed-point, the AP job on core 1, the QSO machine), not a statistic: 6 slots against the host's 100 a stage (0 of 100 for standard, `/P` and `/2`, section 6 above), and the host's count stands as the guard. The weak RR73 was read 5 times in all (3 and 2), in the
+weak runs; **whether the AP rung or the blind passes read it is not told by the log** (it prints the text, not the pass), and the host's figure for -20 dB is 0 / 1 of 12 without the context against 12 of 12 with it.
+The sim's phase also moved between runs (the report at +0.62, +0.29, -0.26 or -0.03 s; short slots of 172-176 k samples), which is why the run's AP slots are not the same ones in each.
