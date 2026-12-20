@@ -2703,6 +2703,7 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
     //
     // Iaptype priority (deepest-first, mirroring decode.rs:634-684):
     //   9/10/11 (call1+call2+RRR/RR73/73 → full 77-bit lock)
+    //   13 (as 10 with RR73 as the grid 32373, `grid_rr73` only; right after 10)
     //   7 (CQ + call2)
     //   8 (call1+call2 → ~61 bits)
     //   6 (ap as-supplied → ~33 bits)
@@ -2729,8 +2730,8 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
             &llr_full_f32.llrd,
         ];
 
-        // Passes 6..11 are `msg::pipeline_ap::ap_passes`' list, in its
-        // order; FT8 adds pass 5 (call1 alone) after it, and pass 12
+        // Passes 6..11 (and 13, `grid_rr73` only) are `msg::pipeline_ap::ap_passes`'
+        // list, in its order; FT8 adds pass 5 (call1 alone) after it, and pass 12
         // below (#423: the list was a line-for-line copy).
         let mut ap_passes: alloc::vec::Vec<(ApHint, u8)> = alloc::vec::Vec::new();
         if let Some(ap) = ap_hint
@@ -3097,14 +3098,14 @@ fn ap_rung_cells<Pol: MessagePolicy>(
 
 /// How an FT8 ladder row with this pass id was decoded: the ids the ladder above assigns, which
 /// do not collide inside FT8 (FT4 and FST4 reuse some for other things and set their own method).
-/// 0..=4 are BP on `llra`, `llrd`, `llrb`, `llrc` and `llre`; 5..=12 the a-priori passes (5 is
-/// the call alone, 6..=11 `msg::pipeline_ap::ap_passes`, 12 the blind CQ); 14..=23 the OSD
+/// 0..=4 are BP on `llra`, `llrd`, `llrb`, `llrc` and `llre`; 5..=13 the a-priori passes (5 is
+/// the call alone, 6..=11 and 13 `msg::pipeline_ap::ap_passes`, 12 the blind CQ); 14..=23 the OSD
 /// staircase (`osd_strategy::PASS_ID_OSD_ZSAVE1_A` + variant, `..ZSAVE2_A` + variant). The list
 /// decoders (30, 31) build their rows in `list_decode`. Anything else is `None`.
 fn method_of_pass(pass: u8) -> Option<DecodeMethod> {
     match pass {
         0..=4 => Some(DecodeMethod::Bp),
-        5..=12 => Some(DecodeMethod::ap_from_pass(pass)),
+        5..=13 => Some(DecodeMethod::ap_from_pass(pass)),
         14..=23 => Some(DecodeMethod::Osd),
         _ => None,
     }

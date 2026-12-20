@@ -35,6 +35,11 @@
 //!   depend on it).
 //! - Both run on the request's audio. Upstream runs them on `dd` after the passes'
 //!   subtractions.
+//! - DIVERGENCE: with `grid_rr73` (`DecodeRequest::<Ft8>::grid_rr73`, off by default, #781) both lists hold
+//!   one message more: list message 3, `call_1 call_2 RR73`, with RR73 as the grid square
+//!   32373. That is how `genft8` packs message 3 in rc1 (`ft8_a7.f90:292`, `:401`;
+//!   `packjt77_grammar.f90:852-860`), and how the stations that run that code send it;
+//!   message 3 itself is the acknowledgment 32403 of WSJT-X 3.3, as [`pack77`] packs it.
 
 use alloc::string::{String, ToString};
 use alloc::vec;
@@ -125,6 +130,29 @@ fn pack_list(c1: Party<'_>, c2: Party<'_>, tail: &str) -> Option<[u8; 77]> {
         }
         _ => None,
     }
+}
+
+/// List message 3, `call_1 call_2 RR73`, with RR73 as the grid square 32373 in place of the
+/// acknowledgment `MAXGRID4 + 3` [`pack77`] makes of it: the bits WSJT-X up to 3.2 sends for
+/// the same text (`packjt77_grammar.f90:852-860`: the tail is tested for a grid first).
+/// `None` unless `m` is a type 1 or 2 message that ends in that acknowledgment: a Type 4
+/// message has no grid field.
+fn as_grid_rr73(mut m: [u8; 77]) -> Option<[u8; 77]> {
+    const ACKNOWLEDGMENT: u32 = 32_400 + 3;
+    const GRID: u32 = 32_373;
+    let field = |m: &[u8; 77], at: usize, n: usize| {
+        m[at..at + n]
+            .iter()
+            .fold(0u32, |v, &b| (v << 1) | u32::from(b))
+    };
+    let i3 = field(&m, 74, 3);
+    if !(i3 == 1 || i3 == 2) || m[58] != 0 || field(&m, 59, 15) != ACKNOWLEDGMENT {
+        return None;
+    }
+    for (i, b) in m[59..74].iter_mut().enumerate() {
+        *b = ((GRID >> (14 - i)) & 1) as u8;
+    }
+    Some(m)
 }
 
 /// The report of list message `i` (7..=206): `-50 + (i-7)/2` dB, plain for odd `i`,
@@ -421,14 +449,14 @@ struct A7Hit {
 }
 
 fn a7_decode(
-    audio: &[i16],
-    fft_cache: &[Complex<f32>],
+    input: &ListDecodeInput<'_>,
     call_1: &str,
     call_2: &str,
     grid4: &str,
     dt_sec: f32,
     freq_hz: f32,
 ) -> Option<A7Hit> {
+    let (audio, fft_cache) = (input.audio, input.fft_cache);
     // Peak up in time and frequency (`ft8_a7.f90:139-183`), the same 3-stage
     // search `ft8b.f90` uses, which `fine_refine_3stage` ports.
     let cd0 = crate::engine::dsp::downsample::downsample_cached(
@@ -447,11 +475,20 @@ fn a7_decode(
     let llr = crate::ft8::llr::compute_llr_metric::<f32>(&cs, false);
     let variants: [&[f32; 174]; 4] = [&llr.llra, &llr.llrb, &llr.llrc, &llr.llrd];
 
-    let mut dmm = [f32::INFINITY; NMSGS];
+    // One slot past the list: with `grid_rr73`, message 3 once more, RR73 as the grid
+    // square. Not for a CQ pair, whose message 3 is the stand-in's.
+    let mut dmm = [f32::INFINITY; NMSGS + 1];
     let mut dmin = f32::INFINITY;
     let mut best: Option<([u8; 77], u32)> = None;
     for (idx, slot) in dmm.iter_mut().enumerate() {
-        let Some(m77) = a7_message(idx + 1, call_1, call_2, grid4) else {
+        let m77 = if idx < NMSGS {
+            a7_message(idx + 1, call_1, call_2, grid4)
+        } else if input.grid_rr73 && call_1 != "CQ" {
+            a7_message(3, call_1, call_2, grid4).and_then(as_grid_rr73)
+        } else {
+            None
+        };
+        let Some(m77) = m77 else {
             continue;
         };
         let cw = ldpc_encode(&append_crc14(&m77));
@@ -551,6 +588,7 @@ fn a8_decode(
     hiscall: &str,
     hisgrid: &str,
     f1: f32,
+    grid_rr73: bool,
 ) -> Option<A8Hit> {
     const NZZ: usize = 3200;
     const NH: i32 = (NZZ / 2) as i32;
@@ -580,8 +618,15 @@ fn a8_decode(
     let mut msgbest: Option<([u8; 77], Vec<u8>)> = None;
     let mut s1 = vec![0.0f32; NZZ + 1];
 
-    for i in 1..=a8_run_count(mycall, hiscall) {
-        let Some(m77) = a8_message(i, mycall, hiscall, hisgrid) else {
+    let nrun = a8_run_count(mycall, hiscall);
+    // With `grid_rr73`, one message past the list: message 3 with RR73 as the grid square.
+    for i in 1..=nrun + usize::from(grid_rr73) {
+        let m77 = if i <= nrun {
+            a8_message(i, mycall, hiscall, hisgrid)
+        } else {
+            a8_message(3, mycall, hiscall, hisgrid).and_then(as_grid_rr73)
+        };
+        let Some(m77) = m77 else {
             continue;
         };
         let tones = crate::engine::tx::message_to_tones::<Ft8>(&m77);
@@ -763,6 +808,9 @@ pub(crate) struct ListDecodeInput<'a> {
     pub a8: Option<(&'a str, &'a str, &'a str, f32)>,
     /// Decodes the caller already has (`known`): not reported again.
     pub known: &'a [DecodeResult],
+    /// Both lists also hold `call_1 call_2 RR73` with RR73 as the grid square, as WSJT-X
+    /// up to 3.2 sends it (`DecodeRequest::<Ft8>::grid_rr73`).
+    pub grid_rr73: bool,
 }
 
 fn result_of(
@@ -827,15 +875,7 @@ pub(crate) fn run(
             if grid4 == "RR73" || grid4.contains('+') || grid4.contains('-') {
                 grid4.clear();
             }
-            let Some(hit) = a7_decode(
-                input.audio,
-                input.fft_cache,
-                call_1,
-                call_2,
-                &grid4,
-                e.dt_sec,
-                e.freq_hz,
-            ) else {
+            let Some(hit) = a7_decode(input, call_1, call_2, &grid4, e.dt_sec, e.freq_hz) else {
                 continue;
             };
             let text = unpack77(&hit.message77).unwrap_or_default();
@@ -865,7 +905,14 @@ pub(crate) fn run(
         && try_a8
         && hiscall.trim().len() >= 3
         && hisgrid.trim().len() >= 4
-        && let Some(hit) = a8_decode(input.fft_cache, mycall, hiscall, hisgrid, nfqso)
+        && let Some(hit) = a8_decode(
+            input.fft_cache,
+            mycall,
+            hiscall,
+            hisgrid,
+            nfqso,
+            input.grid_rr73,
+        )
         && !seen(&hit.message77, &out)
     {
         let r = result_of(
@@ -1039,6 +1086,40 @@ mod tests {
         }
         assert_eq!(a8_text(209, "PJ4/K1ABC", "K1ABC"), None);
         assert_eq!(a8_text(300, "PJ4/K1ABC", "K1ABC/P"), None);
+    }
+
+    /// The message the lists add with `grid_rr73` is their message 3 as a packer up to
+    /// WSJT-X 3.2 makes it (`Pack77Options::grid_rr73`), for the plain and the `/R` and `/P`
+    /// forms; the Type 4 forms and the other list messages have none.
+    #[test]
+    fn the_grid_rr73_of_list_message_3() {
+        let grid = Pack77Options::new().grid_rr73(true);
+        for (my, his) in [
+            ("K1ABC", "W9XYZ"),
+            ("K1ABC/R", "W9XYZ"),
+            ("K1ABC", "W9XYZ/P"),
+        ] {
+            let want = pack77_message(&alloc::format!("{my} {his} RR73"), &grid)
+                .unwrap()
+                .bits;
+            let a7 = a7_message(3, my, his, "EN37").and_then(as_grid_rr73);
+            let a8 = a8_message(3, my, his, "EN37").and_then(as_grid_rr73);
+            assert_eq!(a7, Some(want), "{my} {his}");
+            assert_eq!(a8, Some(want), "{my} {his}");
+            assert_ne!(a7_message(3, my, his, "EN37"), Some(want), "{my} {his}");
+            assert_eq!(
+                unpack77(&want),
+                unpack77(&a7_message(3, my, his, "EN37").unwrap())
+            );
+        }
+        for i in [1, 2, 4, 5, 6, 7, 8, 206] {
+            if let Some(m) = a7_message(i, "K1ABC", "W9XYZ", "EN37") {
+                assert_eq!(as_grid_rr73(m), None, "message {i}");
+            }
+        }
+        // `<K1ABC> PJ4/W9XYZ RR73` is Type 4: two bits say RR73, and no grid field.
+        let type4 = a7_message(3, "K1ABC", "PJ4/W9XYZ", "").unwrap();
+        assert_eq!(as_grid_rr73(type4), None);
     }
 
     #[test]

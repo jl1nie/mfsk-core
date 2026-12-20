@@ -96,8 +96,9 @@ pub(super) const PASS_ID_OSD_ZSAVE1_A: u8 = 14;
 /// Pass-ID range for the `zsave(:,2)`-equivalent (BP-refined, 2
 /// iterations) OSD attempts — issue #182. `19..=23` for llr-variants
 /// a/b/c/d/e. (`17 + 1` was once the old auto-AP pass ID, removed in the
-/// 0.8.0 `DecodeDepth` redesign: the variant `e` ids now use 18 and 23,
-/// and 13 is the gap.)
+/// 0.8.0 `DecodeDepth` redesign: the variant `e` ids now use 18 and 23.
+/// 13, the gap they left, is the a-priori pass for `RR73` as a grid square,
+/// `msg::pipeline_ap::ap_passes`.)
 pub(super) const PASS_ID_OSD_ZSAVE2_A: u8 = 19;
 
 /// Try the OSD staircase for a candidate whose BP staircase didn't

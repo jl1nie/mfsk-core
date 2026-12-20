@@ -1064,6 +1064,7 @@ C では、デコーダを持つ全モードが `MFSK_CAP_BUDGET` を公開し�
 |---|---|---|---|
 | `tuning` | `Tuning<S>` | 全て `None` | ライブラリ独自の探索設定。`Depth` が決めたものを、**設定したときだけ**上書きする: `sync_min`、`max_cand`、`osd`、`strictness`（`DecodeStrictness`、[§6](#6-engine-プリミティブ)）、`strategy`。組込み（候補 15、1 パス）と tier-C スイープが使う |
 | `ap_hint` | `Option<ApHint>` | なし | 本家の QSO 文脈 AP とは別の、自由形式の a-priori ヒント: skimmer の「DX を 1 局狙う」場合で、本家は QSO 文脈でしか表現できない。設定すると導出されたヒントを置き換える。両コールサインを固定する仮説は `rx_freq_hz` の 50 Hz 以内の候補にだけ走る（`ft4_decode.f90` / `ft8b.f90` は常に `nfqso` を持つ） |
+| `grid_rr73` | `bool` | `false` | 標準メッセージ末尾の `RR73` を、WSJT-X 3.2 まで（およびそのコードを使うプログラム）が送る形、つまりグリッド `RR73`（フィールド 32373）としても待つ。パッカと AP が使う 3.3 の応答 32403 に加えて、`iaptype` 6 が走る所に a-priori 仮説を 1 つ追加し（pass id 13、10 の直後。rc1 で `mrr73` が固定するもの、`ft8b.f90:47`。`ap_hint` でも同じ）、FT8 では a7 と a8 のリストにメッセージを 1 つ追加する。その形で送るのは `EncodeOptions::grid_rr73`（`Pack77Options::grid_rr73`）。オンエアで実際に送られている形の計測: issue #781 |
 | `eq` | `EqMode` | `Off` | `Off` / `Local`。探索ではなく**入力音声**の性質である |
 | `filter` | `MessageFilter` | `Default` | メッセージの受理、[§2.6](#26-メッセージの受理) |
 
@@ -2065,7 +2066,8 @@ Q65-120D と -300A について同じことを確認します。C ABI は
   （#440。`ft4_decode.f90` は 1.2 / 100 から移った）。メッセージパッカは
   `pack77` に従う: CQ 以外のコールの後の `RR73` は応答の
   `MAXGRID4 + 3`（フィールド 32403、v3.3.0-beta3 以降。`CQ ... RR73` はグリッド
-  32373 のまま、`R RR73` は `ir = 1` とグリッド）として送られ、−35..−31 dB のレポートは upstream と
+  32373 のまま、`R RR73` は `ir = 1` とグリッド。`Pack77Options::grid_rr73` / `EncodeOptions::grid_rr73` は
+  そこを WSJT-X 3.2 までと同じグリッド 32373 でパックする。既定はオフ、#781）として送られ、−35..−31 dB のレポートは upstream と
   同じく 101 で折り返し、`/P` / `/R` 付きのコールもパックされる（どちらかが
   `/P` を持てば Type 2）（#464）。
   **OSD は `decode174_91` と同じやり方で走る（#456）。** FT4（と FT8 の AP の段）
@@ -2167,7 +2169,7 @@ Q65-120D と -300A について同じことを確認します。C ABI は
 
 | プロトコル | `Depth` ごとの戦略 | 任意（extras とパラメータ） |
 |----------|-----------|-----------|
-| **FT8** | `Fast` はフラット SIC 2 ラウンド・OSD なし、`Normal` / `Deep` は `SicEarly` | `Tuning::strategy`（`SinglePass`、`SicRounds(n)`、`SicEarly`）、QSO 文脈または `ap_hint` からの AP iaptype ループ (1–12)、**a7 / a8 リストデコーダ**（pass id 30 / 31。FT8 の全戦略の最後に走る。a7 は `a7` extra と `SlotInput::period`、a8 は MyCall・HisCall・HisGrid と `rx_freq_hz`）、`sniper` |
+| **FT8** | `Fast` はフラット SIC 2 ラウンド・OSD なし、`Normal` / `Deep` は `SicEarly` | `Tuning::strategy`（`SinglePass`、`SicRounds(n)`、`SicEarly`）、QSO 文脈または `ap_hint` からの AP iaptype ループ (1–12、`grid_rr73` では 13 も)、**a7 / a8 リストデコーダ**（pass id 30 / 31。FT8 の全戦略の最後に走る。a7 は `a7` extra と `SlotInput::period`、a8 は MyCall・HisCall・HisGrid と `rx_freq_hz`）、`sniper` |
 | **FT4** | `Fast` は単一パス・OSD なし・AP なし、`Normal` は `SicRounds(3)`、`Deep` は OSD 付きの `SicRounds(3)` | `Tuning::strategy`（`SinglePass`、`SicRounds(n)`）、フルスロット・コヒーレント sync (`sync2d`) |
 | **FST4** | 全 depth で単一パス BP + OSD、`Normal` から `i0 ± 1` のタイミング再試行 | フルスロット2段コヒーレント sync 探索、`noise_blanker`（固定 % またはスイープ） |
 | **WSPR** | 四半シンボル・スペクトログラム走査の上で、wsprd の `-qB` / `-C 500 -o 4` / `+ -d` の各パス | `max_cycles_per_bit` |
