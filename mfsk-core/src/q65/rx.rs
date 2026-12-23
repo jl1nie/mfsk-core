@@ -2659,6 +2659,32 @@ mod tests {
         assert_eq!((ibwa_for_submode(3) + 6).min(15) + 2, 9);
     }
 
+    /// beta14 `q65_max_submode(period)`: 3 (D) at 15 s, 4 (E) at 30 s, 5 (F) at 60, 120 and 300 s. Upstream refuses a sub-mode past it
+    /// at run time; here the ten sub-mode types are the only ones that exist, and each is inside the limit.
+    #[test]
+    fn every_q65_sub_mode_is_inside_upstreams_period_limit() {
+        use crate::engine::FrameLayout;
+        fn check<P: ModulationParams + FrameLayout>() {
+            let limit = match P::T_SLOT_S as u32 {
+                15 => 3,
+                30 => 4,
+                60 | 120 | 300 => 5,
+                p => panic!("period {p}"),
+            };
+            assert!(submode_index_from_params::<P>() <= limit);
+        }
+        check::<crate::q65::Q65a15>();
+        check::<crate::q65::Q65a30>();
+        check::<crate::q65::Q65a60>();
+        check::<crate::q65::Q65b60>();
+        check::<crate::q65::Q65c60>();
+        check::<crate::q65::Q65d60>();
+        check::<crate::q65::Q65e60>();
+        check::<crate::q65::Q65d120>();
+        check::<crate::q65::Q65e120>();
+        check::<crate::q65::Q65a300>();
+    }
+
     /// beta14 `q65_last_primary_trial`: only the blind pass of D and E runs all nine trials.
     #[test]
     fn the_blind_pass_of_d_and_e_runs_every_wide_trial() {

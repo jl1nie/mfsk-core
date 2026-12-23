@@ -14,6 +14,10 @@
 //! of the fixed filter (`beq`/`corr(i)`, trained by
 //! `msk144signalquality.f90`) is not ported — this only applies the
 //! always-on fixed filter, not the session-adaptive one.
+//!
+//! WSJT-X v3.3.0-beta14's `analytic.f90` changes (argument checks on `npts` / `nfft`, a `c(nfft)` dummy, and the `corr` table rebuilt only
+//! under `beq` or when `nfft` changes) concern that adaptive correction and Fortran's fixed-size arrays; with slices and no `beq` there is
+//! nothing to port (the filter `h` and the rest of the transform are unchanged).
 
 use alloc::vec::Vec;
 use num_complex::Complex32;
