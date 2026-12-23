@@ -482,9 +482,9 @@ Doppler spread, drift, its own noise (numpy, seeded by the file name; checked ag
 | task | use | `jt9` b13 | files | result |
 |---|---|---|---|---|
 | `q65/u1` | Rx known, CQ / others' messages, AWGN, 10 sub-modes | `-d 1 -f 1500 -F 20` | 816 | equal in every group, 0 unexpected |
-| `q65/u2` | EME: a QSO message to the Rx station, DT 1.5-3.2 s (0-0.8 s at 120 s), spread 0.1-1.2x the tone spacing | `-d 3 -c -x -g` of the file, EME search on | 540 | equal in every group, 0 unexpected |
+| `q65/u2` | EME: a QSO message to the Rx station, DT 1.5-3.2 s (0-0.8 s at 120 s), spread 0.1-1.2x the tone spacing | `-d 3 -c -x -g` of the file, EME search on | 540 | equal in every group against b14, 268 files decoded on each side, 0 unexpected (grid +12..-4 dB, 2026-12-24) |
 | `q65/u3` | ionoscatter / rainscatter: A30, C60, D60, spread 0.2-1.2x | `-d 2` | 504 | equal in every group against b14, 0 unexpected (2026-12-24, after #817: before it A30 near was 10 files `jt9`-only against 1). The 2026-12-11 "equal" was vacuous: see below |
-| `q65/u4` | averaging: 162 five-period sequences, own calls / frequency / DT / spread each, 2-12 dB under the single-period threshold | `-d 17`, one process per sequence | 810 | equal at every period k = 1..5, 0 unexpected |
+| `q65/u4` | averaging: 162 five-period sequences, own calls / frequency / DT / spread each, 2-12 dB under the single-period threshold | `-d 17`, one process per sequence | 810 | equal file for file at every period against b14, 231 rows on each side, 0 unexpected (grid +4..-6 dB, 2026-12-24) |
 | `q65/u5` | a crowded band, no Rx frequency: the weakest of 2-5 stations is the target | `-d 1 -f 3500` | 252 | equal, 0 unexpected |
 | `q65/u6` | drift -8..+8 Hz/min, near the Rx frequency | `-d 1 -f 1500 -F 20`, `MFSK_ORACLE_MAX_DRIFT=50` | 294 | crate ahead in A60 at 4 Hz/min or more (9 files crate-only against 0-1, p 0.008-0.02, +1.7..2.0 dB); explained below: `jt9` b13's Max Drift does nothing; other groups equal, 0 unexpected |
 
@@ -498,7 +498,12 @@ unchanged, u2 and u4 stay equal. The Deep sweep (u2) takes about 4 % longer (23.
 
 **u3's first grid measured nothing (found 2026-12-24).** Its cells stopped at +4 dB over the AWGN threshold, and with Doppler spread
 neither side decoded any of the 576 rows (b13 and b14 alike), which the table above recorded as "equal". The grid is now +4..+12 dB
-with 24 files per cell. u2 (22 of 1080 rows decoded by `jt9`) and u4 (9 of 810) also sit near the floor and resolve little.
+with 24 files per cell. u2 (22 of 1080 rows decoded by `jt9`) and u4 (9 of 810) sat near the floor too; their grids are raised the same way
+(u2 +4..-12 to +12..-4 dB, u4 -2..-12 to +4..-6 dB of the AWGN threshold), and both stay equal, before and after #817.
+
+**u2's condition needs the MyCall hint (2026-12-24).** On the raised grid `jt9` alone read 4 `far` D / E files, all `q2`: its AP pass
+"MyCall ? ?" (`q65_ap`, `naptypes(0,:) = 1, 2`: CQ, then MyCall). The crate's Q65 takes one `ApHint`, and u2 gave it the CQ one; with
+`call1 = MyCall` the four decode. **The crate still runs one AP hint per decode, and `Decoder<Q65*>` builds none from `station.call`** (#704).
 
 **Against `jt9` v3.3.0-beta14 (2026-12-24, u1-u5).** `jt9`'s u1-u5 rows on the 2026-12-11 corpora are identical to b13's, and the
 crate's are identical before and after the beta14 port (#816): the wider D / E blind pass changes no row here. u6 stays on b13.

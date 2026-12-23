@@ -10,7 +10,7 @@
 //! | test | use | request, as `jt9` b13 is run |
 //! |---|---|---|
 //! | `q65_uc_u1` | Rx known, CQ / others' messages, AWGN | Rx 1500, F Tol 20, depth Fast (`-d 1`), CQ hint |
-//! | `q65_uc_u2` | EME: a QSO message to the Rx station, DT 1.5-3.2 s, spread | + the file's AP list, Deep (`-d 3 -c -x -g`) |
+//! | `q65_uc_u2` | EME: a QSO message to the Rx station, DT 1.5-3.2 s, spread | the file's AP list and MyCall hint, Deep (`-d 3 -c -x -g`) |
 //! | `q65_uc_u3` | ionoscatter / rainscatter: spread | Rx 1500, F Tol 20, Normal (`-d 2`) |
 //! | `q65_uc_u5` | a crowded band, the weakest station is the target | no Rx frequency (`jt9 -f 3500`), Fast |
 //! | `q65_uc_u6` | drift -8..+8 Hz/min | Rx 1500, F Tol 20, `max_drift(50)`, search window 1480..1520 |
@@ -100,6 +100,10 @@ fn decode_one(
     cq: &ApHint,
 ) -> (bool, bool, (u32, u32)) {
     let qso = (task == Task::U2).then(|| standard_qso_codewords(&t.my, &t.his, &t.grid));
+    // u2's messages are all to the Rx station, so the AP pass `jt9 -c` reads them with is "MyCall ? ?" (`iaptype` 2). The
+    // crate takes one hint: u2 gets that one, the others the CQ one (`jt9` runs both, #704).
+    let my_hint = ApHint::new().with_call1(&t.my);
+    let hint = if task == Task::U2 { &my_hint } else { cq };
     macro_rules! go {
         ($p:ty) => {{
             // As `q65sim` places the frame: the search is around the nominal start.
@@ -111,7 +115,7 @@ fn decode_one(
                 params.freq_max_hz = RX_HZ + FTOL_HZ;
             }
             let mut req = DecodeRequest::<$p>::new(audio, 12_000, nominal, params)
-                .ap_hint(cq)
+                .ap_hint(hint)
                 .depth(task.depth());
             if let Some(f) = task.rx() {
                 req = req.rx_freq(f).ftol(FTOL_HZ);
