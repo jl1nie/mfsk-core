@@ -16,7 +16,7 @@
 //! settings `default_params` leaves off (a station call, both QSO calls, an Rx
 //! frequency, AP on) and a strong signal decodes without AP anyway, so this
 //! test does not check them: FT4 / FST4 `tx_freq_hz` (the both-callsign AP
-//! rule), Q65 `qso.progress` (its AP list), FST4 `tol_hz` (the noise-blanker
+//! rule), Q65 `qso.progress` (its AP passes), FST4 `tol_hz` (the noise-blanker
 //! sweep is off), and every "only with `rx_freq_hz`" read. Their empty cells
 //! rest on the code and the review of #698.
 //! A field inside the set is only checked where a deterministic probe exists

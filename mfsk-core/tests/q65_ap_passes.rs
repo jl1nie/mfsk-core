@@ -7,13 +7,13 @@
 mod common;
 
 use common::channel::AwgnChannel;
-use mfsk_core::decoder::{ApMode, DecodeParams, Decoder, QsoProgress, SlotInput};
-use mfsk_core::q65::{Q65d60, synthesize_standard_flagged_for};
+use mfsk_core::decoder::{ApMode, Decodable, DecodeParams, Decoder, QsoProgress, SlotInput};
+use mfsk_core::q65::{Q65SubMode, Q65a30, Q65d60, Q65e60, synthesize_standard_flagged_for};
 
 const FS: u32 = 12_000;
 const FREQ: f32 = 1500.0;
 const SEEDS: u64 = 16;
-// Measured 2026-12-24 at sigma 24, AP off -> on: RRR 1 -> 16, RR73 3 -> 16, 73 2 -> 16, MyCall 1 -> 6 of 16 seeds.
+// Measured 2026-12-24 at sigma 24, AP off -> on: RRR 1 -> 16, RR73 3 -> 16, 73 2 -> 16, MyCall with no Rx frequency, sigma 22: 3 -> 5.
 
 fn d60_slot(msg: Option<(&str, &str, &str)>, sigma: f32, seed: u64) -> Vec<i16> {
     let mut a = match msg {
@@ -56,9 +56,16 @@ fn params(progress: QsoProgress, ap: ApMode) -> DecodeParams {
 fn the_station_and_qso_passes_add_decodes_at_threshold() {
     // A call to us: the MyCall pass of `Calling`.
     let msg = ("K1ABC", "JA1XYZ", "PM95");
-    let off = hits(&params(QsoProgress::Calling, ApMode::Off), msg, 24.0);
-    let cq_only = hits(&params(QsoProgress::Calling, ApMode::CqOnly), msg, 24.0);
-    let full = hits(&params(QsoProgress::Calling, ApMode::Full), msg, 24.0);
+    // No Rx frequency: the candidate loop alone, where `CqOnly` is the CQ pass alone (the Rx-frequency stage keeps
+    // MyCall under `lapcqonly`).
+    let band = |ap| {
+        let mut p = params(QsoProgress::Calling, ap);
+        p.rx_freq_hz = None;
+        hits(&p, msg, 22.0)
+    };
+    let off = band(ApMode::Off);
+    let cq_only = band(ApMode::CqOnly);
+    let full = band(ApMode::Full);
     eprintln!("MyCall: off {off}, cq_only {cq_only}, full {full}");
     assert!(full > off, "full {full} vs off {off}");
     assert!(full > cq_only, "full {full} vs cq_only {cq_only}");
@@ -96,4 +103,22 @@ fn every_pass_decodes_nothing_in_noise() {
             );
         }
     }
+}
+
+/// The other widths: A30 (narrow) and E60 (wide, where the blind pass tries all nine trial widths).
+#[test]
+fn every_pass_decodes_nothing_in_noise_a30_e60() {
+    fn check<P: Q65SubMode + Decodable>(secs: usize) {
+        let p = params(QsoProgress::Signoff, ApMode::Full);
+        for seed in 0..8 {
+            let mut slot = d60_slot(None, 20.0, seed);
+            slot.truncate(secs * FS as usize);
+            let got = Decoder::<P>::new(p.clone())
+                .decode(&SlotInput::i16(&slot).period(0))
+                .rows;
+            assert!(got.is_empty(), "{secs} s seed {seed}: {}", got.len());
+        }
+    }
+    check::<Q65a30>(30);
+    check::<Q65e60>(60);
 }

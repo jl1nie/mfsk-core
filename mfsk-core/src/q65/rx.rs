@@ -663,6 +663,8 @@ pub(crate) struct Q65Ap<'a> {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Q65Passes<'a> {
     pub(crate) q012: &'a [Q65Ap<'a>],
+    /// `q65_dec_q012` on the averaged spectra (`iavg = 2`), after `q65_decode.f90` has set `npasses = 1` for `lapcqonly`.
+    pub(crate) q012_averaged: &'a [Q65Ap<'a>],
     pub(crate) loops: &'a [Q65Ap<'a>],
 }
 
@@ -1330,6 +1332,7 @@ pub(crate) fn decode_scan_with_ap_for<P: ModulationParams + FrameLayout>(
         opts,
         Q65Passes {
             q012: &[ap_hint],
+            q012_averaged: &[ap_hint],
             loops: &[ap_hint],
         },
         drift,
@@ -2175,23 +2178,25 @@ impl MultiPeriod {
                 found.push(d);
             }
         };
-        let scan =
-            |scan_opts: &super::dec0::ScanOptions<'_>, avg: Option<&super::symspec::S1>, gate| {
-                decode_scan_inner::<P>(
-                    audio,
-                    sample_rate,
-                    nominal_start_sample,
-                    params,
-                    opts.depth,
-                    scan_opts,
-                    opts.passes,
-                    None,
-                    None,
-                    ctx,
+        let scan = |scan_opts: &super::dec0::ScanOptions<'_>,
+                    avg: Option<&super::symspec::S1>,
                     gate,
-                    avg,
-                )
-            };
+                    passes: Q65Passes<'_>| {
+            decode_scan_inner::<P>(
+                audio,
+                sample_rate,
+                nominal_start_sample,
+                params,
+                opts.depth,
+                scan_opts,
+                passes,
+                None,
+                None,
+                ctx,
+                gate,
+                avg,
+            )
+        };
         if q3.is_some() && self.q3_avg.is_none() {
             self.q3_avg = Some(super::q3::AveragedSpectra::new());
         }
@@ -2206,7 +2211,7 @@ impl MultiPeriod {
                 skip_candidates: true,
                 ..opts.scan
             };
-            for d in scan(&o, None, &gate) {
+            for d in scan(&o, None, &gate, opts.passes) {
                 push(&mut found, d);
             }
         }
@@ -2230,7 +2235,11 @@ impl MultiPeriod {
                     skip_candidates: true,
                     ..opts.scan
                 };
-                for d in scan(&o, self.s1a.as_ref(), &gate) {
+                let passes = Q65Passes {
+                    q012: opts.passes.q012_averaged,
+                    ..opts.passes
+                };
+                for d in scan(&o, self.s1a.as_ref(), &gate, passes) {
                     push(&mut found, d);
                 }
             }
@@ -2253,6 +2262,7 @@ impl MultiPeriod {
                 None
             },
             &gate,
+            opts.passes,
         ) {
             push(&mut found, d);
         }

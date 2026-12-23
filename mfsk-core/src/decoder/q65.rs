@@ -81,21 +81,29 @@ fn ap_list_of(list: &[(ApHint, bool)], pileup: bool) -> Vec<crate::q65::rx::Q65A
 struct AutoPasses {
     /// `q65_dec_q012` at the Rx frequency: `nQSOProgress = 0` whatever the QSO's (`q65.f90`).
     q012: Vec<(ApHint, bool)>,
+    /// The same stage on the averaged spectra: `lapcqonly` has reached `npasses` by then.
+    q012_averaged: Vec<(ApHint, bool)>,
     /// `q65_loops`: the QSO's own `nQSOProgress` and `lapcqonly`.
     loops: Vec<(ApHint, bool)>,
 }
 
-/// `q65_ap.f90` as `q65_decode.f90` drives it (WSJT-X v3.3.0-beta14): `naptypes(nQSOProgress, 1:npasses)`, `npasses` 2
-/// (3 at Signoff, 1 = CQ with `lapcqonly`). `iaptype` 2 and up need a standard MyCall, 3 and up a standard DxCall; Fox and
-/// Hound (`ncontest >= 6`) run none.
+/// `q65_ap.f90` as `q65_decode.f90` drives it (WSJT-X v3.3.0-beta14).
 ///
-/// Not ported: the EU VHF, Field Day and RTTY Roundup layouts of `iaptype` 2 and up (`ncontest` 2-4), so those contests get
-/// the CQ pass only.
+/// - `q65_loops`: `naptypes(nQSOProgress, 1:npasses)`, `npasses` 2 (3 at Signoff, 1 = CQ with `lapcqonly`). Nothing
+///   for Fox and Hound (`ncontest >= 6`).
+/// - `q65_dec_q012` sets `nQSOProgress = 0`, `ncontest = 0` and `lapcqonly = .false.` itself: CQ then MyCall in any
+///   contest. `lapcqonly` reaches it only through `npasses`, set after the single-period call (the averaged one is CQ
+///   only). At Signoff upstream's third pass (`naptypes(0,3) = 0`) repeats a stale mask and is not ported.
+/// - `ft8apset`: no MyCall, or a DxCall that does not pack as a standard message, turns off `iaptype` 2 and up.
+///
+/// Not ported (#704): the hashed `<MyCall>` `ft8apset` uses for a nonstandard one (the frame modes' `qso_hint` does the
+/// same), and the EU VHF, Field Day and RTTY Roundup layouts of `iaptype` 2 and up, so those contests get the CQ pass
+/// only in `q65_loops`.
 fn auto_passes(params: &DecodeParams) -> AutoPasses {
     use super::{ApMode, Contest, QsoProgress};
     use crate::msg::wsjt77::pack28;
 
-    if params.ap == ApMode::Off || matches!(params.contest, Contest::Fox | Contest::Hound) {
+    if params.ap == ApMode::Off {
         return AutoPasses::default();
     }
     let cq = match params.contest {
@@ -106,6 +114,7 @@ fn auto_passes(params: &DecodeParams) -> AutoPasses {
     };
     let standard = |c: &str| !c.is_empty() && pack28(c).is_some();
     let (me, him) = (params.station.call.as_str(), params.qso.his_call.as_str());
+    let my_call = standard(me) && (him.len() < 3 || standard(him));
     let own_layout = !matches!(
         params.contest,
         Contest::EuVhf | Contest::FieldDay | Contest::RttyRoundup
@@ -114,7 +123,7 @@ fn auto_passes(params: &DecodeParams) -> AutoPasses {
         if iaptype == 1 {
             return Some((ApHint::new().with_call1(cq), false));
         }
-        if !own_layout || !standard(me) || (iaptype >= 3 && !standard(him)) {
+        if !own_layout || !my_call || (iaptype >= 3 && !standard(him)) {
             return None;
         }
         let hint = ApHint::new().with_call1(me);
@@ -125,12 +134,19 @@ fn auto_passes(params: &DecodeParams) -> AutoPasses {
             _ => (hint.with_call2(him).with_report("RRR"), true),
         })
     };
-    // `q65_dec_q012` sets `ncontest = 0` too: plain CQ and the standard MyCall layout in any contest.
+    let cq_only = params.ap == ApMode::CqOnly;
     let mut q012 = alloc::vec![(ApHint::new().with_call1("CQ"), false)];
-    if params.ap != ApMode::CqOnly && standard(me) {
-        q012.push((ApHint::new().with_call1(me), false));
+    let mut q012_averaged = q012.clone();
+    if my_call {
+        let mine = (ApHint::new().with_call1(me), false);
+        q012.push(mine.clone());
+        if !cq_only {
+            q012_averaged.push(mine);
+        }
     }
-    let types: &[u8] = if params.ap == ApMode::CqOnly {
+    let types: &[u8] = if matches!(params.contest, Contest::Fox | Contest::Hound) {
+        &[]
+    } else if cq_only {
         &[1]
     } else {
         match params.qso.progress {
@@ -141,7 +157,11 @@ fn auto_passes(params: &DecodeParams) -> AutoPasses {
         }
     };
     let loops = types.iter().copied().filter_map(pass).collect();
-    AutoPasses { q012, loops }
+    AutoPasses {
+        q012,
+        q012_averaged,
+        loops,
+    }
 }
 
 /// What a Q65 decoder carries from period to period.
@@ -256,12 +276,17 @@ fn decode<P: Q65SubMode>(
         own.as_ref().map_or(&auto.q012[..], |h| &h[..]),
         extras.pileup,
     );
+    let q012_averaged = ap_list_of(
+        own.as_ref().map_or(&auto.q012_averaged[..], |h| &h[..]),
+        extras.pileup,
+    );
     let loops = ap_list_of(
         own.as_ref().map_or(&auto.loops[..], |h| &h[..]),
         extras.pileup,
     );
     let passes = crate::q65::rx::Q65Passes {
         q012: &q012,
+        q012_averaged: &q012_averaged,
         loops: &loops,
     };
     let scan_options = crate::q65::dec0::ScanOptions {
@@ -447,16 +472,17 @@ mod tests {
             // `q65_dec_q012` keeps `nQSOProgress = 0`.
             assert_eq!(shape(&auto.q012), [cq, me], "{progress:?}");
         }
+        // `lapcqonly` leaves `q65_loops` the CQ pass; `q012` sets its own and loses MyCall only on the average.
         let auto = auto_passes(&params(QsoProgress::Rogers).ap(ApMode::CqOnly));
         assert_eq!(shape(&auto.loops), [cq]);
-        assert_eq!(shape(&auto.q012), [cq]);
-        for p in [
-            params(QsoProgress::Calling).ap(ApMode::Off),
-            params(QsoProgress::Calling).contest(Contest::Fox),
-            params(QsoProgress::Calling).contest(Contest::Hound),
-        ] {
-            let auto = auto_passes(&p);
-            assert!(auto.q012.is_empty() && auto.loops.is_empty());
+        assert_eq!(shape(&auto.q012), [cq, me]);
+        assert_eq!(shape(&auto.q012_averaged), [cq]);
+        let auto = auto_passes(&params(QsoProgress::Calling).ap(ApMode::Off));
+        assert!(auto.q012.is_empty() && auto.q012_averaged.is_empty() && auto.loops.is_empty());
+        for contest in [Contest::Fox, Contest::Hound] {
+            let auto = auto_passes(&params(QsoProgress::Calling).contest(contest));
+            assert_eq!(shape(&auto.q012), [cq, me], "{contest:?}");
+            assert!(auto.loops.is_empty(), "{contest:?}");
         }
     }
 
@@ -466,5 +492,10 @@ mod tests {
         assert_eq!(shape(&auto.loops), [(Some("CQ"), None, false)]);
         let fd = auto_passes(&params(QsoProgress::Calling).contest(Contest::FieldDay));
         assert_eq!(shape(&fd.loops), [(Some("CQ FD"), None, false)]);
+        // `ft8apset` returns early for a DxCall that does not pack as a standard message.
+        let p = params(QsoProgress::Calling).qso("PJ4/K1ABC", "", QsoProgress::Calling);
+        let auto = auto_passes(&p);
+        assert_eq!(shape(&auto.loops), [(Some("CQ"), None, false)]);
+        assert_eq!(shape(&auto.q012), [(Some("CQ"), None, false)]);
     }
 }

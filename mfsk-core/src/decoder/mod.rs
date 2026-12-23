@@ -999,7 +999,7 @@ pub fn default_params(mode: Mode) -> DecodeParams {
 ///     token and the Fox rule, upstream's FST4 takes no `ncontest`.
 /// 11. JT65: upstream reads `nfqso` on its VHF / single-decode paths only (`jt65_decode.f90`),
 ///     which are not ported.
-/// 12. Q65's AP passes (`q65_ap.f90`): not read when `Q65Extras::ap_hint` is set, which replaces them.
+/// 12. Q65's AP passes (`q65_ap.f90`): not read when `Q65Extras::ap_hint` is set, which replaces them; nor by the `fading` metric.
 ///
 /// `station.grid` is in no set: no upstream decoder reads `mygrid` either
 /// (WSJT-X uses it for the Fox azimuth, `decoder.f90:523`). FT4 and FST4 take

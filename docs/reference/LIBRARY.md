@@ -778,10 +778,10 @@ tolerance counts as unset; `params()` shows what you set.
 | `depth` | `ndepth & 7` | every mode, table below |
 | `averaging` | `ndepth & 16` | Q65 and JT65 (both need `SlotInput::period`; JT65's is `jt65::averaging`, `avg65`) |
 | `deep_search` | `ndepth & 32` | JT65: the known-call correlation `hint65` (`Jt65Extras::known_calls`; `station` and `qso` give MYCALL and the DX station) |
-| `station` | `mycall`, `mygrid` | `call`: FT8, FT4, FST4 (AP), JT65 (deep search), Q65 (AP list); `grid`: none |
-| `qso` | `hiscall`, `hisgrid`, `nQSOProgress` | the calls: as `station.call`; `progress`: FT8, FT4, FST4 only (Q65's is not ported, #704) |
+| `station` | `mycall`, `mygrid` | `call`: FT8, FT4, FST4 (AP), JT65 (deep search), Q65 (AP list and passes); `grid`: none |
+| `qso` | `hiscall`, `hisgrid`, `nQSOProgress` | the calls: as `station.call`; `progress`: FT8, FT4, FST4, Q65 |
 | `ap` | `lft8apon`, `lapcqonly` | FT8, FT4, FST4, Q65: `ApMode::{Off, CqOnly, Full}` (JT65's AP is not ported, #703) |
-| `contest` | `ncontest` | FT8 (keeps `/R` and `TU; ` messages, [§2.6](#26-message-acceptance); the contest's `CQ` token; Fox), FT4 and FST4 (the `CQ` token), Q65 (the callers list) |
+| `contest` | `ncontest` | FT8 (keeps `/R` and `TU; ` messages, [§2.6](#26-message-acceptance); the contest's `CQ` token; Fox), FT4 and FST4 (the `CQ` token), Q65 (the `CQ` token, the callers list) |
 | `eme_delay` | `emedelay` | FT8 (reports `dt` 2 s later), Q65 (the late search edge moves to +5.5 s, +4.0 s on Q65-15); not FST4 / FST4W, where upstream reads it (#704) |
 
 The complete per-mode table, with its conditions, is `params_read` below.
@@ -833,7 +833,7 @@ the set). FST4, FST4W and Q65 mean every sub-mode.
 9. FT8 also reads `contest` for its message filter (`/R`, `TU; `, §2.6), with or without `ap_hint`.
 10. **Differs from WSJT-X** (#704): upstream reads FST4 / FST4W `emedelay` (`fst4_decode.f90:889-892`), and bounds FST4's noise-blanker sweep with `ntol` (`fst4_decode.f90:318-319`; here `Fst4Extras::noise_blanker`'s `Sweep { ftol_hz }`); the port reads none of them. FST4's `contest` is the other way round: the port applies the contest's CQ token and the Fox rule, upstream's FST4 takes no `ncontest`.
 11. JT65: upstream reads `nfqso` on its VHF / single-decode paths only (`jt65_decode.f90`), which are not ported.
-12. Q65's AP passes (below): not read when `Q65Extras::ap_hint` is set, which replaces them.
+12. Q65's AP passes (below): not read when `Q65Extras::ap_hint` is set, which replaces them; nor by the `fading` metric.
 
 No decoder reads
 `station.grid`, as no upstream one reads `mygrid`. `tests/params_read.rs`
@@ -886,9 +886,15 @@ tried after the pass without AP, and `standard_qso_codewords` (or the contest
 list) for the AP-list decode. `q65_loops` takes `qso.progress`: `Calling` 1, 2;
 `Replying`, `Report` 2, 3; `RogerReport`, `Rogers` 3, then one pass for 4-6
 (it leaves the blank / `RRR` / `RR73` / `73` bits free); `Signoff` 3, 1, 2.
-The stage at the Rx frequency (`q65_dec_q012`) always tries 1, 2, as upstream
-does. The CQ pass runs with no station set. `CqOnly` keeps type 1; `Off`, Fox
-and Hound run none. Not ported: the EU VHF, Field Day and RTTY Roundup layouts
+The CQ pass runs with no station set. `CqOnly` keeps type 1; Fox and Hound run
+none. The stage at the Rx frequency (`q65_dec_q012`) sets its own context, as
+upstream does: 1 and 2 for every `progress`, contest and `ap` but `Off` (under
+`CqOnly` the averaged spectra get type 1 only). A DxCall that does not pack as a
+standard message turns off types 2 and up (`ft8apset`). With
+`Contest::GridExchange` and no Rx frequency only the AP list is decoded
+([#818](https://github.com/jl1nie/mfsk-core/issues/818)). The fading metric
+(`Q65Extras::fading`) does not run these passes. Not ported: the hashed pass of a
+nonstandard MyCall ([#819](https://github.com/jl1nie/mfsk-core/issues/819)) and the EU VHF, Field Day and RTTY Roundup layouts
 of types 2 and up, so those contests get the CQ pass in `q65_loops`.
 `Q65Extras::ap_hint` replaces the passes when set.
 

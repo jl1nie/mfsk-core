@@ -759,10 +759,10 @@ assert!(wspr.set_ap_hint(None).is_err());
 | `depth` | `ndepth & 7` | 全モード。下の表 |
 | `averaging` | `ndepth & 16` | Q65 と JT65（どちらも `SlotInput::period` が要る。JT65 のは `jt65::averaging`、`avg65`） |
 | `deep_search` | `ndepth & 32` | JT65: 既知局との相関 `hint65`（`Jt65Extras::known_calls`。MYCALL と DX 局は `station` と `qso`） |
-| `station` | `mycall`、`mygrid` | `call`: FT8・FT4・FST4（AP）、JT65（deep search）、Q65（AP リスト）。`grid`: 読むモードは無い |
+| `station` | `mycall`、`mygrid` | `call`: FT8・FT4・FST4（AP）、JT65（deep search）、Q65（AP リストとパス）。`grid`: 読むモードは無い |
 | `qso` | `hiscall`、`hisgrid`、`nQSOProgress` | コールサインは `station.call` と同じ。`progress` は FT8・FT4・FST4・Q65 |
 | `ap` | `lft8apon`、`lapcqonly` | FT8・FT4・FST4・Q65: `ApMode::{Off, CqOnly, Full}`（JT65 の AP は未移植、#703） |
-| `contest` | `ncontest` | FT8（`/R` と `TU; ` のメッセージを残す、[§2.6](#26-メッセージの受理)。コンテストの `CQ` トークン。Fox）、FT4 と FST4（`CQ` トークン）、Q65（コーラーのリスト） |
+| `contest` | `ncontest` | FT8（`/R` と `TU; ` のメッセージを残す、[§2.6](#26-メッセージの受理)。コンテストの `CQ` トークン。Fox）、FT4 と FST4（`CQ` トークン）、Q65（`CQ` トークン、コーラーのリスト） |
 | `eme_delay` | `emedelay` | FT8（報告する `dt` が 2 秒遅くなる）、Q65（探索窓の遅い側の端が +5.5 s、Q65-15 では +4.0 s に動く）。FST4 / FST4W は読まない（本家は読む、#704） |
 
 モードごとの完全な表と条件は、下の `params_read` にある。
@@ -811,7 +811,7 @@ FT8 と FT4 は `jt9` のコマンドラインの 200〜4000 Hz、FST4 は GUI �
 9. FT8 は `ap_hint` の有無にかかわらず、メッセージフィルタ（`/R`、`TU; `、§2.6）のためにも `contest` を読む。
 10. **WSJT-X と異なる**（#704）: 本家は FST4 / FST4W の `emedelay`（`fst4_decode.f90:889-892`）を読み、FST4 のノイズブランカのスイープ幅を `ntol` で決める（`fst4_decode.f90:318-319`。ここでは `Fst4Extras::noise_blanker` の `Sweep { ftol_hz }`）。この移植はどれも読まない。FST4 の `contest` は逆で、移植は contest の CQ トークンと Fox の規則を当てるが、本家の FST4 は `ncontest` を受け取らない。
 11. JT65: 本家が `nfqso` を読むのは VHF / 単一デコードの経路だけ（`jt65_decode.f90`）で、それらは未移植。
-12. Q65 の AP パス（下記）: `Q65Extras::ap_hint` を与えると読まれない（そちらで置き換わる）。
+12. Q65 の AP パス（下記）: `Q65Extras::ap_hint` を与えると読まれない（そちらで置き換わる）。`fading` 指標でも読まれない。
 
 本家の
 デコーダが `mygrid` を読まないのと同じく、`station.grid` を読むデコーダは無い。
@@ -861,8 +861,12 @@ a7 は `a7` extra である。
 **QSO 文脈の AP（Q65）。** 同じフィールドから `q65_ap.f90` のパスを作り、AP なしのパスのあとに順に試す。AP リストデコードには
 `standard_qso_codewords`（またはコンテストのリスト）を使う。`q65_loops` は `qso.progress` に従う: `Calling` は 1, 2、
 `Replying`・`Report` は 2, 3、`RogerReport`・`Rogers` は 3 のあと 4〜6 をまとめた 1 パス（空欄 / `RRR` / `RR73` / `73` の
-ビットは固定しない）、`Signoff` は 3, 1, 2。Rx 周波数の段（`q65_dec_q012`）は本家と同じく常に 1, 2。CQ のパスは自局の設定が
-なくても走る。`CqOnly` は種別 1 だけ、`Off`・Fox・Hound は走らない。未移植: EU VHF・Field Day・RTTY Roundup の種別 2 以降の
+ビットは固定しない）、`Signoff` は 3, 1, 2。CQ のパスは自局の設定がなくても走る。`CqOnly` は種別 1 だけ、Fox・Hound は走らない。
+Rx 周波数の段（`q65_dec_q012`）は本家と同じく自分で文脈を決める: `ap` が `Off` 以外なら、`progress`・コンテストによらず 1, 2
+（`CqOnly` では平均スペクトル側だけ種別 1 のみ）。標準メッセージにならない DxCall は種別 2 以降を止める（`ft8apset`）。
+`Contest::GridExchange` で Rx 周波数がないときは AP リストだけをデコードする
+（[#818](https://github.com/jl1nie/mfsk-core/issues/818)）。fading 指標（`Q65Extras::fading`）はこれらのパスを走らせない。
+未移植: 非標準 MyCall のハッシュによるパス（[#819](https://github.com/jl1nie/mfsk-core/issues/819)）と EU VHF・Field Day・RTTY Roundup の種別 2 以降の
 ビット配置（これらのコンテストでは `q65_loops` は CQ パスだけ）。`Q65Extras::ap_hint` を与えるとパスは置き換わる。
 
 **戦略拡張はファントムデコードの出どころである。** この suite が出荷した偽デコードの
