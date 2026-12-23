@@ -85,6 +85,7 @@ impl<'a> Q65Candidate<'a> {
         self.ap_hint.map(|hint| Q65Ap {
             hint,
             pileup: self.pileup,
+            blank_free: false,
         })
     }
 }

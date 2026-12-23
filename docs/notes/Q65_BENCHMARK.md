@@ -501,9 +501,9 @@ neither side decoded any of the 576 rows (b13 and b14 alike), which the table ab
 with 24 files per cell. u2 (22 of 1080 rows decoded by `jt9`) and u4 (9 of 810) sat near the floor too; their grids are raised the same way
 (u2 +4..-12 to +12..-4 dB, u4 -2..-12 to +4..-6 dB of the AWGN threshold), and both stay equal, before and after #817.
 
-**u2's condition needs the MyCall hint (2026-12-24).** On the raised grid `jt9` alone read 4 `far` D / E files, all `q2`: its AP pass
-"MyCall ? ?" (`q65_ap`, `naptypes(0,:) = 1, 2`: CQ, then MyCall). The crate's Q65 takes one `ApHint`, and u2 gave it the CQ one; with
-`call1 = MyCall` the four decode. **The crate still runs one AP hint per decode, and `Decoder<Q65*>` builds none from `station.call`** (#704).
+**u2 runs through `Decoder<Q65*>` (2026-12-24).** On the raised grid `jt9` alone read 4 `far` D / E files, all `q2`, its AP pass
+"MyCall ? ?", which a `DecodeRequest` with the CQ hint does not run. The decoder now builds `q65_ap.f90`'s passes from the station and
+QSO (#704), and u2 decodes through it: 268 files each side, the same ones.
 
 **Against `jt9` v3.3.0-beta14 (2026-12-24, u1-u5).** `jt9`'s u1-u5 rows on the 2026-12-11 corpora are identical to b13's, and the
 crate's are identical before and after the beta14 port (#816): the wider D / E blind pass changes no row here. u6 stays on b13.

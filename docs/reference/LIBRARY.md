@@ -780,7 +780,7 @@ tolerance counts as unset; `params()` shows what you set.
 | `deep_search` | `ndepth & 32` | JT65: the known-call correlation `hint65` (`Jt65Extras::known_calls`; `station` and `qso` give MYCALL and the DX station) |
 | `station` | `mycall`, `mygrid` | `call`: FT8, FT4, FST4 (AP), JT65 (deep search), Q65 (AP list); `grid`: none |
 | `qso` | `hiscall`, `hisgrid`, `nQSOProgress` | the calls: as `station.call`; `progress`: FT8, FT4, FST4 only (Q65's is not ported, #704) |
-| `ap` | `lft8apon`, `lapcqonly` | FT8, FT4, FST4, Q65: `ApMode::{Off, CqOnly, Full}` (Q65's `CqOnly` acts as `Full`, #704; JT65's AP is not ported, #703) |
+| `ap` | `lft8apon`, `lapcqonly` | FT8, FT4, FST4, Q65: `ApMode::{Off, CqOnly, Full}` (JT65's AP is not ported, #703) |
 | `contest` | `ncontest` | FT8 (keeps `/R` and `TU; ` messages, [§2.6](#26-message-acceptance); the contest's `CQ` token; Fox), FT4 and FST4 (the `CQ` token), Q65 (the callers list) |
 | `eme_delay` | `emedelay` | FT8 (reports `dt` 2 s later), Q65 (the late search edge moves to +5.5 s, +4.0 s on Q65-15); not FST4 / FST4W, where upstream reads it (#704) |
 
@@ -817,8 +817,8 @@ the set). FST4, FST4W and Q65 mean every sub-mode.
 | `station.call` | ✓⁴ | ✓⁴ | ✓⁴ | | | | ✓⁵ | ✓⁸ |
 | `station.grid` | | | | | | | | |
 | `qso.his_call`, `qso.his_grid` | ✓⁴ | ✓⁴ | ✓⁴ | | | | ✓⁵ | ✓⁸ |
-| `qso.progress` | ✓⁴ | ✓⁴ | ✓⁴ | | | | | ¹⁰ |
-| `ap` | ✓⁴ | ✓⁴ | ✓⁴ | | | | ⁶ | ✓⁸ ¹⁰ |
+| `qso.progress` | ✓⁴ | ✓⁴ | ✓⁴ | | | | | ✓¹² |
+| `ap` | ✓⁴ | ✓⁴ | ✓⁴ | | | | ⁶ | ✓⁸ ¹² |
 | `contest` | ✓⁹ | ✓⁴ | ✓⁴ ¹⁰ | | | | | ✓⁸ |
 | `eme_delay` | ✓ | | ¹⁰ | ¹⁰ | | | | ✓ |
 
@@ -829,10 +829,11 @@ the set). FST4, FST4W and Q65 mean every sub-mode.
 5. JT65: only with `deep_search` (the hint bank).
 6. JT65 reads no AP setting: WSJT-X's AP passes (`extract.f90`) are not ported (`jt65/chase.rs`, #703).
 7. WSPR searches the whole of wsprd's baseband (1500 ± 187.5 Hz). `wsprd` takes no band either: its `fmin` / `fmax` are fixed at ±110 Hz (`wsprd.c:781`), a narrowing this port applies only when `WsprExtras::freq_span_hz` is set (`wspr/decode.rs`, #697). `default_params` still sets a band for WSPR, which it ignores.
-8. Q65: `rx_freq_hz` / `tol_hz` are `nfqso` / `ntol`: the AP-list and averaged q3 decodes (`q65_decode.f90:520-533`), and `q65_dec0`'s stage at the best sync point within `ntol` of it, `q65_dec_q012` and `q65_loops` (about 1-1.8 dB on C/D/E against a scan without it), before the candidate list, which searches `band_hz` (`score_threshold` is not read: `q65_ccf_22`'s SNR 6 admits; `max_candidates` is capped at its 20); `station.call`, the QSO calls, `ap` and `contest` build the AP list only with `ap` not Off, a station call, and `rx_freq_hz` set or `Contest::GridExchange` (the only contest that changes anything).
+8. Q65: `rx_freq_hz` / `tol_hz` are `nfqso` / `ntol`: the AP-list and averaged q3 decodes (`q65_decode.f90:520-533`), and `q65_dec0`'s stage at the best sync point within `ntol` of it, `q65_dec_q012` and `q65_loops` (about 1-1.8 dB on C/D/E against a scan without it), before the candidate list, which searches `band_hz` (`score_threshold` is not read: `q65_ccf_22`'s SNR 6 admits; `max_candidates` is capped at its 20); `station.call`, the QSO calls, `ap` and `contest` build the AP list only with `ap` not Off, a station call, and `rx_freq_hz` set or `Contest::GridExchange` (the only contest that changes the list).
 9. FT8 also reads `contest` for its message filter (`/R`, `TU; `, §2.6), with or without `ap_hint`.
-10. **Differs from WSJT-X** (#704): upstream reads FST4 / FST4W `emedelay` (`fst4_decode.f90:889-892`), Q65 `nQSOprogress` and `lapcqonly` (`q65_decode.f90:212,235,242`; here `CqOnly` acts as `Full`), and bounds FST4's noise-blanker sweep with `ntol` (`fst4_decode.f90:318-319`; here `Fst4Extras::noise_blanker`'s `Sweep { ftol_hz }`); the port reads none of them. FST4's `contest` is the other way round: the port applies the contest's CQ token and the Fox rule, upstream's FST4 takes no `ncontest`.
+10. **Differs from WSJT-X** (#704): upstream reads FST4 / FST4W `emedelay` (`fst4_decode.f90:889-892`), and bounds FST4's noise-blanker sweep with `ntol` (`fst4_decode.f90:318-319`; here `Fst4Extras::noise_blanker`'s `Sweep { ftol_hz }`); the port reads none of them. FST4's `contest` is the other way round: the port applies the contest's CQ token and the Fox rule, upstream's FST4 takes no `ncontest`.
 11. JT65: upstream reads `nfqso` on its VHF / single-decode paths only (`jt65_decode.f90`), which are not ported.
+12. Q65's AP passes (below): not read when `Q65Extras::ap_hint` is set, which replaces them.
 
 No decoder reads
 `station.grid`, as no upstream one reads `mygrid`. `tests/params_read.rs`
@@ -878,11 +879,18 @@ Tx frequency. `ApMode::CqOnly` keeps type 1, `Off` none; FT4 and FST4 run no
 AP at `Fast`; Fox (and FT4's Hound) run none. The blind `CQ` uses the
 contest's token (`CQ TEST`, `CQ FD`, `CQ RU`). Hound's "below 950 Hz only"
 is not applied. The free-form `ap_hint` extra ([§2.5](#25-extras-and-the-protocols-outside-decoder))
-**replaces** this derivation when set. Q65 derives its codeword list from the
-same fields instead (`standard_qso_codewords`, or the contest list), used as
-the q3 list when `rx_freq_hz` is set. FT8's a8 runs when the hint holds
-MyCall, DxCall and the partner's grid with an Rx frequency; a7 is the `a7`
-extra.
+**replaces** this derivation when set.
+
+**QSO-context AP (Q65).** The same fields drive `q65_ap.f90`'s passes, each
+tried after the pass without AP, and `standard_qso_codewords` (or the contest
+list) for the AP-list decode. `q65_loops` takes `qso.progress`: `Calling` 1, 2;
+`Replying`, `Report` 2, 3; `RogerReport`, `Rogers` 3, then one pass for 4-6
+(it leaves the blank / `RRR` / `RR73` / `73` bits free); `Signoff` 3, 1, 2.
+The stage at the Rx frequency (`q65_dec_q012`) always tries 1, 2, as upstream
+does. The CQ pass runs with no station set. `CqOnly` keeps type 1; `Off`, Fox
+and Hound run none. Not ported: the EU VHF, Field Day and RTTY Roundup layouts
+of types 2 and up, so those contests get the CQ pass in `q65_loops`.
+`Q65Extras::ap_hint` replaces the passes when set.
 
 **The strategy extensions are where phantom decodes come from.** Both
 false-decode bugs this suite has shipped were in subtraction paths
@@ -1386,7 +1394,7 @@ richest extras (`Q65Extras`):
 | field | default | effect |
 |---|---|---|
 | `search` | — | `SearchTuning`, as above |
-| `ap_hint` | none | free-form hint, as for the frame family. **Each candidate is tried without AP first**, then with the hint, as `q65_decode.f90`'s `ipass` loop does, so one hinted scan returns what a plain scan and a hinted scan returned between them (`Q65Result::ap` says which carried a decode; since #555) |
+| `ap_hint` | none | free-form hint, as for the frame family, in place of the QSO-context passes (§2.2). **Each candidate is tried without AP first**, then with the hint, as `q65_decode.f90`'s `ipass` loop does, so one hinted scan returns what a plain scan and a hinted scan returned between them (`Q65Result::ap` says which carried a decode; since #555) |
 | `ap_list` | empty | candidate codewords (`Vec<[i32; 63]>`) for the AP-list decode, in place of the list the decoder builds from `station` and `qso` |
 | `callers` | none | `Q65Callers`, the contest stations heard (`q65_hist2`); with `Contest::GridExchange` they join the list |
 | `pileup` | `false` | Q65 Pileup (WSJT-X 3.2): a Pileup station sets the spare 78th payload bit to say it copied its correspondent's last transmission. `Q65Result::copied_last_tx` reports it (WSJT-X marks the line `#`), and `encode_channel_symbols_flagged` / `synthesize_standard_flagged_for` send it. With `pileup` an `ap_hint` naming both callsigns leaves the bit free instead of locking it to 0, so a flagged reply still matches; the `ap_list` templates carry the bit clear, as `q65_set_list.f90` builds them |

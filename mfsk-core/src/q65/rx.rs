@@ -652,6 +652,31 @@ pub(super) fn snr_db_wide<P: ModulationParams>(
 pub(crate) struct Q65Ap<'a> {
     pub(crate) hint: &'a ApHint,
     pub(crate) pileup: bool,
+    /// `q65_ap.f90` iaptypes 4-6: `apmask(72:74)=0`, so one pass reads any of blank / RRR / RR73 / 73.
+    pub(crate) blank_free: bool,
+}
+
+/// The a-priori passes of a scan, each tried after the pass without AP, in order.
+///
+/// Upstream builds two lists: `q65_dec_q012` runs with `nQSOProgress = 0` set in place (`q65.f90`, "TEMPORARY"), at the Rx
+/// frequency's sync point; `q65_loops` takes the QSO's own `nQSOProgress` and `lapcqonly` (`q65_decode.f90`).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Q65Passes<'a> {
+    pub(crate) q012: &'a [Q65Ap<'a>],
+    pub(crate) loops: &'a [Q65Ap<'a>],
+}
+
+/// `None` (no AP), then every pass that locks something.
+fn hypotheses<'a>(passes: &'a [Q65Ap<'a>]) -> Vec<Option<Q65Ap<'a>>> {
+    core::iter::once(None)
+        .chain(
+            passes
+                .iter()
+                .copied()
+                .filter(|&p| ap_used(Some(p)))
+                .map(Some),
+        )
+        .collect()
 }
 
 /// QRA BP + CRC over `intrinsics`, biased by `ap_hint` when it carries
@@ -678,7 +703,14 @@ pub(super) fn bp_decode(
 ) -> Result<u32, crate::fec::qra::Q65DecodeError> {
     match ap_hint {
         Some(ap) if ap.hint.has_info() => {
-            let (mask, syms) = ap_hint_to_q65_mask_for(ap.hint, ap.pileup);
+            let (mut mask, mut syms) = ap_hint_to_q65_mask_for(ap.hint, ap.pileup);
+            if ap.blank_free {
+                // Message bits 71..=73 (0-based): the last bit of symbol 11, the first two of symbol 12.
+                for (word, keep) in [(11, !0b00_0001), (12, !0b11_0000)] {
+                    mask[word] &= keep;
+                    syms[word] &= keep;
+                }
+            }
             codec.decode_with_ap(intrinsics, info_syms, maxiters, &mask, &syms)
         }
         _ => codec.decode(intrinsics, info_syms, maxiters),
@@ -949,7 +981,7 @@ pub(crate) fn decode_at_fading_for<P: ModulationParams>(
 }
 
 /// Scan an audio buffer for Q65 frames in sub-mode `P` using the
-/// fast-fading metric. Mirrors [`decode_scan_for`] but routes each
+/// fast-fading metric. Mirrors [`decode_scan_with_passes_for`] but routes each
 /// candidate through [`decode_at_fading_for`] with the supplied
 /// spread parameters.
 #[allow(clippy::too_many_arguments)]
@@ -1063,7 +1095,7 @@ pub(crate) fn decode_at_with_ap_list_for<P: ModulationParams>(
 
 /// Scan an audio buffer for Q65 frames in sub-mode `P` using
 /// AP-list decoding on every coarse-search candidate. Mirrors
-/// [`decode_scan_for`] but routes each candidate through
+/// [`decode_scan_with_passes_for`] but routes each candidate through
 /// [`decode_at_with_ap_list_for`].
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn decode_scan_with_ap_list_for<P: ModulationParams>(
@@ -1271,40 +1303,7 @@ impl ScanRow for Q65Result {
     }
 }
 
-/// Scan an audio buffer for Q65 frames in sub-mode `P` within the
-/// search window: runs [`super::search::coarse_search_for`] and tries
-/// [`decode_at_for`] on each candidate in score order, collapsing
-/// duplicate decodes (same message, frequency within
-/// [`dedup_freq_tol_hz`], start sample within ±1 symbol).
-pub(crate) fn decode_scan_for<P: ModulationParams + FrameLayout>(
-    audio: &[f32],
-    sample_rate: u32,
-    nominal_start_sample: usize,
-    params: &super::search::SearchParams,
-    depth: GridDepth,
-    opts: &super::dec0::ScanOptions<'_>,
-    drift: Option<MaxDrift>,
-    on_result: Option<&(dyn Fn(&Q65Result) + Sync)>,
-    ctx: &DecodeContext,
-    gate: &crate::engine::pipeline::BudgetGate<'_>,
-) -> Vec<Q65Result> {
-    decode_scan_inner::<P>(
-        audio,
-        sample_rate,
-        nominal_start_sample,
-        params,
-        depth,
-        opts,
-        None,
-        drift,
-        on_result,
-        ctx,
-        gate,
-        None,
-    )
-}
-
-/// AP-hint variant of [`decode_scan_for`]. Same coarse search; each
+/// AP-hint variant of [`decode_scan_with_passes_for`]. Same coarse search; each
 /// candidate is decoded with the AP hint applied, which lifts the
 /// effective decode threshold by 2–4 dB on Q65-30A and is essential
 /// for EME on 6 m and above.
@@ -1329,7 +1328,45 @@ pub(crate) fn decode_scan_with_ap_for<P: ModulationParams + FrameLayout>(
         params,
         depth,
         opts,
-        Some(ap_hint),
+        Q65Passes {
+            q012: &[ap_hint],
+            loops: &[ap_hint],
+        },
+        drift,
+        on_result,
+        ctx,
+        gate,
+        None,
+    )
+}
+
+/// Scan an audio buffer for Q65 frames in sub-mode `P` within the
+/// search window: runs [`super::search::coarse_search_for`] and tries
+/// [`decode_at_for`] on each candidate in score order, collapsing
+/// duplicate decodes (same message, frequency within
+/// [`dedup_freq_tol_hz`], start sample within ±1 symbol).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn decode_scan_with_passes_for<P: ModulationParams + FrameLayout>(
+    audio: &[f32],
+    sample_rate: u32,
+    nominal_start_sample: usize,
+    params: &super::search::SearchParams,
+    depth: GridDepth,
+    opts: &super::dec0::ScanOptions<'_>,
+    passes: Q65Passes<'_>,
+    drift: Option<MaxDrift>,
+    on_result: Option<&(dyn Fn(&Q65Result) + Sync)>,
+    ctx: &DecodeContext,
+    gate: &crate::engine::pipeline::BudgetGate<'_>,
+) -> Vec<Q65Result> {
+    decode_scan_inner::<P>(
+        audio,
+        sample_rate,
+        nominal_start_sample,
+        params,
+        depth,
+        opts,
+        passes,
         drift,
         on_result,
         ctx,
@@ -1346,7 +1383,7 @@ fn decode_scan_inner<P: ModulationParams + FrameLayout>(
     params: &super::search::SearchParams,
     depth: GridDepth,
     opts: &super::dec0::ScanOptions<'_>,
-    ap_hint: Option<Q65Ap<'_>>,
+    passes: Q65Passes<'_>,
     drift: Option<MaxDrift>,
     on_result: Option<&(dyn Fn(&Q65Result) + Sync)>,
     ctx: &DecodeContext,
@@ -1368,7 +1405,7 @@ fn decode_scan_inner<P: ModulationParams + FrameLayout>(
             c.start_sample,
             c.freq_hz,
             depth,
-            ap_hint,
+            passes.loops,
             chirp,
             ctx,
         )
@@ -1402,7 +1439,9 @@ fn decode_scan_inner<P: ModulationParams + FrameLayout>(
         gate,
         &pre,
         avg,
-        |s3, start, f0| decode_q012::<P>(s3, audio, sample_rate, start, f0, depth, ap_hint, ctx),
+        |s3, start, f0| {
+            decode_q012::<P>(s3, audio, sample_rate, start, f0, depth, passes.q012, ctx)
+        },
         loops,
     )
 }
@@ -1419,7 +1458,7 @@ fn decode_q012<P: ModulationParams>(
     start_sample: usize,
     base_freq_hz: f32,
     depth: GridDepth,
-    ap_hint: Option<Q65Ap<'_>>,
+    passes: &[Q65Ap<'_>],
     ctx: &DecodeContext,
 ) -> Option<Q65Result> {
     let baud = 1.0 / P::SYMBOL_DT;
@@ -1434,13 +1473,8 @@ fn decode_q012<P: ModulationParams>(
     let mut info_syms = [0_i32; 13];
     let mut intrinsics = vec![0.0_f32; 64 * 63];
     let es_no = default_es_no_metric();
-    let hyp_storage = [None, ap_hint];
-    let hyps: &[Option<Q65Ap<'_>>] = if ap_used(ap_hint) {
-        &hyp_storage
-    } else {
-        &hyp_storage[1..]
-    };
-    for &hyp in hyps {
+    let hyps = hypotheses(passes);
+    for &hyp in &hyps {
         // `do ibw=ibwa,q65_last_primary_trial(iaptype)` (`q65_dec_q012`, v3.3.0-beta14).
         for ibw in ibwa..=last_primary_trial(submode, hyp.is_none(), ibwb) {
             let b90_ts = likelihood_width(submode, ibw) / baud;
@@ -1611,7 +1645,7 @@ fn decode_at_grid_for<P: ModulationParams>(
     start_sample: usize,
     base_freq_hz: f32,
     depth: GridDepth,
-    ap_hint: Option<Q65Ap<'_>>,
+    ap_passes: &[Q65Ap<'_>],
     chirp: Option<Chirp>,
     ctx: &DecodeContext,
 ) -> Option<Q65Result> {
@@ -1643,17 +1677,12 @@ fn decode_at_grid_for<P: ModulationParams>(
     // it: `q65_dec_q012`'s (`q65.f90:365`) and `q65_decode.f90:237,406`'s `do ipass=0,npasses`
     // loops, `apmask=0` at `ipass=0` (#555). Before, a hinted scan tried
     // the hint alone, so a caller wanting both ran two scans.
-    let hyp_storage = [None, ap_hint];
-    let hyps: &[Option<Q65Ap<'_>>] = if ap_used(ap_hint) {
-        &hyp_storage
-    } else {
-        &hyp_storage[1..]
-    };
+    let hyps = hypotheses(ap_passes);
     let cells_n = (idfmax * idtmax) as usize;
     for &chirp in passes {
         // Each cell's spectra once per pass, shared by the hypotheses.
         let mut cache: Vec<Option<Option<Vec<f32>>>> = vec![None; cells_n];
-        for &hyp in hyps {
+        for &hyp in &hyps {
             for idf in 1..=idfmax {
                 let ndf = zigzag_offset(idf);
                 let freq_shift = base_freq_hz + 0.5 * baud * ndf as f32;
@@ -2027,7 +2056,7 @@ pub(crate) struct MultiPeriod {
 pub(crate) struct AvgOptions<'a> {
     pub(crate) scan: super::dec0::ScanOptions<'a>,
     pub(crate) depth: GridDepth,
-    pub(crate) ap_hint: Option<Q65Ap<'a>>,
+    pub(crate) passes: Q65Passes<'a>,
     /// DIVERGENCE: Stage B, the AP-list decode on averaged narrow energies (not in `q65_decode.f90`).
     pub(crate) averaged_ap_list: bool,
     /// DIVERGENCE: the fast-fading {3, 8, 15} x {Gaussian, Lorentzian} and plain BP over averaged narrow energies
@@ -2040,7 +2069,7 @@ impl Default for AvgOptions<'_> {
         Self {
             scan: super::dec0::ScanOptions::default(),
             depth: GridDepth::Fast,
-            ap_hint: None,
+            passes: Q65Passes::default(),
             averaged_ap_list: false,
             averaging_ladder: false,
         }
@@ -2155,7 +2184,7 @@ impl MultiPeriod {
                     params,
                     opts.depth,
                     scan_opts,
-                    opts.ap_hint,
+                    opts.passes,
                     None,
                     None,
                     ctx,
@@ -2388,7 +2417,7 @@ impl MultiPeriod {
 /// at any stage), deduped by `(message, ±4 Hz freq)` so a stable QSO
 /// call only counts once. Single-period decodes are *not* re-run
 /// inside this function — callers who want them should call
-/// [`decode_scan_for`] / [`decode_scan_fading_for`] separately.
+/// [`decode_scan_with_passes_for`] / [`decode_scan_fading_for`] separately.
 ///
 /// Empty `audio_slots` returns an empty Vec.
 #[allow(clippy::too_many_arguments)]

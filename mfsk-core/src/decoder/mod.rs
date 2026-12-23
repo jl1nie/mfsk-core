@@ -963,8 +963,8 @@ pub fn default_params(mode: Mode) -> DecodeParams {
 /// | `station.call` | ✓⁴ | ✓⁴ | ✓⁴ | | | | ✓⁵ | ✓⁸ |
 /// | `station.grid` | | | | | | | | |
 /// | `qso.his_call`, `qso.his_grid` | ✓⁴ | ✓⁴ | ✓⁴ | | | | ✓⁵ | ✓⁸ |
-/// | `qso.progress` | ✓⁴ | ✓⁴ | ✓⁴ | | | | | ¹⁰ |
-/// | `ap` | ✓⁴ | ✓⁴ | ✓⁴ | | | | ⁶ | ✓⁸ ¹⁰ |
+/// | `qso.progress` | ✓⁴ | ✓⁴ | ✓⁴ | | | | | ✓¹² |
+/// | `ap` | ✓⁴ | ✓⁴ | ✓⁴ | | | | ⁶ | ✓⁸ ¹² |
 /// | `contest` | ✓⁹ | ✓⁴ | ✓⁴ ¹⁰ | | | | | ✓⁸ |
 /// | `eme_delay` | ✓ | | ¹⁰ | ¹⁰ | | | | ✓ |
 ///
@@ -989,17 +989,17 @@ pub fn default_params(mode: Mode) -> DecodeParams {
 ///    `band_hz` (`score_threshold` is not read: `q65_ccf_22`'s SNR 6 admits; `max_candidates` is capped at its 20);
 ///    `station.call`, the QSO calls,
 ///    `ap` and `contest` build the AP list only with `ap` not Off, a station call, and `rx_freq_hz`
-///    set or `Contest::GridExchange` (the only contest that changes anything).
+///    set or `Contest::GridExchange` (the only contest that changes the list).
 /// 9. FT8 also reads `contest` for its message filter (`/R`, `TU; `, §2.6), with or without
 ///    `ap_hint`.
 /// 10. **Differs from WSJT-X** (#704): upstream reads FST4 / FST4W `emedelay`
-///     (`fst4_decode.f90:889-892`), Q65 `nQSOprogress` and `lapcqonly` (`q65_decode.f90:212,235,242`;
-///     here `CqOnly` acts as `Full`), and bounds FST4's noise-blanker sweep with `ntol`
+///     (`fst4_decode.f90:889-892`), and bounds FST4's noise-blanker sweep with `ntol`
 ///     (`fst4_decode.f90:318-319`; here `Fst4Extras::noise_blanker`'s `Sweep { ftol_hz }`); the port
 ///     reads none of them. FST4's `contest` is the other way round: the port applies the contest's CQ
 ///     token and the Fox rule, upstream's FST4 takes no `ncontest`.
 /// 11. JT65: upstream reads `nfqso` on its VHF / single-decode paths only (`jt65_decode.f90`),
 ///     which are not ported.
+/// 12. Q65's AP passes (`q65_ap.f90`): not read when `Q65Extras::ap_hint` is set, which replaces them.
 ///
 /// `station.grid` is in no set: no upstream decoder reads `mygrid` either
 /// (WSJT-X uses it for the Fox azimuth, `decoder.f90:523`). FT4 and FST4 take
@@ -1074,6 +1074,7 @@ pub fn params_read(mode: Mode) -> ParamFields {
             StationCall,
             QsoHisCall,
             QsoHisGrid,
+            QsoProgress,
             Ap,
             Contest,
             EmeDelay,

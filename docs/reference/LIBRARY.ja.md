@@ -760,8 +760,8 @@ assert!(wspr.set_ap_hint(None).is_err());
 | `averaging` | `ndepth & 16` | Q65 と JT65（どちらも `SlotInput::period` が要る。JT65 のは `jt65::averaging`、`avg65`） |
 | `deep_search` | `ndepth & 32` | JT65: 既知局との相関 `hint65`（`Jt65Extras::known_calls`。MYCALL と DX 局は `station` と `qso`） |
 | `station` | `mycall`、`mygrid` | `call`: FT8・FT4・FST4（AP）、JT65（deep search）、Q65（AP リスト）。`grid`: 読むモードは無い |
-| `qso` | `hiscall`、`hisgrid`、`nQSOProgress` | コールサインは `station.call` と同じ。`progress` は FT8・FT4・FST4 だけ（Q65 のものは未移植、#704） |
-| `ap` | `lft8apon`、`lapcqonly` | FT8・FT4・FST4・Q65: `ApMode::{Off, CqOnly, Full}`（Q65 の `CqOnly` は `Full` と同じに働く、#704。JT65 の AP は未移植、#703） |
+| `qso` | `hiscall`、`hisgrid`、`nQSOProgress` | コールサインは `station.call` と同じ。`progress` は FT8・FT4・FST4・Q65 |
+| `ap` | `lft8apon`、`lapcqonly` | FT8・FT4・FST4・Q65: `ApMode::{Off, CqOnly, Full}`（JT65 の AP は未移植、#703） |
 | `contest` | `ncontest` | FT8（`/R` と `TU; ` のメッセージを残す、[§2.6](#26-メッセージの受理)。コンテストの `CQ` トークン。Fox）、FT4 と FST4（`CQ` トークン）、Q65（コーラーのリスト） |
 | `eme_delay` | `emedelay` | FT8（報告する `dt` が 2 秒遅くなる）、Q65（探索窓の遅い側の端が +5.5 s、Q65-15 では +4.0 s に動く）。FST4 / FST4W は読まない（本家は読む、#704） |
 
@@ -795,8 +795,8 @@ FT8 と FT4 は `jt9` のコマンドラインの 200〜4000 Hz、FST4 は GUI �
 | `station.call` | ✓⁴ | ✓⁴ | ✓⁴ | | | | ✓⁵ | ✓⁸ |
 | `station.grid` | | | | | | | | |
 | `qso.his_call`, `qso.his_grid` | ✓⁴ | ✓⁴ | ✓⁴ | | | | ✓⁵ | ✓⁸ |
-| `qso.progress` | ✓⁴ | ✓⁴ | ✓⁴ | | | | | ¹⁰ |
-| `ap` | ✓⁴ | ✓⁴ | ✓⁴ | | | | ⁶ | ✓⁸ ¹⁰ |
+| `qso.progress` | ✓⁴ | ✓⁴ | ✓⁴ | | | | | ✓¹² |
+| `ap` | ✓⁴ | ✓⁴ | ✓⁴ | | | | ⁶ | ✓⁸ ¹² |
 | `contest` | ✓⁹ | ✓⁴ | ✓⁴ ¹⁰ | | | | | ✓⁸ |
 | `eme_delay` | ✓ | | ¹⁰ | ¹⁰ | | | | ✓ |
 
@@ -807,10 +807,11 @@ FT8 と FT4 は `jt9` のコマンドラインの 200〜4000 Hz、FST4 は GUI �
 5. JT65: `deep_search` のときだけ（ヒントバンク）。
 6. JT65 は AP の設定を読まない: WSJT-X の AP パス（`extract.f90`）は未移植（`jt65/chase.rs`、#703）。
 7. WSPR は wsprd のベースバンド全体（1500 ± 187.5 Hz）を探す。`wsprd` も帯域を受け取らない: `fmin` / `fmax` は ±110 Hz の固定値で（`wsprd.c:781`）、この移植はその絞り込みを `WsprExtras::freq_span_hz` を設定したときだけ行う（`wspr/decode.rs`、#697）。`default_params` は WSPR にも帯域を設定するが、WSPR はそれを無視する。
-8. Q65: `rx_freq_hz` / `tol_hz` は `nfqso` / `ntol` で、AP リストと平均化 q3 デコード（`q65_decode.f90:520-533`）と、`ntol` 以内の最良の同期点での `q65_dec0` の段（`q65_dec_q012` と `q65_loops`。C/D/E で、これのないスキャンに対し約 1〜1.8 dB）の位置を決める。そのあとの候補リストが `band_hz` を探す（`score_threshold` は読まない: 採否は `q65_ccf_22` の SNR 6。`max_candidates` は 20 が上限）。`station.call`・QSO のコールサイン・`ap`・`contest` が AP リストを組み立てるのは、`ap` が Off でなく、自局のコールサインがあり、`rx_freq_hz` が設定されているか `Contest::GridExchange` のとき（何かを変える contest はそれだけ）。
+8. Q65: `rx_freq_hz` / `tol_hz` は `nfqso` / `ntol` で、AP リストと平均化 q3 デコード（`q65_decode.f90:520-533`）と、`ntol` 以内の最良の同期点での `q65_dec0` の段（`q65_dec_q012` と `q65_loops`。C/D/E で、これのないスキャンに対し約 1〜1.8 dB）の位置を決める。そのあとの候補リストが `band_hz` を探す（`score_threshold` は読まない: 採否は `q65_ccf_22` の SNR 6。`max_candidates` は 20 が上限）。`station.call`・QSO のコールサイン・`ap`・`contest` が AP リストを組み立てるのは、`ap` が Off でなく、自局のコールサインがあり、`rx_freq_hz` が設定されているか `Contest::GridExchange` のとき（リストを変える contest はそれだけ）。
 9. FT8 は `ap_hint` の有無にかかわらず、メッセージフィルタ（`/R`、`TU; `、§2.6）のためにも `contest` を読む。
-10. **WSJT-X と異なる**（#704）: 本家は FST4 / FST4W の `emedelay`（`fst4_decode.f90:889-892`）、Q65 の `nQSOprogress` と `lapcqonly`（`q65_decode.f90:212,235,242`。ここでは `CqOnly` は `Full` と同じに働く）を読み、FST4 のノイズブランカのスイープ幅を `ntol` で決める（`fst4_decode.f90:318-319`。ここでは `Fst4Extras::noise_blanker` の `Sweep { ftol_hz }`）。この移植はどれも読まない。FST4 の `contest` は逆で、移植は contest の CQ トークンと Fox の規則を当てるが、本家の FST4 は `ncontest` を受け取らない。
+10. **WSJT-X と異なる**（#704）: 本家は FST4 / FST4W の `emedelay`（`fst4_decode.f90:889-892`）を読み、FST4 のノイズブランカのスイープ幅を `ntol` で決める（`fst4_decode.f90:318-319`。ここでは `Fst4Extras::noise_blanker` の `Sweep { ftol_hz }`）。この移植はどれも読まない。FST4 の `contest` は逆で、移植は contest の CQ トークンと Fox の規則を当てるが、本家の FST4 は `ncontest` を受け取らない。
 11. JT65: 本家が `nfqso` を読むのは VHF / 単一デコードの経路だけ（`jt65_decode.f90`）で、それらは未移植。
+12. Q65 の AP パス（下記）: `Q65Extras::ap_hint` を与えると読まれない（そちらで置き換わる）。
 
 本家の
 デコーダが `mygrid` を読まないのと同じく、`station.grid` を読むデコーダは無い。
@@ -854,10 +855,15 @@ extra で設定したものは除く（[§2.5](#25-extras-と-decoder-の外に�
 も走らせない。盲目の `CQ` はコンテストのトークン（`CQ TEST`、`CQ FD`、`CQ RU`）を使う。
 Hound の「950 Hz 未満のみ」は適用していない。自由形式の `ap_hint` extra
 （[§2.5](#25-extras-と-decoder-の外にあるプロトコル)）は、設定されるとこの導出を**置き換える**。
-Q65 は同じフィールドから代わりにコードワードのリストを導く（`standard_qso_codewords`、
-またはコンテスト用のリスト）。`rx_freq_hz` が設定されていれば、それが q3 リストとして使われる。
 FT8 の a8 は、ヒントが MyCall、DxCall、相手のグリッドを持ち、Rx 周波数があるときに走る。
 a7 は `a7` extra である。
+
+**QSO 文脈の AP（Q65）。** 同じフィールドから `q65_ap.f90` のパスを作り、AP なしのパスのあとに順に試す。AP リストデコードには
+`standard_qso_codewords`（またはコンテストのリスト）を使う。`q65_loops` は `qso.progress` に従う: `Calling` は 1, 2、
+`Replying`・`Report` は 2, 3、`RogerReport`・`Rogers` は 3 のあと 4〜6 をまとめた 1 パス（空欄 / `RRR` / `RR73` / `73` の
+ビットは固定しない）、`Signoff` は 3, 1, 2。Rx 周波数の段（`q65_dec_q012`）は本家と同じく常に 1, 2。CQ のパスは自局の設定が
+なくても走る。`CqOnly` は種別 1 だけ、`Off`・Fox・Hound は走らない。未移植: EU VHF・Field Day・RTTY Roundup の種別 2 以降の
+ビット配置（これらのコンテストでは `q65_loops` は CQ パスだけ）。`Q65Extras::ap_hint` を与えるとパスは置き換わる。
 
 **戦略拡張はファントムデコードの出どころである。** この suite が出荷した偽デコードの
 バグ2件はどちらも減算経路にあった（#243 は `__staged_sic`、#253 は `.sic_early()`）。
@@ -1307,7 +1313,7 @@ extras（`Q65Extras`）を持つ:
 | フィールド | 既定 | 効果 |
 |---|---|---|
 | `search` | — | 上と同じ `SearchTuning` |
-| `ap_hint` | なし | フレーム系と同じ自由形式ヒント。**各候補をまず AP なしで試し**、次にヒント付きで試す。`q65_decode.f90` の `ipass` ループと同じ順で、1 回のヒント付き走査が、plain 走査とヒント付き走査を合わせた結果を返す（`Q65Result::ap` がどちらでデコードしたかを示す。#555 以降） |
+| `ap_hint` | なし | フレーム系と同じ自由形式のヒントで、QSO 文脈のパス（§2.2）を置き換える。**各候補をまず AP なしで試し**、次にヒント付きで試す。`q65_decode.f90` の `ipass` ループと同じ順で、1 回のヒント付き走査が、plain 走査とヒント付き走査を合わせた結果を返す（`Q65Result::ap` がどちらでデコードしたかを示す。#555 以降） |
 | `ap_list` | 空 | AP リスト復号のための候補コードワード（`Vec<[i32; 63]>`）。`station` と `qso` からデコーダが作るリストの代わりになる |
 | `callers` | なし | `Q65Callers`、聞こえたコンテスト局（`q65_hist2`）。`Contest::GridExchange` のときリストに加わる |
 | `pileup` | `false` | Q65 Pileup（WSJT-X 3.2）: Pileup モードの局は、相手の直前の送信を受信できたことを予備の 78 ビット目で知らせる。`Q65Result::copied_last_tx` がそれを報告し（WSJT-X は行に `#` を付ける）、`encode_channel_symbols_flagged` / `synthesize_standard_flagged_for` で送れる。`pileup` を有効にすると、両方の呼出符号を指定した `ap_hint` がこのビットを 0 に固定せず自由にするので、フラグ付きの応答にも一致する。`ap_list` のテンプレートは `q65_set_list.f90` と同じくビットを立てない |
