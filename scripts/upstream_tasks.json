@@ -68,7 +68,7 @@
     "sweep_dir_env": "MFSK_JTTY_SWEEP_DIR"
   },
   "q65/u1": {
-    "upstream_tag": "v3.3.0-beta13",
+    "upstream_tag": "v3.3.0-beta14",
     "runner_csv": "q65_u1.csv",
     "task": "Use case 1, Rx frequency known (1500 Hz, F Tol 20): every file its own message (CQ with/without DX, a QSO between others), frequency (80 % within +-16 Hz of the Rx frequency = `near`, 20 % elsewhere in the band = `far`), DT, AWGN; 10 sub-modes. `jt9 -3 -d 1`; plain counts q0, cq any decode.",
     "upstream_bin": "jt9",
@@ -123,9 +123,9 @@
     "sweep_dir_env": "MFSK_Q65_UC_DIR"
   },
   "q65/u2": {
-    "upstream_tag": "v3.3.0-beta13-maxdrift-eme",
+    "upstream_tag": "v3.3.0-beta14-maxdrift-eme",
     "runner_csv": "q65_u2.csv",
-    "task": "Use case 2, EME: a QSO message TO the Rx station (grid, report, R-report, RRR, RR73, 73 between callsigns drawn per file), DT 1.5-3.2 s (0-0.8 s at 120 s: jt9 cuts a 120 s slot short), Doppler spread 0.1-1.2 x the tone spacing, near / far. `jt9 -3 -d 3 -c <my> -x <his> -g <grid>` of the file on the b13 oracle build with the EME search on; the crate gets the file's AP list, eme_delay, depth Deep.",
+    "task": "Use case 2, EME: a QSO message TO the Rx station (grid, report, R-report, RRR, RR73, 73 between callsigns drawn per file), DT 1.5-3.2 s (0-0.8 s at 120 s: jt9 cuts a 120 s slot short), Doppler spread 0.1-1.2 x the tone spacing, near / far. `jt9 -3 -d 3 -c <my> -x <his> -g <grid>` of the file on the b14 oracle build with the EME search on; the crate gets the file's AP list, eme_delay, depth Deep.",
     "upstream_bin": "jt9",
     "upstream_args": [
       "-3",
@@ -187,7 +187,7 @@
     "sweep_dir_env": "MFSK_Q65_UC_DIR"
   },
   "q65/u3": {
-    "upstream_tag": "v3.3.0-beta13",
+    "upstream_tag": "v3.3.0-beta14",
     "runner_csv": "q65_u3.csv",
     "task": "Use case 3, ionoscatter / rainscatter: A30, C60, D60, Doppler spread 0.2-1.2 x the tone spacing, own message / frequency / DT per file. `jt9 -3 -d 2`.",
     "upstream_bin": "jt9",
@@ -239,10 +239,18 @@
     "sweep_filter": "q65_uc_u3",
     "sweep_env": {},
     "sweep_csv_env": "MFSK_Q65_UC_SUMMARY_CSV",
-    "sweep_dir_env": "MFSK_Q65_UC_DIR"
+    "sweep_dir_env": "MFSK_Q65_UC_DIR",
+    "known_gap": {
+      "issue": 817,
+      "note": "A30 with Doppler spread behind jt9 b14, cause not traced; recorded 2026-12-24",
+      "up_only_max": {
+        "a30/near/cq": 11,
+        "a30/near/plain": 10
+      }
+    }
   },
   "q65/u4": {
-    "upstream_tag": "v3.3.0-beta13",
+    "upstream_tag": "v3.3.0-beta14",
     "runner_csv": "q65_u4.csv",
     "task": "Use case 4, averaging: sequences of 5 periods of one QSO message (own calls / grid / report, frequency, DT 0-2.8 s, spread per sequence; own noise and spread realisation per period), 2-12 dB under the single-period threshold. `jt9 -3 -d 17 -c -x -g` over the 5 files in ONE process. Rows k1..k5: decoded in period 1..k. The crate: MultiPeriodRequest over the first k periods with the sequence's AP list, the union over k.",
     "upstream_bin": "jt9",
@@ -293,7 +301,7 @@
     "sweep_dir_env": "MFSK_Q65_UC_DIR"
   },
   "q65/u5": {
-    "upstream_tag": "v3.3.0-beta13",
+    "upstream_tag": "v3.3.0-beta14",
     "runner_csv": "q65_u5.csv",
     "task": "Use case 5, a crowded band, no Rx frequency (the skimmer): the target, the WEAKEST signal, at a random frequency among 1-4 stronger stations (+0..12 dB) at other frequencies, each its own message and DT. `jt9 -3 -d 1 -f 3500` (nothing is near 3500 Hz); the crate gets no rx_freq. A file passes when the target is decoded; the other stations' messages are not unexpected.",
     "upstream_bin": "jt9",

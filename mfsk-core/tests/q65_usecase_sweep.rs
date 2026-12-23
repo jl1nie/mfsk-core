@@ -1,4 +1,4 @@
-//! Tier C (`#[ignore]`d): the Q65 receiver by use case (#796), against `jt9` b13 through `scripts/upstream-baseline.py`
+//! Tier C (`#[ignore]`d): the Q65 receiver by use case (#796), against `jt9` (b14; u6: b13) through `scripts/upstream-baseline.py`
 //! (tasks `q65/u1`, `u2`, `u3`, `u5`, `u6` in `scripts/upstream_tasks.json`; u4, averaging, is `q65_averaging_sweep`).
 //!
 //! WHY NOT ONE SIGNAL 15 TIMES. A corpus of one message at three offsets repeated per SNR says little about the next message. Every

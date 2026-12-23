@@ -56,7 +56,7 @@ SUB = {
 TASK = {
     "u1": (list(SUB), [6, 4, 2, 0, -2, -4, -6, -8]),
     "u2": (["a60", "b60", "d60", "e60", "d120", "e120"], [4, 2, 0, -2, -4, -6, -8, -10, -12]),
-    "u3": (["a30", "c60", "d60"], [4, 2, 0, -2, -4, -6, -8, -10]),
+    "u3": (["a30", "c60", "d60"], [12, 10, 8, 7, 6, 5, 4]),  # spread needs 4-10 dB over the AWGN threshold (#817)
     "u4": (["a30", "a60", "d60"], [-2, -4, -6, -8, -10, -12]),
     "u5": (["a60", "b60", "d60"], [6, 4, 2, 0, -2, -4, -6]),
     "u6": (["a30", "a60", "d60"], [10, 8, 6, 4, 2, 0, -2]),
@@ -235,7 +235,7 @@ def main():
     ap.add_argument("task", choices=sorted(TASK))
     ap.add_argument("--q65sim", default=os.path.join(ROOT, "target/upstream/build-v3.3.0-beta13/q65sim"))
     ap.add_argument("--out", default=None)
-    ap.add_argument("--files", type=int, default=12, help="files per SNR cell (half at 120 s and longer; u4: sequences, default 9)")
+    ap.add_argument("--files", type=int, default=None, help="files per SNR cell, default 12 (u3: 24; half at 120 s and longer; u4: sequences, default 9)")
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
     ap.add_argument("--submodes", default="", help="only these, space separated")
     a = ap.parse_args()
@@ -248,7 +248,7 @@ def main():
     subs, offs = TASK[a.task]
     if a.submodes:
         subs = [s for s in subs if s in a.submodes.split()]
-    per = 9 if a.task == "u4" and a.files == 12 else a.files
+    per = {"u3": 24, "u4": 9}.get(a.task, 12) if a.files is None else a.files
     jobs = []
     for sub in subs:
         n = per if (SUB[sub][0] < 120 or a.task == "u4") else max(1, per // 2)

@@ -483,12 +483,19 @@ Doppler spread, drift, its own noise (numpy, seeded by the file name; checked ag
 |---|---|---|---|---|
 | `q65/u1` | Rx known, CQ / others' messages, AWGN, 10 sub-modes | `-d 1 -f 1500 -F 20` | 816 | equal in every group, 0 unexpected |
 | `q65/u2` | EME: a QSO message to the Rx station, DT 1.5-3.2 s (0-0.8 s at 120 s), spread 0.1-1.2x the tone spacing | `-d 3 -c -x -g` of the file, EME search on | 540 | equal in every group, 0 unexpected |
-| `q65/u3` | ionoscatter / rainscatter: A30, C60, D60, spread 0.2-1.2x | `-d 2` | 288 | equal, 0 unexpected |
+| `q65/u3` | ionoscatter / rainscatter: A30, C60, D60, spread 0.2-1.2x | `-d 2` | 504 | against b14 (2026-12-24): A30 near behind (`plain` 10 files `jt9`-only against 1, +1.0 dB; `cq` 11 against 1, +0.5 dB; #817), C60 / D60 equal, 0 unexpected. The 2026-12-11 "equal" was vacuous: see below |
 | `q65/u4` | averaging: 162 five-period sequences, own calls / frequency / DT / spread each, 2-12 dB under the single-period threshold | `-d 17`, one process per sequence | 810 | equal at every period k = 1..5, 0 unexpected |
 | `q65/u5` | a crowded band, no Rx frequency: the weakest of 2-5 stations is the target | `-d 1 -f 3500` | 252 | equal, 0 unexpected |
 | `q65/u6` | drift -8..+8 Hz/min, near the Rx frequency | `-d 1 -f 1500 -F 20`, `MFSK_ORACLE_MAX_DRIFT=50` | 294 | crate ahead in A60 at 4 Hz/min or more (9 files crate-only against 0-1, p 0.008-0.02, +1.7..2.0 dB); explained below: `jt9` b13's Max Drift does nothing; other groups equal, 0 unexpected |
 
 The crate runs the four options of #796 off (`unsmoothed_sync`, `admit_sync_peak`, `averaged_ap_list`, `averaging_ladder`).
+
+**u3's first grid measured nothing (found 2026-12-24).** Its cells stopped at +4 dB over the AWGN threshold, and with Doppler spread
+neither side decoded any of the 576 rows (b13 and b14 alike), which the table above recorded as "equal". The grid is now +4..+12 dB
+with 24 files per cell. u2 (22 of 1080 rows decoded by `jt9`) and u4 (9 of 810) also sit near the floor and resolve little.
+
+**Against `jt9` v3.3.0-beta14 (2026-12-24, u1-u5).** `jt9`'s u1-u5 rows on the 2026-12-11 corpora are identical to b13's, and the
+crate's are identical before and after the beta14 port (#816): the wider D / E blind pass changes no row here. u6 stays on b13.
 
 **u6: `jt9` b13's Max Drift has no effect (2026-12-11).** `jt9` gives byte-identical decodes with `MFSK_ORACLE_MAX_DRIFT` 0 and 50 on all 46
 A60 `hi` files, and its results equal the crate's with `max_drift(0)` file for file (A60 `hi`, `plain`: 0 0 1 5 7 4 4 of 8 6 8 7 8 4 5 from -29 to

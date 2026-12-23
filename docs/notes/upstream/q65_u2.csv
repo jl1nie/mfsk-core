@@ -1,5 +1,5 @@
 # task=q65/u2
-# upstream=jt9 v3.3.0-beta13-maxdrift-eme sha256=887ebf4eeb6aa8006bc43452dcaafe9471de82ef96583cbd4a03a56fede5cf68
+# upstream=jt9 v3.3.0-beta14-maxdrift-eme sha256=d2ea54bff9c268f34e2659f7ea20e90b229111830d9e4ac770a0d7545f7f5d18
 # upstream_args=-3 -p {period} -b {letter} -d 3 -f 1500 -F 20 -c {mycall} -x {hiscall} -g {grid}
 # corpus=q65_u2_sweep seed=- simulator_sha256=3fa6843c9bca81533c0830a1ae8c7473c2f9bad74f2fe18f5e853773649040b7 stamp_commit=d941f5c71b10a33036671ace5328575927bf8436
 # written by scripts/upstream-baseline.py generate; machine=x86_64

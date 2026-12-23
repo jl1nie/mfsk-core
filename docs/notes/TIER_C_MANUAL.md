@@ -223,7 +223,7 @@ to WAVs that carry no stamp or another seed.
 | `ft8_sweep` | `scripts/gen_ft8_sweep_wavs.sh <ft8sim from 2b9d654>` | 1040 | 358 M |
 | `ft8_itu_sweep` | `FT8_CHANNEL_SET=itu scripts/gen_ft8_sweep_wavs.sh <ft8sim from 3.2> embedded-poc/assets/ft8_itu_sweep` | 3060 | 1.1 G |
 | `ft8_busy_sweep` | `scripts/gen_ft8_busy_wavs.py <ft8sim from 3.2> embedded-poc/assets/ft8_busy_sweep` (numpy) | 420 + `truth.csv` | 145 M |
-| `q65_u1_sweep` .. `q65_u6_sweep` | `scripts/gen_q65_usecase_wavs.py <u1..u6>` (numpy noise per file, `q65sim` of b13 for the signal; `truth.tsv` names what each file holds) | 816 + 540 + 288 + 810 (162 sequences x 5) + 252 + 294 | 4.2 G |
+| `q65_u1_sweep` .. `q65_u6_sweep` | `scripts/gen_q65_usecase_wavs.py <u1..u6>` (numpy noise per file, `q65sim` of b13 for the signal; `truth.tsv` names what each file holds) | 816 + 540 + 504 + 810 (162 sequences x 5) + 252 + 294 | 4.6 G |
 | `fst4_u1_sweep`, `fst4_u2_sweep` | `scripts/gen_usecase_wavs.py fst4/u1` (`fst4/u2`); `scripts/build_sims_b13.sh` first (`fst4sim` of b13; numpy noise per file) | 1536 + 72 | 3.0G |
 | `fst4w_u1_sweep`, `fst4w_u2_sweep` | `scripts/gen_usecase_wavs.py fst4w/u1` (`fst4w/u2`) | 384 + 72 | 2.2G |
 | `jt65_u1_sweep`, `jt65_u2_sweep` | `scripts/gen_usecase_wavs.py jt65/u1` (`jt65/u2`; `jt65sim` of b13) | 120 + 135 | 316M |
@@ -233,7 +233,7 @@ to WAVs that carry no stamp or another seed.
 | `jtty_sweep` | `scripts/gen_jtty_sweep_wavs.sh <WSJT-X clone>` (builds `sjtty` from `v3.2.0-rc1`) | 360 | 34 M |
 
 **Q65 by use case (#796).** Q65 is used for EME, ionoscatter, drift, with and without an Rx frequency, averaging periods. `q65/u1`..`u6`
-in `scripts/upstream_tasks.json` give `jt9` b13 and the crate the same conditions per use (`docs/notes/Q65_BENCHMARK.md`, "Q65 by use
+in `scripts/upstream_tasks.json` give `jt9` (b14 for u1-u5, b13 for u6; the corpora's signal is b13's `q65sim`) and the crate the same conditions per use (`docs/notes/Q65_BENCHMARK.md`, "Q65 by use
 case"). A corpus is NOT one signal repeated: every file is its own message, frequency (80 % within the Rx window, 20 % `far`), DT,
 Doppler spread, drift and noise, drawn from its own name, and `truth.tsv` says what it holds (the baseline script and the tests read it:
 `jt9` gets that file's `-c -x -g`, the crate that file's AP list). u1 Rx known; u2 EME (a QSO message to the Rx station, DT 1.5-3.2 s,
