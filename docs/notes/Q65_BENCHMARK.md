@@ -483,12 +483,18 @@ Doppler spread, drift, its own noise (numpy, seeded by the file name; checked ag
 |---|---|---|---|---|
 | `q65/u1` | Rx known, CQ / others' messages, AWGN, 10 sub-modes | `-d 1 -f 1500 -F 20` | 816 | equal in every group, 0 unexpected |
 | `q65/u2` | EME: a QSO message to the Rx station, DT 1.5-3.2 s (0-0.8 s at 120 s), spread 0.1-1.2x the tone spacing | `-d 3 -c -x -g` of the file, EME search on | 540 | equal in every group, 0 unexpected |
-| `q65/u3` | ionoscatter / rainscatter: A30, C60, D60, spread 0.2-1.2x | `-d 2` | 504 | against b14 (2026-12-24): A30 near behind (`plain` 10 files `jt9`-only against 1, +1.0 dB; `cq` 11 against 1, +0.5 dB; #817), C60 / D60 equal, 0 unexpected. The 2026-12-11 "equal" was vacuous: see below |
+| `q65/u3` | ionoscatter / rainscatter: A30, C60, D60, spread 0.2-1.2x | `-d 2` | 504 | equal in every group against b14, 0 unexpected (2026-12-24, after #817: before it A30 near was 10 files `jt9`-only against 1). The 2026-12-11 "equal" was vacuous: see below |
 | `q65/u4` | averaging: 162 five-period sequences, own calls / frequency / DT / spread each, 2-12 dB under the single-period threshold | `-d 17`, one process per sequence | 810 | equal at every period k = 1..5, 0 unexpected |
 | `q65/u5` | a crowded band, no Rx frequency: the weakest of 2-5 stations is the target | `-d 1 -f 3500` | 252 | equal, 0 unexpected |
 | `q65/u6` | drift -8..+8 Hz/min, near the Rx frequency | `-d 1 -f 1500 -F 20`, `MFSK_ORACLE_MAX_DRIFT=50` | 294 | crate ahead in A60 at 4 Hz/min or more (9 files crate-only against 0-1, p 0.008-0.02, +1.7..2.0 dB); explained below: `jt9` b13's Max Drift does nothing; other groups equal, 0 unexpected |
 
 The crate runs the four options of #796 off (`unsmoothed_sync`, `admit_sync_peak`, `averaged_ap_list`, `averaging_ladder`).
+
+**A30 was behind by the half-bin cells (#817, fixed 2026-12-24).** A traced `jt9` b14 decodes all 10 of the files it alone read in
+`q65_loops` at the Rx frequency's sync point (the crate's `f0` and DT equal `jt9`'s on each), every one at `ndf = +-1`. `twkfreq` mixes
+`f0 + 0.5*baud*ndf` exactly; the crate rounded it to the nearest bin, so its odd `ndf` cells repeated on-bin ones. With the mix, A30 near
+`plain` is 0 `jt9`-only against 1 crate-only. Only the Normal and Deep grids have such cells (Fast is `ndf = 0`): u1, u5 and u6 are
+unchanged, u2 and u4 stay equal. The Deep sweep (u2) takes about 4 % longer (23.6 to 24.6 s).
 
 **u3's first grid measured nothing (found 2026-12-24).** Its cells stopped at +4 dB over the AWGN threshold, and with Doppler spread
 neither side decoded any of the 576 rows (b13 and b14 alike), which the table above recorded as "equal". The grid is now +4..+12 dB

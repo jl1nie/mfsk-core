@@ -229,6 +229,26 @@ pub(crate) struct Chirp {
     pub(crate) centre: f32,
     /// The period's length in samples.
     pub(crate) len: f32,
+    /// A constant shift taken out as well, in Hz: what `base_freq_hz` is above its FFT bin. `q65_loops.f90`'s
+    /// `a(1)=-(f0+0.5*baud*ndf)` mixes exactly, so its odd `ndf` cells are half a bin off the grid (#817).
+    pub(crate) offset_hz: f32,
+}
+
+/// `chirp` with what `freq_hz` is above its nearest bin (`df` wide) added to it: the mix `twkfreq` applies before
+/// `spec64` in `q65_loops.f90`. `chirp` unchanged (or `None`) on a bin.
+fn mix_to_bin(chirp: Option<Chirp>, freq_hz: f32, df: f32) -> Option<Chirp> {
+    let offset_hz = freq_hz - (freq_hz / df).round() * df;
+    if offset_hz.abs() < 1e-3 * df {
+        return chirp;
+    }
+    let mut mix = chirp.unwrap_or(Chirp {
+        hz: 0.0,
+        centre: 0.0,
+        len: 1.0,
+        offset_hz: 0.0,
+    });
+    mix.offset_hz = offset_hz;
+    Some(mix)
 }
 
 /// The data symbols' rows **one at a time**, in codeword order, to `sink`: `|FFT|²` at `row_len` bins (`bin_of(i)` is
@@ -270,7 +290,9 @@ pub(super) fn for_each_data_row<W: super::windows::SymbolWindows>(
                     let n = n0 + i;
                     let (sn, cs) = phi.sin_cos();
                     *slot = Complex32::new(win[i] * cs, -win[i] * sn);
-                    phi = (phi + w * chirp.hz * (n as f32 - chirp.centre) / chirp.len)
+                    phi = (phi
+                        + w * chirp.hz * (n as f32 - chirp.centre) / chirp.len
+                        + w * chirp.offset_hz)
                         % core::f32::consts::TAU;
                 }
             }),
@@ -1338,6 +1360,7 @@ fn decode_scan_inner<P: ModulationParams + FrameLayout>(
             hz: drift_hz,
             centre: d.period_centre,
             len: d.period_len,
+            offset_hz: 0.0,
         });
         decode_at_grid_for::<P>(
             audio,
@@ -1654,7 +1677,7 @@ fn decode_at_grid_for<P: ModulationParams>(
                             sample_rate,
                             shifted_start,
                             freq_shift,
-                            chirp,
+                            mix_to_bin(chirp, freq_shift, baud),
                         )
                         .map(|mut e| {
                             condition_symbol_spectra(
@@ -2470,6 +2493,27 @@ mod tests {
         out
     }
 
+    /// `q65_loops`' odd `ndf` cells are half a bin off the FFT grid (#817): the mix puts such a tone on one bin.
+    #[test]
+    fn a_half_bin_offset_is_mixed_out() {
+        let (sample_rate, nsps, start) = (12_000u32, 3_600usize, 0usize);
+        let df = sample_rate as f32 / nsps as f32;
+        let f = 100.5 * df;
+        let audio: Vec<f32> = (0..85 * nsps)
+            .map(|n| (core::f32::consts::TAU * f * n as f32 / sample_rate as f32).cos())
+            .collect();
+        let mix = mix_to_bin(None, f, df);
+        assert!((mix.expect("off the grid").offset_hz.abs() - 0.5 * df).abs() < 1e-3);
+        assert!(mix_to_bin(None, 100.0 * df, df).is_none());
+        let bin = (f / df).round() as usize;
+        let rows =
+            |m| data_symbol_rows_chirped(&audio, sample_rate, start, nsps, 3, |i| bin - 1 + i, m);
+        let (off, on) = (rows(None), rows(mix));
+        // unmixed, the tone is split between two bins; mixed, its neighbours are empty
+        assert!(off[1].max(off[0]) < 1.5 * off[1].min(off[0]).max(off[2]));
+        assert!(on[1] > 1e3 * on[0] && on[1] > 1e3 * on[2]);
+    }
+
     /// `for_each_data_row` gives the rows the old loops gave, to the bit, with and without a drift; the sink sees the 63
     /// rows in codeword order, each `row_len` long, and what it copies is what the collected form returns.
     #[test]
@@ -2483,6 +2527,7 @@ mod tests {
                 hz: 1.5,
                 centre: audio.len() as f32 / 2.0,
                 len: audio.len() as f32,
+                offset_hz: 0.0,
             }),
         ];
         for chirp in chirps {

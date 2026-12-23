@@ -239,15 +239,7 @@
     "sweep_filter": "q65_uc_u3",
     "sweep_env": {},
     "sweep_csv_env": "MFSK_Q65_UC_SUMMARY_CSV",
-    "sweep_dir_env": "MFSK_Q65_UC_DIR",
-    "known_gap": {
-      "issue": 817,
-      "note": "A30 with Doppler spread behind jt9 b14, cause not traced; recorded 2026-12-24",
-      "up_only_max": {
-        "a30/near/cq": 11,
-        "a30/near/plain": 10
-      }
-    }
+    "sweep_dir_env": "MFSK_Q65_UC_DIR"
   },
   "q65/u4": {
     "upstream_tag": "v3.3.0-beta14",
