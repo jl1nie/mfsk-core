@@ -1,19 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Q65's contest caller list against WSJT-X v3.3.0-beta1 itself (tier B).
+//! Q65's contest caller list against WSJT-X v3.3.0-beta14 itself (tier B).
 //!
 //! `embedded-poc/assets/golden/q65/callers_script.tsv` is a script of operations — record a
 //! decoded message (`R`), expire (`X`), remove (`D`), build the full-AP list (`L`) — and
-//! `callers_beta1.txt` is what upstream's `q65_record_caller`, `q65_expire_callers`,
+//! `callers_beta14.txt` is what upstream's `q65_record_caller`, `q65_expire_callers`,
 //! `q65_remove_caller` and `q65_set_list2` made of it, through
-//! `scripts/jttysim/q65_callers_oracle.f90` linked against a v3.3.0-beta1 `libwsjt_fort`.
+//! `scripts/jttysim/q65_callers_oracle.f90` linked against a v3.3.0-beta14 `libwsjt_fort`.
 //! After every `R` / `X` / `D` the caller list (call, grid, time, frequency) must be the same;
 //! after every `L` the list must have the same size and the same first 13 symbols of every
 //! codeword. The script covers the cases the beta1 audit (#642) turned on: eviction of the
 //! least recently heard with ties, a refreshed caller surviving, expiry before recording,
 //! compound calls, an empty second word, a grid past the 37 characters, ` R ` forms, and
 //! the DX station as the 51st beside 50 callers (511 codewords), caller tokens that are not
-//! callsigns (`K1ABC TNEW FN42`, upstream's truncated free text, or `*** bad message ***`
-//! as codewords of -1), and own calls that are not plain (`PJ4/K1ABC`, `W1AW/P`).
+//! callsigns (`K1ABC TNEW FN42`: since beta14 a free-text or `*** bad message ***` fallback is not
+//! a candidate and takes no slot; before, truncated free text or codewords of -1), a DX call longer than six
+//! characters, and own calls that are not plain (`PJ4/K1ABC`, `W1AW/P`).
 //!
 
 #![cfg(feature = "q65")]
@@ -72,13 +73,13 @@ fn replay(script: &str) -> String {
 }
 
 #[test]
-fn caller_list_matches_upstream_beta1_operation_by_operation() {
+fn caller_list_matches_upstream_beta14_operation_by_operation() {
     let script = std::fs::read_to_string(
         common::corpus::golden_path("q65/callers_script.tsv").expect("vendored script"),
     )
     .unwrap();
     let want = std::fs::read_to_string(
-        common::corpus::golden_path("q65/callers_beta1.txt").expect("vendored upstream output"),
+        common::corpus::golden_path("q65/callers_beta14.txt").expect("vendored upstream output"),
     )
     .unwrap();
     let want: String = want

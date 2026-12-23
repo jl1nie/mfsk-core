@@ -1418,7 +1418,8 @@ fn decode_q012<P: ModulationParams>(
         &hyp_storage[1..]
     };
     for &hyp in hyps {
-        for ibw in ibwa..=ibwb {
+        // `do ibw=ibwa,q65_last_primary_trial(iaptype)` (`q65_dec_q012`, v3.3.0-beta14).
+        for ibw in ibwa..=last_primary_trial(submode, hyp.is_none(), ibwb) {
             let b90_ts = likelihood_width(submode, ibw) / baud;
             let state = intrinsics_fast_fading(
                 &QRA15_65_64_IRR_E23,
@@ -1536,6 +1537,17 @@ pub(crate) fn likelihood_width(submode: u8, ibw: i32) -> f32 {
         1.72_f32.powi(WIDE_INDICES[(ibw - 1) as usize])
     } else {
         1.72_f32.powi(ibw)
+    }
+}
+
+/// `q65_last_primary_trial(iaptype)` (`lib/qra/q65/q65.f90`, v3.3.0-beta14): the last `ibw` of a trial sweep. The blind
+/// pass (`iaptype == 0`, no AP hint) of D and E (`mode_q65` 8 and 16; not F) runs all nine `wide_indices` trials, so a
+/// lightly or heavily spread signal is not cut off by `ibwb`; every other pass ends at `ibwb`.
+pub(crate) fn last_primary_trial(submode: u8, blind: bool, ibwb: i32) -> i32 {
+    if blind && (submode == 3 || submode == 4) {
+        9
+    } else {
+        ibwb
     }
 }
 
@@ -1657,7 +1669,14 @@ fn decode_at_grid_for<P: ModulationParams>(
                         continue;
                     };
 
-                    for ibw in ibwa..=ibwb {
+                    // `q65_loops.f90` (v3.3.0-beta14): `last_trial=ibwb`, and at (0,0) `q65_last_primary_trial(iaptype)`.
+                    // `ibw0` stays centred on `ibwa..ibwb`.
+                    let last_trial = if ndf == 0 && ndt == 0 {
+                        last_primary_trial(submode, hyp.is_none(), ibwb)
+                    } else {
+                        ibwb
+                    };
+                    for ibw in ibwa..=last_trial {
                         let ndist = ndist_ft + (ibw - ibw0) * (ibw - ibw0);
                         let centre = ndf == 0 && ndt == 0;
                         // `q65_loops.f90:72` (beta13 `0e7e292d3`): the prune does not apply at (0,0) for D/E/F
@@ -2638,6 +2657,25 @@ mod tests {
         }
         // Deep's widest sweep, D/E: `ibwa = 1`, `ibwb = 7 + 2`
         assert_eq!((ibwa_for_submode(3) + 6).min(15) + 2, 9);
+    }
+
+    /// beta14 `q65_last_primary_trial`: only the blind pass of D and E runs all nine trials.
+    #[test]
+    fn the_blind_pass_of_d_and_e_runs_every_wide_trial() {
+        for sub in 0..=5u8 {
+            let ibwb = (ibwa_for_submode(sub) + 6).min(15);
+            let want_blind = if sub == 3 || sub == 4 { 9 } else { ibwb };
+            assert_eq!(
+                last_primary_trial(sub, true, ibwb),
+                want_blind,
+                "submode {sub}"
+            );
+            assert_eq!(
+                last_primary_trial(sub, false, ibwb),
+                ibwb,
+                "AP pass, submode {sub}"
+            );
+        }
     }
 
     /// A carrier within `Q65_GUARD_BINS` bins of DC has a window that starts below bin 0: those bins are `lead`.

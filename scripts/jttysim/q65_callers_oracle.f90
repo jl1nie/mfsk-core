@@ -1,4 +1,4 @@
-! Oracle driver for Q65's contest caller list (WSJT-X v3.3.0-beta1 q65_callers + q65_set_list2).
+! Oracle driver for Q65's contest caller list (WSJT-X v3.3.0-beta14 q65_callers + q65_set_list2).
 !
 ! Not upstream code. It links upstream's q65_callers module and q65_set_list2 and replays a
 ! script, so that a Rust port can be compared at exactly that boundary.
@@ -8,12 +8,12 @@
 !   X <TAB> now                                  q65_expire_callers(callers,count,now)
 !   D <TAB> name                                 remove-by-name: q65_remove_caller
 !   L <TAB> mycall <TAB> hiscall <TAB> hisgrid   q65_set_list2, then print the codewords
-! Build (after `scripts/build_jt9_upstream.sh ../WSJT-X v3.3.0-beta1`, which leaves the
-! libraries and modules in target/upstream/build-v3.3.0-beta1/):
-!   B=target/upstream/build-v3.3.0-beta1
+! Build (after `scripts/build_jt9_upstream.sh ../WSJT-X v3.3.0-beta14`, which leaves the
+! libraries and modules in target/upstream/build-v3.3.0-beta14/):
+!   B=target/upstream/build-v3.3.0-beta14
 !   gfortran -O1 -fopenmp -I$B/fortran_modules_omp -J /tmp/q65co scripts/jttysim/q65_callers_oracle.f90 \
 !     $B/libwsjt_fort_omp.a $B/libwsjt_cxx.a -lfftw3f_omp -lfftw3f -lfftw3_omp -lfftw3 -lstdc++ -lm -o q65_callers_oracle
-!   grep -v '^#' embedded-poc/assets/golden/q65/callers_script.tsv | ./q65_callers_oracle > callers_beta1.txt
+!   grep -v '^#' embedded-poc/assets/golden/q65/callers_script.tsv | ./q65_callers_oracle > callers_beta14.txt
 ! Output: after R / X / D, `S <count>` and one `C call grid nsec nfreq` per caller;
 !         after L, `W <ncw>` and one `K <index> <first 13 symbols>` per codeword.
 program q65_callers_oracle
