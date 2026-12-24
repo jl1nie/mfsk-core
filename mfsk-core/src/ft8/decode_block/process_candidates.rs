@@ -2168,11 +2168,12 @@ fn holds_calls<'a, I: Iterator<Item = &'a str>>(
     calls: impl Fn() -> I,
     ap_cfg: &crate::msg::ap::ApHint,
 ) -> bool {
-    let holds = |want: &Option<alloc::string::String>| match want {
-        None => true,
-        Some(w) => calls().any(|c| c.eq_ignore_ascii_case(w)),
+    // A hashed or `/R` call is locked by its bits and does not read back as typed (`<...>`), so it is not checked here.
+    let holds = |slot: usize, want: &Option<alloc::string::String>| match want {
+        Some(w) if ap_cfg.packed[slot].is_none() => calls().any(|c| c.eq_ignore_ascii_case(w)),
+        _ => true,
     };
-    holds(&ap_cfg.call1) && holds(&ap_cfg.call2)
+    holds(0, &ap_cfg.call1) && holds(1, &ap_cfg.call2)
 }
 
 /// `ft8b.f90` v3.0.0, right after `unpack77`:
@@ -2738,10 +2739,10 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
             && ap.has_info()
         {
             ap_passes = crate::msg::pipeline_ap::ap_passes(ap);
-            if let Some(ref c1) = ap.call1
+            if let Some(first) = ap.first_call_only()
                 && ap.allow.allows(5)
             {
-                ap_passes.push((ApHint::new().with_call1(c1), 5));
+                ap_passes.push((first, 5));
             }
         }
         // Pass 12: blind-CQ (WSJT-X iaptype 1) — tried regardless of

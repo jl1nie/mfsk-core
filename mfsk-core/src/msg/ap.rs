@@ -15,7 +15,10 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::wsjt77::{has_rp_suffix, pack_grid4, pack28};
+use super::hash_table::CallsignHashTable;
+use super::wsjt77::{
+    Pack77Options, has_rp_suffix, pack_grid4, pack28, pack77_message, unpack77_with_hash,
+};
 use crate::engine::MessageCodec;
 
 /// Marker trait for `MessageCodec`s whose information-bit layout matches the
@@ -195,6 +198,76 @@ pub struct ApHint {
     /// **A divergence from WSJT-X**: each version locks one code, its own (rc1 the grid,
     /// v3.3.0-beta3 on the acknowledgment); with this a decode tries both.
     pub grid_rr73: bool,
+    /// The 29 bits of `call1` / `call2` when they are not what `pack28` gives: a hashed `<MyCall>` or a `/R` call,
+    /// as [`ap_calls`] packs them. `None` for every call a caller sets, which keeps the `pack28` lock.
+    pub(crate) packed: [Option<u32>; 2],
+}
+
+// Which of these a build reaches depends on its protocol and FFT features.
+#[allow(dead_code)]
+/// Which message upstream packs to get the a-priori symbols of the two calls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ApSet {
+    /// `ft8apset.f90` (FT8, Q65): `MyCall HisCall RRR`, a nonstandard MyCall as `<MyCall>`, dummy `KA1ABC`.
+    Ft8apset,
+    /// `ft4_decode.f90` / `fst4_decode.f90`: `MyCall HisCall RR73` as typed, MyCall as the dummy.
+    Ft4Fst4,
+}
+
+// Which of these a build reaches depends on its protocol and FFT features.
+#[allow(dead_code)]
+/// The 29 message bits of MyCall and, with a DxCall, of it too, or `None` where upstream runs no `iaptype` 2 and up:
+/// no MyCall, or the message is not a type 1 one that reads back as written (a compound DxCall, `/P`, and for FT4 / FST4
+/// a nonstandard MyCall).
+pub(crate) fn ap_calls(my: &str, his: &str, set: ApSet) -> Option<(u32, Option<u32>)> {
+    let (my, his) = (
+        my.trim().to_ascii_uppercase(),
+        his.trim().to_ascii_uppercase(),
+    );
+    if my.len() < 3 {
+        return None;
+    }
+    let dummy = his.len() < 3;
+    let other = match set {
+        _ if !dummy => his.clone(),
+        ApSet::Ft8apset => "KA1ABC".to_string(),
+        ApSet::Ft4Fst4 => my.clone(),
+    };
+    let message = match set {
+        ApSet::Ft8apset if !stdcall(&my) => alloc::format!("<{my}> {other} RRR"),
+        ApSet::Ft8apset => alloc::format!("{my} {other} RRR"),
+        ApSet::Ft4Fst4 => alloc::format!("{my} {other} RR73"),
+    };
+    let packed = pack77_message(&message, &Pack77Options::new()).ok()?;
+    let mut table = CallsignHashTable::new();
+    table.insert(&my);
+    table.insert(&other);
+    if packed.i3 != 1 || unpack77_with_hash(&packed.bits, &table).as_deref() != Some(&message) {
+        return None;
+    }
+    let slot = |start: usize| {
+        packed.bits[start..start + 29]
+            .iter()
+            .fold(0u32, |v, &b| v << 1 | u32::from(b))
+    };
+    Some((slot(0), (!dummy).then(|| slot(29))))
+}
+
+// Which of these a build reaches depends on its protocol and FFT features.
+#[allow(dead_code)]
+/// `stdcall` (`lib/qra/q65/q65_set_list.f90`), the test `ft8apset` brackets a MyCall by: the right-most digit is the
+/// second or third character, a letter stands before it, not all of what stands before it is digits, and at most three
+/// letters follow. It does not look at a slash.
+fn stdcall(call: &str) -> bool {
+    let w = call.as_bytes();
+    let Some(area) = w.iter().rposition(u8::is_ascii_digit) else {
+        return false;
+    };
+    let (head, tail) = (&w[..area], &w[area + 1..]);
+    (1..=2).contains(&area)
+        && head.iter().any(u8::is_ascii_alphabetic)
+        && head.iter().filter(|c| c.is_ascii_digit()).count() < area
+        && tail.iter().filter(|c| c.is_ascii_alphabetic()).count() <= 3
 }
 
 impl ApHint {
@@ -203,10 +276,12 @@ impl ApHint {
     }
     pub fn with_call1(mut self, call: &str) -> Self {
         self.call1 = Some(call.to_string());
+        self.packed[0] = None;
         self
     }
     pub fn with_call2(mut self, call: &str) -> Self {
         self.call2 = Some(call.to_string());
+        self.packed[1] = None;
         self
     }
     pub fn with_grid(mut self, grid: &str) -> Self {
@@ -233,6 +308,31 @@ impl ApHint {
     pub fn with_his_grid(mut self, grid: &str) -> Self {
         self.his_grid = Some(grid.to_string());
         self
+    }
+
+    // Which of these a build reaches depends on its protocol and FFT features.
+    #[allow(dead_code)]
+    /// Lock `call` in slot `slot` (0 or 1) with the 29 bits [`ap_calls`] gave for it. A call `pack28` packs keeps that
+    /// path.
+    pub(crate) fn with_packed_call(mut self, slot: usize, call: &str, bits29: u32) -> Self {
+        self = if slot == 0 {
+            self.with_call1(call)
+        } else {
+            self.with_call2(call)
+        };
+        if pack28(call).is_none() {
+            self.packed[slot] = Some(bits29);
+        }
+        self
+    }
+
+    // Which of these a build reaches depends on its protocol and FFT features.
+    #[allow(dead_code)]
+    /// `iaptype` 2 of this hint: its first call alone.
+    pub(crate) fn first_call_only(&self) -> Option<ApHint> {
+        let mut h = ApHint::new().with_call1(self.call1.as_deref()?);
+        h.packed[0] = self.packed[0];
+        Some(h)
     }
 
     /// AP off: a hint that allows no pass and locks nothing.
@@ -282,11 +382,23 @@ impl ApHint {
             }
         };
 
-        if let Some(ref c1) = self.call1 {
+        if let Some(ref c1) = self.call1
+            && self.packed[0].is_none()
+        {
             set_call_bits(c1, 0);
         }
-        if let Some(ref c2) = self.call2 {
+        if let Some(ref c2) = self.call2
+            && self.packed[1].is_none()
+        {
             set_call_bits(c2, 29);
+        }
+        for (slot, packed) in self.packed.iter().enumerate() {
+            if let Some(bits29) = packed {
+                for i in 0..29 {
+                    mask[29 * slot + i] = 1;
+                    values[29 * slot + i] = (bits29 >> (28 - i)) as u8 & 1;
+                }
+            }
         }
 
         // Bits 58–73: grid or response field (15-bit value + 1-bit ir flag).
@@ -345,5 +457,68 @@ impl ApHint {
     pub fn locked_bits(&self, n_codeword: usize) -> usize {
         let (mask, _) = self.build_bits(n_codeword);
         mask.iter().filter(|&&m| m != 0).count()
+    }
+}
+
+#[cfg(test)]
+mod apset_tests {
+    use super::*;
+
+    /// The 29 bits a slot of `message` holds.
+    fn slot(message: &str, start: usize) -> u32 {
+        let bits = pack77_message(message, &Pack77Options::new()).unwrap().bits;
+        bits[start..start + 29]
+            .iter()
+            .fold(0u32, |v, &b| v << 1 | u32::from(b))
+    }
+
+    #[test]
+    fn ft8apset_brackets_a_nonstandard_mycall() {
+        let got = ap_calls("PJ4/K1ABC", "W9XYZ", ApSet::Ft8apset).unwrap();
+        let sent = "<PJ4/K1ABC> W9XYZ -15";
+        assert_eq!(got, (slot(sent, 0), Some(slot(sent, 29))));
+        // No DxCall: the dummy `KA1ABC` gives MyCall's bits alone.
+        assert_eq!(
+            ap_calls("PJ4/K1ABC", "", ApSet::Ft8apset),
+            Some((got.0, None))
+        );
+    }
+
+    #[test]
+    fn a_suffix_r_packs_in_type_1_and_p_does_not() {
+        let got = ap_calls("K1ABC", "W9XYZ/R", ApSet::Ft8apset).unwrap();
+        assert_eq!(got.1.unwrap() & 1, 1, "the /R flag bit");
+        for set in [ApSet::Ft8apset, ApSet::Ft4Fst4] {
+            assert!(ap_calls("K1ABC", "W9XYZ/R", set).is_some(), "{set:?}");
+            assert_eq!(ap_calls("K1ABC", "W9XYZ/P", set), None, "{set:?}");
+            assert_eq!(ap_calls("K1ABC", "PJ4/W9XYZ", set), None, "{set:?}");
+            assert_eq!(ap_calls("", "W9XYZ", set), None, "{set:?}");
+        }
+    }
+
+    #[test]
+    fn ft4_and_fst4_do_not_hash_a_mycall() {
+        assert_eq!(ap_calls("PJ4/K1ABC", "W9XYZ", ApSet::Ft4Fst4), None);
+        let standard = ap_calls("K1ABC", "", ApSet::Ft4Fst4).unwrap();
+        assert_eq!(standard, (slot("K1ABC W9XYZ -15", 0), None));
+    }
+
+    /// The packed bits are what a lock is built from; a standard call keeps the `pack28` path.
+    #[test]
+    fn a_packed_call_locks_the_message_that_is_sent() {
+        let (my, his) = ap_calls("PJ4/K1ABC", "W9XYZ", ApSet::Ft8apset).unwrap();
+        let hint = ApHint::new()
+            .with_packed_call(0, "PJ4/K1ABC", my)
+            .with_packed_call(1, "W9XYZ", his.unwrap());
+        assert!(hint.packed[0].is_some() && hint.packed[1].is_none());
+        let (mask, values) = hint.build_bits(77);
+        let sent = pack77_message("<PJ4/K1ABC> W9XYZ -15", &Pack77Options::new())
+            .unwrap()
+            .bits;
+        for i in 0..58 {
+            assert_eq!((mask[i], values[i]), (1, sent[i]), "bit {i}");
+        }
+        // A caller's own `with_call1` drops the packed bits.
+        assert!(hint.with_call1("K1ABC").packed[0].is_none());
     }
 }

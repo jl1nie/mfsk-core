@@ -95,14 +95,14 @@ struct AutoPasses {
 /// - `q65_dec_q012` sets `nQSOProgress = 0`, `ncontest = 0` and `lapcqonly = .false.` itself: CQ then MyCall in any
 ///   contest. `lapcqonly` reaches it only through `npasses`, set after the single-period call (the averaged one is CQ
 ///   only). At Signoff upstream's third pass (`naptypes(0,3) = 0`) repeats a stale mask and is not ported.
-/// - `ft8apset`: no MyCall, or a DxCall that does not pack as a standard message, turns off `iaptype` 2 and up.
+/// - `ft8apset` ([`crate::msg::ap::ap_calls`]): no MyCall, or a DxCall that does not pack as a type 1 message, turns off
+///   `iaptype` 2 and up; a nonstandard MyCall is locked as its hash.
 ///
-/// Not ported (#704): the hashed `<MyCall>` `ft8apset` uses for a nonstandard one (the frame modes' `qso_hint` does the
-/// same), and the EU VHF, Field Day and RTTY Roundup layouts of `iaptype` 2 and up, so those contests get the CQ pass
+/// Not ported (#704): the EU VHF, Field Day and RTTY Roundup layouts of `iaptype` 2 and up, so those contests get the CQ pass
 /// only in `q65_loops`.
 fn auto_passes(params: &DecodeParams) -> AutoPasses {
     use super::{ApMode, Contest, QsoProgress};
-    use crate::msg::wsjt77::pack28;
+    use crate::msg::ap::{ApSet, ap_calls};
 
     if params.ap == ApMode::Off {
         return AutoPasses::default();
@@ -113,9 +113,9 @@ fn auto_passes(params: &DecodeParams) -> AutoPasses {
         Contest::RttyRoundup => "CQ RU",
         _ => "CQ",
     };
-    let standard = |c: &str| !c.is_empty() && pack28(c).is_some();
     let (me, him) = (params.station.call.as_str(), params.qso.his_call.as_str());
-    let my_call = standard(me) && (him.len() < 3 || standard(him));
+    let calls = ap_calls(me, him, ApSet::Ft8apset);
+    let mine = |(my, _): (u32, Option<u32>)| (ApHint::new().with_packed_call(0, me, my), false);
     let own_layout = !matches!(
         params.contest,
         Contest::EuVhf | Contest::FieldDay | Contest::RttyRoundup
@@ -124,22 +124,22 @@ fn auto_passes(params: &DecodeParams) -> AutoPasses {
         if iaptype == 1 {
             return Some((ApHint::new().with_call1(cq), false));
         }
-        if !own_layout || !my_call || (iaptype >= 3 && !standard(him)) {
-            return None;
+        let (my, his) = calls.filter(|_| own_layout)?;
+        let hint = ApHint::new().with_packed_call(0, me, my);
+        if iaptype == 2 {
+            return Some((hint, false));
         }
-        let hint = ApHint::new().with_call1(me);
+        let hint = hint.with_packed_call(1, him, his?);
         Some(match iaptype {
-            2 => (hint, false),
-            3 => (hint.with_call2(him), false),
+            3 => (hint, false),
             // 4, 5 and 6 differ only in the bits left free.
-            _ => (hint.with_call2(him).with_report("RRR"), true),
+            _ => (hint.with_report("RRR"), true),
         })
     };
     let cq_only = params.ap == ApMode::CqOnly;
     let mut q012 = alloc::vec![(ApHint::new().with_call1("CQ"), false)];
     let mut q012_averaged = q012.clone();
-    if my_call {
-        let mine = (ApHint::new().with_call1(me), false);
+    if let Some(mine) = calls.map(mine) {
         q012.push(mine.clone());
         if !cq_only {
             q012_averaged.push(mine);
@@ -267,6 +267,13 @@ fn decode<P: Q65SubMode>(
         None
     };
 
+    if params.ap != super::ApMode::Off {
+        for call in [&params.station.call, &params.qso.his_call] {
+            if call.len() >= 3 && crate::msg::wsjt77::pack28(call).is_none() {
+                Arc::make_mut(&mut state.table).insert(call);
+            }
+        }
+    }
     // The caller's own hint replaces upstream's passes, as in the frame modes.
     let auto = match extras.ap_hint {
         Some(_) => AutoPasses::default(),

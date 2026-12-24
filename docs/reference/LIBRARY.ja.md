@@ -848,8 +848,9 @@ extra で設定したものは除く（[§2.5](#25-extras-と-decoder-の外に�
 | `RogerReport`、`Rogers` | 3, 4, 5, 6 | 3, 6 |
 | `Signoff` | 3, 1, 2 | 3, 1, 2 |
 
-`MyCall` を名指すタイプには標準の `station.call` が、`DxCall` を名指すタイプには標準の
-`qso.his_call` が要る（`PJ4/K1ABC` のような非標準の呼出符号は、それらのタイプを除外する）。
+種別 2 以降は、本家が 2 つのコールを詰めるメッセージが種別 1 になる必要がある: 複合コールや `/P` の `qso.his_call` は
+それらを止め、`/R` は止めない。`PJ4/K1ABC` のような非標準の `station.call` は、FT8 と Q65 ではハッシュとして固定し
+（`ft8apset`）、FT4 と FST4 では種別 2 以降を止める。
 タイプ 3 以上は、Rx または Tx 周波数の 50 Hz 以内でだけ走る。`ApMode::CqOnly` はタイプ 1 を
 残し、`Off` は何も残さない。FT4 と FST4 は `Fast` では AP を走らせず、Fox（と FT4 の Hound）
 も走らせない。盲目の `CQ` はコンテストのトークン（`CQ TEST`、`CQ FD`、`CQ RU`）を使う。
@@ -863,10 +864,10 @@ a7 は `a7` extra である。
 `Replying`・`Report` は 2, 3、`RogerReport`・`Rogers` は 3 のあと 4〜6 をまとめた 1 パス（空欄 / `RRR` / `RR73` / `73` の
 ビットは固定しない）、`Signoff` は 3, 1, 2。CQ のパスは自局の設定がなくても走る。`CqOnly` は種別 1 だけ、Fox・Hound は走らない。
 Rx 周波数の段（`q65_dec_q012`）は本家と同じく自分で文脈を決める: `ap` が `Off` 以外なら、`progress`・コンテストによらず 1, 2
-（`CqOnly` では平均スペクトル側だけ種別 1 のみ）。標準メッセージにならない DxCall は種別 2 以降を止める（`ft8apset`）。
+（`CqOnly` では平均スペクトル側だけ種別 1 のみ）。コールの詰め方は FT8 と同じ（上）。
 AP リストは Rx 周波数でだけデコードする。
 Rx 周波数がないとき、自分で渡した `Q65Extras::ap_list` があればそれだけをデコードする。fading 指標（`Q65Extras::fading`）はこれらのパスを走らせない。
-未移植: 非標準 MyCall のハッシュによるパス（[#819](https://github.com/jl1nie/mfsk-core/issues/819)）と EU VHF・Field Day・RTTY Roundup の種別 2 以降の
+未移植: EU VHF・Field Day・RTTY Roundup の種別 2 以降の
 ビット配置（これらのコンテストでは `q65_loops` は CQ パスだけ）。`Q65Extras::ap_hint` を与えるとパスは置き換わる。
 
 **戦略拡張はファントムデコードの出どころである。** この suite が出荷した偽デコードの

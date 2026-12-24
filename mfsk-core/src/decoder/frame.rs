@@ -493,7 +493,7 @@ fn pass_of(iaptype: u8) -> u8 {
 /// applied.
 fn qso_hint(params: &DecodeParams, table: ApTable, enabled: bool) -> ApHint {
     use super::{ApMode, Contest};
-    use crate::msg::wsjt77::pack28;
+    use crate::msg::ap::{ApSet, ap_calls};
 
     if !enabled || params.ap == ApMode::Off || params.contest == Contest::Fox {
         return ApHint::off();
@@ -504,8 +504,13 @@ fn qso_hint(params: &DecodeParams, table: ApTable, enabled: bool) -> ApHint {
         Contest::RttyRoundup => Some("CQ RU"),
         _ => None,
     };
-    let standard = |c: &str| !c.is_empty() && pack28(c).is_some();
     let (mycall, hiscall) = (&params.station.call, &params.qso.his_call);
+    let set = match table {
+        ApTable::Ft8 => ApSet::Ft8apset,
+        ApTable::Ft4Fst4 => ApSet::Ft4Fst4,
+    };
+    let calls = ap_calls(mycall, hiscall, set);
+    let has_his = calls.is_some_and(|(_, his)| his.is_some());
     let types: &[u8] = if params.ap == ApMode::CqOnly {
         &[1]
     } else {
@@ -514,24 +519,37 @@ fn qso_hint(params: &DecodeParams, table: ApTable, enabled: bool) -> ApHint {
     let ids: alloc::vec::Vec<u8> = types
         .iter()
         .copied()
-        .filter(|&t| t < 2 || standard(mycall))
-        .filter(|&t| t < 3 || standard(hiscall))
+        .filter(|&t| t < 2 || calls.is_some())
+        .filter(|&t| t < 3 || has_his)
         .map(pass_of)
         .collect();
     let mut hint = ApHint::new().with_allow(ApPassMask::only(&ids));
     if let Some(cq) = cq {
         hint = hint.with_cq(cq);
     }
-    if standard(mycall) {
-        hint = hint.with_call1(mycall);
-        if standard(hiscall) {
-            hint = hint.with_call2(hiscall);
+    if let Some((my, his)) = calls {
+        hint = hint.with_packed_call(0, mycall, my);
+        if let Some(his) = his {
+            hint = hint.with_packed_call(1, hiscall, his);
         }
     }
     if !params.qso.his_grid.is_empty() {
         hint = hint.with_his_grid(&params.qso.his_grid);
     }
     hint
+}
+
+/// Upstream saves both calls when it packs the AP message (`ft8apset`), so a decode naming a nonstandard one prints it
+/// rather than `<...>`.
+pub(super) fn learn_ap_calls(params: &DecodeParams, table: &mut CallsignHashTable) {
+    if params.ap == super::ApMode::Off {
+        return;
+    }
+    for call in [&params.station.call, &params.qso.his_call] {
+        if call.len() >= 3 && crate::msg::wsjt77::pack28(call).is_none() {
+            table.insert(call);
+        }
+    }
 }
 
 /// The hint a decode uses: the library's free-form one when given
@@ -971,6 +989,7 @@ fn ft8_decode(
         .as_ref()
         .is_none_or(|(_, step)| *step == StagedStep::Final);
     let staged = core::cell::RefCell::new(staged);
+    learn_ap_calls(params, &mut state.table);
     let ap = ap_for(
         params,
         &extras.ap_hint,
@@ -1117,6 +1136,7 @@ impl Decodable for crate::Ft4 {
         // `ft4_decode.f90:321-324`: no AP at depth 1.
         // `ft4_decode.f90:323-324`: no AP at `ndepth` 1, and none for Fox or
         // Hound (`ncontest >= 6`).
+        learn_ap_calls(params, &mut state.table);
         let ap = ap_for(
             params,
             &extras.ap_hint,
@@ -1187,6 +1207,7 @@ macro_rules! fst4_decodable {
                     low_depth: false,
                 };
                 let (s, strictness) = search.tuned(&extras.tuning);
+                learn_ap_calls(params, &mut state.table);
                 let ap = ap_for(
                     params,
                     &extras.ap_hint,
@@ -1296,9 +1317,18 @@ mod ap_tests {
             .qso("", "", QsoProgress::RogerReport)
             .ap(ApMode::Full);
         assert_eq!(passes(&qso_hint(&p, ApTable::Ft8, true)), [] as [u8; 0]);
-        // A non-standard partner call rules out the types that need it.
-        let p = block(QsoProgress::Replying).qso("PJ4/K1ABC", "", QsoProgress::Replying);
-        assert_eq!(passes(&qso_hint(&p, ApTable::Ft8, true)), [5]);
+        // A compound partner call does not pack beside MyCall as type 1, so upstream has no MyCall symbols either; a
+        // `/R` one does.
+        for table in [ApTable::Ft8, ApTable::Ft4Fst4] {
+            let p = block(QsoProgress::Replying).qso("PJ4/K1ABC", "", QsoProgress::Replying);
+            assert_eq!(passes(&qso_hint(&p, table, true)), [] as [u8; 0]);
+            let p = block(QsoProgress::Replying).qso("W9XYZ/R", "", QsoProgress::Replying);
+            assert_eq!(passes(&qso_hint(&p, table, true)), [5, 8]);
+        }
+        // A nonstandard MyCall is hashed by `ft8apset` (FT8), not by FT4 / FST4.
+        let p = DecodeParams::for_band((200.0, 4000.0)).station("PJ4/K1ABC", "");
+        assert_eq!(passes(&qso_hint(&p, ApTable::Ft8, true)), [5, 12]);
+        assert_eq!(passes(&qso_hint(&p, ApTable::Ft4Fst4, true)), [12]);
         // Off, Fox, and a depth that runs no AP.
         let off = block(QsoProgress::Calling).ap(ApMode::Off);
         assert_eq!(passes(&qso_hint(&off, ApTable::Ft8, true)), [] as [u8; 0]);

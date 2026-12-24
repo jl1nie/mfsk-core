@@ -1807,6 +1807,10 @@ fn a8_inputs<'a, Pol: MessagePolicy>(
     req: &'a DecodeRequest<'_, Ft8, Pol>,
 ) -> Option<(&'a str, &'a str, &'a str, f32)> {
     let ap = req.ap_hint?;
+    // a8 builds its own list from the two calls as text; it takes the ones `pack28` packs, as before (#819).
+    if ap.packed.iter().any(Option::is_some) {
+        return None;
+    }
     let mycall = ap.call1.as_deref()?;
     let hiscall = ap.call2.as_deref()?;
     let hisgrid = ap.grid.as_deref().or(ap.his_grid.as_deref())?;

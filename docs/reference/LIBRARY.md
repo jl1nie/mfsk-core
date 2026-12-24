@@ -872,9 +872,10 @@ nothing runs unless `station` is set. The `iaptype`s tried in a period by
 | `RogerReport`, `Rogers` | 3, 4, 5, 6 | 3, 6 |
 | `Signoff` | 3, 1, 2 | 3, 1, 2 |
 
-A type that names `MyCall` needs a standard `station.call`, one that names
-`DxCall` a standard `qso.his_call` (a non-standard call such as `PJ4/K1ABC`
-rules those types out); types 3 and above run only within 50 Hz of the Rx or
+Types 2 and up need the message upstream packs the two calls into to be a type 1
+one: a compound or `/P` `qso.his_call` rules them out, `/R` does not. A
+nonstandard `station.call` such as `PJ4/K1ABC` is locked as its hash on FT8 and
+Q65 (`ft8apset`), and rules them out on FT4 and FST4. Types 3 and above run only within 50 Hz of the Rx or
 Tx frequency. `ApMode::CqOnly` keeps type 1, `Off` none; FT4 and FST4 run no
 AP at `Fast`; Fox (and FT4's Hound) run none. The blind `CQ` uses the
 contest's token (`CQ TEST`, `CQ FD`, `CQ RU`). Hound's "below 950 Hz only"
@@ -889,11 +890,10 @@ list) for the AP-list decode. `q65_loops` takes `qso.progress`: `Calling` 1, 2;
 The CQ pass runs with no station set. `CqOnly` keeps type 1; Fox and Hound run
 none. The stage at the Rx frequency (`q65_dec_q012`) sets its own context, as
 upstream does: 1 and 2 for every `progress`, contest and `ap` but `Off` (under
-`CqOnly` the averaged spectra get type 1 only). A DxCall that does not pack as a
-standard message turns off types 2 and up (`ft8apset`). The AP list is decoded at
+`CqOnly` the averaged spectra get type 1 only). The calls are packed as for FT8
+(above). The AP list is decoded at
 the Rx frequency only; without one a `Q65Extras::ap_list` of your own is the only thing decoded. The fading metric
-(`Q65Extras::fading`) does not run these passes. Not ported: the hashed pass of a
-nonstandard MyCall ([#819](https://github.com/jl1nie/mfsk-core/issues/819)) and the EU VHF, Field Day and RTTY Roundup layouts
+(`Q65Extras::fading`) does not run these passes. Not ported: the EU VHF, Field Day and RTTY Roundup layouts
 of types 2 and up, so those contests get the CQ pass in `q65_loops`.
 `Q65Extras::ap_hint` replaces the passes when set.
 
