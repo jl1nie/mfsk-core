@@ -21,6 +21,7 @@ use mfsk_app_shared_hosttest::web_ui::{self, Request, Ring};
 
 use crate::engine::{CmdReq, Event, StatusOwned};
 use crate::logbook;
+use crate::tally::{POTA_NEED, SOTA_NEED};
 
 /// Events the engine may have queued for the publisher before it drops the display's copy.
 pub const EVENT_QUEUE: usize = 256;
@@ -58,7 +59,32 @@ fn status_json(st: &StatusOwned, total: u32) -> String {
     let _ = web_ui::state_head(&mut s, &status, total);
     let _ = web_ui::state_qso(&mut s, &status.qso);
     let _ = web_ui::state_qso_next(&mut s, &status.qso);
-    s.push_str("}}");
+    s.push('}');
+    award_json(&mut s, st);
+    s.push('}');
+    s
+}
+
+/// The programmes' counts (`tally`), a field of this build alone: the Pico's `state.json` does not have it.
+fn award_json(s: &mut String, st: &StatusOwned) {
+    // a reference is letters, digits, `/` and `-` (`ref` refuses the rest): nothing to escape
+    let (kind, id) = st
+        .reference
+        .as_ref()
+        .map_or(("", ""), |(k, r)| (*k, r.as_str()));
+    s.push_str(&format!(
+        ",\"award\":{{\"kind\":\"{kind}\",\"ref\":\"{id}\",\"sota\":{},\"sota_need\":{SOTA_NEED},\"pota\":{},\"pota_need\":{POTA_NEED}}}",
+        st.counts.sota, st.counts.pota
+    ));
+}
+
+/// The whole `state.json`: the shared contract and the counts.
+fn state_json(st: &StatusOwned, ring: &Ring) -> String {
+    let mut s = String::new();
+    let _ = web_ui::render_state(&mut s, &st.status(), ring);
+    s.pop();
+    award_json(&mut s, st);
+    s.push('}');
     s
 }
 
@@ -73,8 +99,7 @@ impl Hub {
     pub fn spawn() -> (Hub, SyncSender<Event>) {
         let (tx, rx) = sync_channel::<Event>(EVENT_QUEUE);
         let st = StatusOwned::idle();
-        let mut json = String::new();
-        let _ = web_ui::render_state(&mut json, &st.status(), &Ring::new());
+        let json = state_json(&st, &Ring::new());
         let shared = Arc::new(Mutex::new(Shared {
             ring: Ring::new(),
             status: st,
@@ -101,9 +126,7 @@ impl Hub {
                             sse("status", None, &status_json(&g.status, g.ring.total()))
                         }
                     };
-                    let mut json = String::new();
-                    let _ = web_ui::render_state(&mut json, &g.status.status(), &g.ring);
-                    g.json = json;
+                    g.json = state_json(&g.status, &g.ring);
                     let mut gone = 0;
                     g.subs.retain(|s| match s.try_send(msg.clone()) {
                         Ok(()) => true,

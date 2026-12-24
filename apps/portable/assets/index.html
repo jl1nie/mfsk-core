@@ -21,6 +21,12 @@ button:disabled{opacity:.4}
 #top{grid-area:top;border:3px solid var(--line);border-radius:10px;padding:8px;display:grid;gap:4px}
 #top .r1{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
 #count{font-size:44px;font-weight:800}#count small{font-size:20px;color:var(--dim)}
+#award{display:none;grid-template-columns:1fr 1fr;gap:8px}
+#award.on{display:grid}
+#award div{border:1px solid var(--dim);border-radius:8px;padding:4px 8px;color:var(--dim);font-size:15px;min-width:0;overflow-wrap:anywhere}
+#award b{display:block;font-size:22px;font-weight:400}
+#award .set{border:3px solid var(--line);color:var(--fg)}#award .set b{font-weight:800}
+#award .set.full b{color:var(--ok)}
 #phase{font-size:26px;font-weight:800}
 #next,#link{color:var(--dim);font-size:16px}
 #link.bad{color:var(--bad);font-weight:700}
@@ -57,6 +63,7 @@ body.dark #cq{color:#000}
 <div id="app">
  <section id="top">
   <div class="r1"><span id="phase">…</span><span id="count"><span id="logged">0</span><small> / <span id="target">–</span> QSO</small></span></div>
+  <div id="award"><div id="sota"></div><div id="pota"></div></div>
   <div id="next"></div>
   <div class="r1"><span id="clock"></span><span id="link">connecting…</span></div>
  </section>
@@ -115,6 +122,15 @@ function cqCall(m){
   return /\d/.test(c)&&/^[A-Z0-9\/]{3,13}$/.test(c)?c:null;
 }
 
+// What the contacts are worth to the two programmes (repeats left out), beside the running count: the one whose reference is set stands out, the other says that it has none.
+function drawAward(){
+  const a=st.award; $('award').classList.toggle('on',!!a); if(!a) return;
+  for(const [id,kind,n,need,what] of [['sota','SOTA',a.sota,a.sota_need,'different stations'],['pota','POTA',a.pota,a.pota_need,'QSOs today (UTC)']]){
+    const e=$(id),set=a.kind===kind; e.className=(set?'set':'')+(n>=need?' full':''); e.textContent=kind+' '+(set?a.ref:'(no ref)');
+    const b=document.createElement('b'); b.textContent=n+' / '+need+(n>=need?' ✓':''); e.appendChild(b);
+    const u=document.createElement('span'); u.textContent=what; e.appendChild(u);
+  }
+}
 function drawTop(){
   if(!st) return;
   const q=st.qso;
@@ -123,6 +139,7 @@ function drawTop(){
   $('next').textContent=q.next?('next TX: '+q.next+(q.armed_left!=null?'  ('+q.armed_left+' armed)':'')):(st.armed?'armed':'not armed: nothing will be sent');
   if(q.ap==='off')$('next').textContent+='  [no a-priori rung for this partner: weak replies decode without it]';
   $('clock').textContent='UTC '+hms(st.utc)+' · '+st.proto.toUpperCase()+' · '+(st.dial?(st.dial/1e6).toFixed(3)+' MHz':'dial –');
+  drawAward();
   const on=q.role!=='off';
   $('cq').textContent=on&&q.role==='cq'?'CQ RUNNING':'START CQ';
   $('cq').disabled=on&&q.role==='cq'; // pressing it again would restart the machine and drop the partner

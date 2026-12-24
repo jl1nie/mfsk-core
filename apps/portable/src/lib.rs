@@ -12,3 +12,4 @@ pub mod logbook;
 pub mod mockradio;
 pub mod radio;
 pub mod server;
+pub mod tally;

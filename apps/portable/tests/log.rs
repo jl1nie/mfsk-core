@@ -135,6 +135,47 @@ fn a_contact_whose_closing_message_was_not_sent_is_not_written() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// One station that works us again and again: the running count reaches the target and stops the CQ, while SOTA and POTA have one contact. After a restart the counts come back from
+/// the log on the card once the station and the reference are given again; under another reference, or before one is given, they are not there.
+#[test]
+fn the_award_counts_leave_repeats_out_and_come_back_after_a_restart() {
+    use mfsk_app_shared_hosttest::web_ui::QsoRole;
+    use mfsk_portable::tally::Counts;
+    let one = Counts { sota: 1, pota: 1 };
+    let d = dir("award");
+    let mut far = Far::hunter("W1AW", "FN31", 0, 1_000.0);
+    far.repeat = true;
+    let mut e = engine(far, Logbook::open(&d));
+    for l in [
+        "me JL1NIE/P PM95",
+        "ref POTA JP-0001",
+        "dial 7074000",
+        "target 3",
+        "cq 1 POTA",
+        "arm 200",
+    ] {
+        send(&mut e, l);
+    }
+    run(&mut e, START, 40);
+    assert_eq!(e.session.activation().logged, 3, "the target");
+    assert_eq!(e.session.snapshot().role, QsoRole::Off, "it stopped the CQ");
+    assert_eq!(e.counts(), one);
+
+    drop(e);
+    let mut e = engine(Far::silent(), Logbook::open(&d));
+    run(&mut e, START + 15 * 40, 1);
+    assert_eq!(e.counts(), Counts::default(), "no station is set yet");
+    send(&mut e, "me JL1NIE/P PM95");
+    assert_eq!(e.counts(), Counts::default(), "no reference is set yet");
+    send(&mut e, "ref POTA JP-0002");
+    assert_eq!(e.counts(), Counts::default(), "another park");
+    send(&mut e, "ref POTA JP-0001");
+    assert_eq!(e.counts(), one);
+    assert_eq!(e.session.activation().logged, 0);
+    drop(e);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// `reset` starts a new activation: its first contact opens a second file, and the first is left as it was.
 #[test]
 fn reset_starts_a_new_adif_file() {

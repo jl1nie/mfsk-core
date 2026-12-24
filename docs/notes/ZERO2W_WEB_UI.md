@@ -4,7 +4,7 @@ Mode: design
 
 Status (2026-12-24): **the app is built (`apps/portable`: decode, QSO machines, page, log, three radio links, the clock) and runs whole activations on a host against a mock IC-705. No
 part of it has met a radio, a sound card or a phone, and on the Zero 2 W only the decoder has been timed (2026-12-04).** Section 4a says what each part has seen, section 7 the long runs
-against the mock, section 8 the SOTA / POTA counting (a proposal), section 9 the bench checklist (**not run**). Sections 1 to 6 are the requirements and questions of 2026-12-08, with
+against the mock, section 8 the SOTA / POTA counting, section 9 the bench checklist (**not run**). Sections 1 to 6 are the requirements and questions of 2026-12-08, with
 what closed them since.
 P2 is the Zero 2 W, the cells flow alone, measured 2026-12-04 (`PROFILES.md` section 0, `FT8_REPLY_TIMELINE.md`).
 
@@ -162,7 +162,7 @@ and which did not); the Pico page unchanged in size. `reviewer` (Opus) is requir
 
 ## 6. What this note does not decide
 
-The Tauri-versus-kiosk choice, and what section 8 proposes. Each is with the measurement or the person that decides it.
+The Tauri-versus-kiosk choice, and what section 8 leaves open. Each is with the measurement or the person that decides it.
 
 ## 7. Long runs against the mock IC-705 (2026-12-24; a mock, not a radio)
 
@@ -194,7 +194,7 @@ answered with an error and carried out later; `ALL.TXT` listed frames that never
 What the runs do not show: anything the mock and the client both read wrongly, the Zero 2 W's speed, a real card's buffers, a real radio's behaviour when its link goes. The log counts a contact when
 its RR73 is due and the program is armed; if the link drops in that very frame, the partner may not have it.
 
-## 8. SOTA / POTA: what counts, and the log (a proposal for the owner; not in the code)
+## 8. SOTA / POTA: what counts, and the log
 
 Read 2026-12-24:
 
@@ -205,9 +205,23 @@ Read 2026-12-24:
 | contacts where we called | count; "search and pounce" is encouraged | no rule leaves them out |
 | over the UTC midnight | "A single ADIF file may contain multiple UTC days" (Submitting Logs, 2026-07-08); each day needs its own 10 | the activator's choice; one upload is taken apart by the site (SOTA reflector 38635, 2025-08) |
 
-**Proposal.** (1) One ADIF file per activation, not split at midnight: as it is now. (2) Contacts made by calling count: as it is now. (3) The page shows, beside the running count, **different stations** (SOTA's
-4) and **this UTC day's contacts without repeats of call, band and mode** (POTA's 10): the count of today is of contacts, repeats included, so it can say 10 where the programme sees 9. (4) A SOTA and a
-POTA reference at once (a summit in a park): `ref` holds one of the two today, and both fields can stand in one ADIF record.
+**What stands.** One ADIF file per activation, not split at midnight, and contacts made by calling count: both as proposed on 2026-12-24.
+
+**The two counts are on the page** (owner, 2026-12-24: "add them"; `apps/portable/src/tally.rs`, the `award` object of `state.json`, which the Pico does not have): **different stations** out of SOTA's 4, and
+**this UTC day's contacts without repeats of call, band and mode** out of POTA's 10. How they count:
+
+- under the reference that is set, as it is in each ADIF record: a contact made before `ref` was given is not in them, nor in the upload. The programme whose reference is not set is shown too, dim, with "(no ref)";
+- a contact belongs to the UTC day it started in, so the POTA count starts from nothing at 00:00 UTC; the SOTA count goes on (contacts of the last 12 h);
+- `JA1ABC`, `JA1ABC/P` and `JA1ABC/1` are one station: where the rule is not known, the lower number is shown;
+- **after a restart they come back from the ADIF files on the card** once `me` and the same `ref` are given again. The running count and the target do not: they start from 0;
+- "new activation" sets the running count to 0 and leaves these as they are while the reference stays the same, as the programmes do;
+- not known to the program: whether a station is inside our own SOTA activation zone (it would not count).
+
+Seen in tests only (`tally`'s, `the_award_counts_leave_repeats_out_and_come_back_after_a_restart`, `tests/browser/award.js` on stub elements): **the changed page has not been looked at in a browser.**
+
+**Open: the target ("stop after N QSOs") counts contacts, repeats included, so it can stop the CQ before the activation is valid**: in that test one station that works us three times reaches a target of 3 with one
+contact for either programme, and a target of 10 with six contacts before the UTC midnight and four after it leaves POTA with four. Proposed, not built: with a reference set, the target is held against that programme's
+count. A SOTA and a POTA reference at once (a summit in a park) is open too: `ref` holds one of the two, and one ADIF record can hold both.
 
 ## 9. Bench checklist: **NOT RUN**
 

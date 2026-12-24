@@ -119,6 +119,8 @@ fn state_json_is_served_and_carries_the_contract() {
     let mut st = StatusOwned::idle();
     st.partner = "W1AW".into();
     st.logged = 2;
+    st.reference = Some(("POTA", "JP-0001".into()));
+    st.counts = mfsk_portable::tally::Counts { sota: 3, pota: 9 };
     r.events.send(Event::Status(st)).unwrap();
     until("the rows", || {
         r.hub.state_json().contains("\"total\":3") && r.hub.state_json().contains("W1AW")
@@ -128,7 +130,9 @@ fn state_json_is_served_and_carries_the_contract() {
     let v: serde_json::Value = serde_json::from_str(&body).unwrap();
     let mut keys: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
     keys.sort();
+    // the contract the Pico shares, and the counts this build adds
     let mut want: Vec<_> = STATE_FIELDS.iter().map(|s| s.to_string()).collect();
+    want.push("award".into());
     want.sort();
     assert_eq!(keys, want);
     let mut qkeys: Vec<_> = v["qso"].as_object().unwrap().keys().cloned().collect();
@@ -137,6 +141,24 @@ fn state_json_is_served_and_carries_the_contract() {
     qwant.sort();
     assert_eq!(qkeys, qwant);
     assert_eq!(v["qso"]["logged"], 2);
+    let award = serde_json::json!({
+        "kind": "POTA", "ref": "JP-0001", "sota": 3, "sota_need": 4, "pota": 9, "pota_need": 10
+    });
+    assert_eq!(v["award"], award);
+    // the event stream's status says the same
+    let mut s = TcpStream::connect(r.server.addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_millis(200)))
+        .unwrap();
+    s.write_all(b"GET /events HTTP/1.1\r\nHost: x\r\n\r\n")
+        .unwrap();
+    let got = read_until(&mut s, |t| {
+        t.split("event: status\ndata: ")
+            .nth(1)
+            .is_some_and(|d| d.contains("\n\n"))
+    });
+    let data = got.split("event: status\ndata: ").nth(1).unwrap();
+    let v2: serde_json::Value = serde_json::from_str(data.split('\n').next().unwrap()).unwrap();
+    assert_eq!(v2["award"], award);
     assert_eq!(v["rows"].as_array().unwrap().len(), 3);
     assert_eq!(v["rows"][0]["m"], "CQ K2AB FN31", "newest first");
     r.server.stop();

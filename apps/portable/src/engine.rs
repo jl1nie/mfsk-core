@@ -23,6 +23,7 @@ use mfsk_serve::{EMIT_ROWS, Step, Stream};
 use crate::air::{Air, Proto, RATE};
 use crate::clock::{self, Clock};
 use crate::logbook::Logbook;
+use crate::tally::{Contact, Counts, Tally};
 
 /// The audio of 100 ms.
 const CHUNK: usize = RATE as usize / 10;
@@ -79,6 +80,10 @@ pub struct StatusOwned {
     pub target: u16,
     pub armed_left: u16,
     pub ap: ApRung,
+    /// `("SOTA" | "POTA", the reference)`.
+    pub reference: Option<(&'static str, String)>,
+    /// The programmes' counts under that reference.
+    pub counts: Counts,
 }
 
 impl StatusOwned {
@@ -99,6 +104,8 @@ impl StatusOwned {
             target: 0,
             armed_left: 0,
             ap: ApRung::Idle,
+            reference: None,
+            counts: Counts::default(),
         }
     }
 
@@ -191,6 +198,8 @@ pub struct Engine {
     dropped: u32,
     dial_hz: u32,
     /// The log on disk, if a directory was given.
+    /// The contacts for the SOTA / POTA counts: the log's and this run's.
+    tally: Tally,
     log: Option<Logbook>,
     /// FT8 or FT4: the slot's length, the decoder's flow, the messages' encoder.
     proto: Proto,
@@ -236,6 +245,7 @@ impl Engine {
             dropped: 0,
             dial_hz: 0,
             log: None,
+            tally: Tally::default(),
             proto: Proto::Ft8,
             live_peak: [LIVE_PEAK_FIRST; 2],
         }
@@ -246,7 +256,9 @@ impl Engine {
     }
 
     /// Keep the log in this logbook: contacts (ADIF, one file per activation) and every decode and transmission (`ALL.TXT`, one file per day).
+    /// The contacts already in its directory are read for the programmes' counts (`tally`).
     pub fn with_logbook(mut self, log: Logbook) -> Self {
+        self.tally = Tally::from_logs(log.dir());
         self.log = Some(log);
         self
     }
@@ -290,8 +302,21 @@ impl Engine {
         }
     }
 
+    /// What the contacts under the set reference are worth to SOTA and POTA now (`tally`).
+    pub fn counts(&self) -> Counts {
+        self.session.me().map_or(Counts::default(), |(me, _)| {
+            self.tally.counts(
+                self.clock.now_ns().div_euclid(1_000_000_000),
+                me,
+                self.session.reference(),
+            )
+        })
+    }
+
     fn status(&self) -> StatusOwned {
         let q = self.session.snapshot();
+        let reference = self.session.reference();
+        let counts = self.counts();
         StatusOwned {
             utc_s: (self.clock.now_ns() / 1_000_000_000).rem_euclid(86_400) as u32,
             dial_hz: self.dial_hz,
@@ -312,6 +337,8 @@ impl Engine {
             target: q.target,
             armed_left: q.armed_left,
             ap: q.ap,
+            reference: reference.map(|(k, r)| (k, r.to_string())),
+            counts,
         }
     }
 
@@ -449,12 +476,13 @@ impl Engine {
 
     /// A contact into the ADIF file, if the closing message went out: a contact decided while dry or after a halt was never completed with the partner, and is not a QSO to log.
     fn write_contact(&mut self, l: &Logged) {
-        let Some(log) = self.log.as_mut() else { return };
         if !l.sent {
-            eprintln!(
-                "logbook: {} not written: its closing message was not sent",
-                l.rec.call.as_str()
-            );
+            if self.log.is_some() {
+                eprintln!(
+                    "logbook: {} not written: its closing message was not sent",
+                    l.rec.call.as_str()
+                );
+            }
             return;
         }
         let t = self.proto.timing();
@@ -463,13 +491,23 @@ impl Engine {
         let start_ms = |p: u32| p as i64 * 2 * t.period_ms + par * t.period_ms;
         let reference = self.session.reference();
         let hz = (self.dial_hz != 0).then_some(self.dial_hz as u64);
+        let on_unix = start_ms(l.rec.on_period).div_euclid(1000);
+        self.tally.push(Contact {
+            call: l.rec.call.as_str().into(),
+            band: hz.and_then(adif::band_for_hz).unwrap_or("").into(),
+            mode: self.proto.label().into(),
+            on_unix,
+            my_call: l.cfg.my_call.as_str().into(),
+            reference: reference.map(|(k, r)| (k.into(), r.into())),
+        });
+        let Some(log) = self.log.as_mut() else { return };
         log.contact(&adif::Qso {
             call: l.rec.call.as_str(),
             grid: l.rec.grid.as_str(),
             mode: self.proto.label(),
             rst_sent: l.rec.rst_sent,
             rst_rcvd: l.rec.rst_rcvd,
-            on_unix: start_ms(l.rec.on_period).div_euclid(1000),
+            on_unix,
             off_unix: (start_ms(l.rec.off_period) + t.period_ms).div_euclid(1000),
             dial_hz: hz,
             my_call: l.cfg.my_call.as_str(),

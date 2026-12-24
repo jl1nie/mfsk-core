@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **`apps/portable`: the page shows what the contacts are worth to SOTA (different stations, of 4) and to POTA (this UTC day's without repeats of call, band and mode, of 10)** (additive; `state.json` gets an `award` object, the Pico's does not).
+  Counted under the reference that is set, and read back from the ADIF files after a restart. The running count and the target are unchanged: repeats included.
 - **`apps/portable`: the clock is held to the GPS, a radio link may drop, and whole activations run against a mock IC-705 with faults, over the network and over USB** (additive; no library change; **no radio, no sound card yet**). The DT trim stays within 0.30 s of the radio's GPS and needs stations that agree;
   the offset stands on the monotonic clock. A network outage or a pulled cable leaves no late key and no lost place in the slots (reconnection, expiring CI-V requests, PTT off until confirmed); USB transmit audio was ~0.7 s late (pipe and `aplay` buffer). The log is written
   by its own thread and keeps its contacts through a card that fails. `tests/soak.rs` is the long run, `docs/notes/ZERO2W_WEB_UI.md` sections 7-9 the results, the SOTA / POTA proposal and the bench checklist (not run).
