@@ -59,10 +59,11 @@ done
 
 while :; do
   json="$(runs_json)"
-  pending="$(jq '[.[] | select(.status != "completed")] | length' <<<"$json")"
-  [ "$pending" -eq 0 ] && break
+  # A failed `gh run list` leaves nothing to count: unknown, ask again.
+  pending="$(jq '[.[] | select(.status != "completed")] | length' <<<"$json" 2>/dev/null)"
+  [ "${pending:-}" = 0 ] && break
   if [ $((SECONDS - start)) -ge "$TIMEOUT" ]; then
-    echo "CI FAIL: timed out after ${TIMEOUT}s with $pending run(s) still going for $short"
+    echo "CI FAIL: timed out after ${TIMEOUT}s with ${pending:-an unknown number of} run(s) still going for $short"
     exit 1
   fi
   sleep 20
