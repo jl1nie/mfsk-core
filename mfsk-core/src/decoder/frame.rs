@@ -1208,8 +1208,12 @@ macro_rules! fst4_decodable {
                 };
                 let (s, strictness) = search.tuned(&extras.tuning);
                 learn_ap_calls(params, &mut state.table);
+                // `my_fst4%decode` takes no `ncontest` (`decoder_engine.f90`): its CQ pass is
+                // always `mcq` and a Fox or Hound setting changes nothing.
+                let mut ap_params = params.clone();
+                ap_params.contest = super::Contest::None;
                 let ap = ap_for(
-                    params,
+                    &ap_params,
                     &extras.ap_hint,
                     ApTable::Ft4Fst4,
                     params.depth != Depth::Fast,
@@ -1228,6 +1232,8 @@ macro_rules! fst4_decodable {
                             slot, cb,
                         );
                         req = req.jitter(params.depth != Depth::Fast && s.osd);
+                        // `fst4_sync_search` searches around `emedelay` (`fst4_decode.f90:1178`).
+                        req.eme_delay = params.eme_delay;
                         if let Some(nb) = extras.noise_blanker {
                             req = req.noise_blanker(nb);
                         }

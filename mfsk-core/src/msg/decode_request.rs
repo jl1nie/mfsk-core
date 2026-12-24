@@ -391,6 +391,8 @@ where
             &ap,
             &accept,
             cand_band,
+            // `decode_at_52s` sets `emedelay=2.5` (`mainwindow.cpp`); only FST4 reads it here.
+            if req.eme_delay { 2.5 } else { 0.0 },
         )
     };
     let precomputed = req.fft_cache.as_ref().map(FftCache::as_slice);

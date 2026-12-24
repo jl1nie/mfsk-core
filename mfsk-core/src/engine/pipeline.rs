@@ -1592,6 +1592,7 @@ where
         &[],
         &AcceptAll,
         None,
+        0.0,
     );
     (results, fft_cache)
 }
@@ -1622,6 +1623,7 @@ pub(crate) fn decode_frame_budgeted<P: GenericPipelineProtocol, A: InfoAccept>(
     ap: &[(&[u8], &[u8], u8)],
     accept: &A,
     cand_band: Option<(f32, f32)>,
+    emedelay: f32,
 ) -> (Vec<DecodeResult>, FftCache, BudgetReport)
 where
     P::Fec: BpPooledFec,
@@ -1644,6 +1646,7 @@ where
         ap,
         accept,
         cand_band,
+        emedelay,
     )
 }
 
@@ -1810,14 +1813,18 @@ pub(crate) fn fst4_refined_candidates<P: GenericPipelineProtocol>(
     freq_max: f32,
     minsync: f32,
     max_cand: usize,
+    emedelay: f32,
 ) -> (Vec<RefinedSurvivor>, Vec<Complex<f32>>)
 where
     P::Fec: BpPooledFec,
 {
     let cache = build_fft_cache(audio, cfg);
-    let candidates = super::fst4_coarse::fst4_coarse_sync::<P>(
+    let mut candidates = super::fst4_coarse::fst4_coarse_sync::<P>(
         &cache, cfg, freq_min, freq_max, minsync, max_cand,
     );
+    for c in &mut candidates {
+        c.dt_sec = emedelay;
+    }
     let survivors = dedup_refined_candidates::<P>(candidates, &cache, cfg);
     (survivors, cache)
 }
@@ -1865,6 +1872,8 @@ fn decode_frame_impl<P: GenericPipelineProtocol, A: InfoAccept>(
     // `fst4_decode.f90:315-316`, `abs(fc0-(nfqso+1.5*baud)).gt.ntol`.
     // `None` everywhere else.
     cand_band: Option<(f32, f32)>,
+    // FST4's `emedelay`, in seconds: where `fst4_sync_search` centres. 0 elsewhere.
+    emedelay: f32,
 ) -> (Vec<DecodeResult>, FftCache, BudgetReport)
 where
     P::Fec: BpPooledFec,
@@ -1910,6 +1919,12 @@ where
             RxGrid::real(12_000.0),
         )
     };
+    if fst4 {
+        // The coarse candidates carry no time; `fst4_sync_search` reads `emedelay` there.
+        for c in &mut candidates {
+            c.dt_sec = emedelay;
+        }
+    }
     #[cfg(feature = "std")]
     if let Some(t0) = __trace_t0 {
         eprintln!(

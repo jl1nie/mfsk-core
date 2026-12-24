@@ -403,7 +403,8 @@ fn score_flat_coherent(cd0: &[Complex<f32>], flat_ref: &FlatRef, cd0_start: i32)
 /// This is `~3 dB` better SNR discrimination than the per-tone power-sum
 /// (`score_costas_block`) at near-threshold SNR.
 ///
-/// **Coarse pass**: ±12 × 0.1·baud Hz × ±1.5 s time range (step 4).
+/// **Coarse pass**: ±12 × 0.1·baud Hz × the time window below (step 4). `candidate.dt_sec`
+/// is WSJT-X's `emedelay` (0 for the normal search).
 /// Pre-twiddled once per freq offset to avoid per-cell re-allocation.
 ///
 /// **Fine pass**: ±7 × 0.02·baud Hz × ±4 samples around coarse winner,
@@ -426,10 +427,17 @@ pub fn fst4_sync_search<P: SyncFrontEnd>(
     let ds_spb = d.ds_spb;
     let ds_rate = d.ds_rate;
     let baud = P::TONE_SPACING_HZ;
-    let init_i0 = ((candidate.dt_sec + P::TX_START_OFFSET_S) * ds_rate).round() as i32;
-
-    // WSJT-X: ishw = 1.5 * floor(fs2) samples.
-    let ishw = (1.5 * ds_rate as f64).floor() as i32;
+    // `fst4_sync_search` of v3.3.0-beta14 (`fst4_decode.f90:1175-1184`): the window is in
+    // samples from the start of the period, not around the mode's TX start. `candidate.dt_sec`
+    // is `emedelay`: under 0.1 the starts 0-3 s are searched, else `emedelay + 1` +- 1.5 s.
+    // `nspsec=int(fs2)`, and both integers truncate as the Fortran assignment does.
+    let nspsec = ds_rate as i32 as f32;
+    let ishw = (1.5 * nspsec) as i32;
+    let init_i0 = if candidate.dt_sec < 0.1 {
+        ishw
+    } else {
+        ((candidate.dt_sec + 1.0) * nspsec).round() as i32
+    };
     // v3.3.0-beta1 `last_start=nfft2-160*nss`: the last start at which a whole frame is still
     // inside the baseband; both passes stop there (`min(is0+ishw,last_start)`). rc1 let a late
     // start run on, scoring the blocks past the end as 0, so a partial score could win.
@@ -477,19 +485,16 @@ pub fn fst4_sync_search<P: SyncFrontEnd>(
         let df = si as f32 * 0.1 * baud;
         retwiddle(&mut twiddled, df);
 
-        let mut di = -ishw;
-        while di <= ishw {
-            let i0 = init_i0 + di;
-            if i0 > last_start {
-                break;
-            }
+        // `do istart=max(1,is0-ishw),min(is0+ishw,last_start),4*hmod`
+        let mut i0 = (init_i0 - ishw).max(1);
+        while i0 <= (init_i0 + ishw).min(last_start) {
             let s = score_flat(&twiddled, i0);
             if s > best_score {
                 best_score = s;
                 best_df = df;
                 best_i0 = i0;
             }
-            di += 4;
+            i0 += 4;
         }
     }
 
@@ -511,11 +516,7 @@ pub fn fst4_sync_search<P: SyncFrontEnd>(
         let df = coarse_winner_df + si as f32 * 0.02 * baud;
         retwiddle(&mut twiddled, df);
 
-        for di in -4i32..=4 {
-            let i0 = coarse_winner_i0 + di;
-            if i0 > last_start {
-                break;
-            }
+        for i0 in (coarse_winner_i0 - 4).max(1)..=(coarse_winner_i0 + 4).min(last_start) {
             let s = score_flat(&twiddled, i0);
             if s > best_score {
                 best_score = s;

@@ -225,6 +225,8 @@ pub(crate) struct SlotSettings {
     pub ntol: f32,
     /// `ndepth`: 3 runs Keff 50 and the timing retry, 2 the retry only, 1 neither.
     pub ndepth: u32,
+    /// `emedelay`, seconds: 2.5 when the operator decodes at 52 s, else 0.
+    pub emedelay: f32,
 }
 
 /// `unpack77` of 50 payload bits, `<...>` resolved against `table`.
@@ -285,6 +287,7 @@ pub(crate) fn decode_slot<P: Fst4wPeriod>(
         s.nfqso + s.ntol,
         MINSYNC,
         MAX_CAND,
+        s.emedelay,
     );
     let k50 = s.ndepth >= 3;
     let jitters: &[i32] = if s.ndepth >= 2 { &[0, 1, -1] } else { &[0] };

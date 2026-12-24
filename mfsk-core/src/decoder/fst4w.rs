@@ -68,6 +68,7 @@ fn settings(params: &DecodeParams) -> SlotSettings {
         nfqso: params.rx_freq_hz.unwrap_or((lo + hi) / 2.0),
         ntol: params.tol_hz.unwrap_or((hi - lo) / 2.0),
         ndepth: params.depth.ndepth(),
+        emedelay: if params.eme_delay { 2.5 } else { 0.0 },
     }
 }
 

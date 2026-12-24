@@ -965,8 +965,8 @@ pub fn default_params(mode: Mode) -> DecodeParams {
 /// | `qso.his_call`, `qso.his_grid` | ✓⁴ | ✓⁴ | ✓⁴ | | | | ✓⁵ | ✓⁸ |
 /// | `qso.progress` | ✓⁴ | ✓⁴ | ✓⁴ | | | | | ✓¹² |
 /// | `ap` | ✓⁴ | ✓⁴ | ✓⁴ | | | | ⁶ | ✓⁸ ¹² |
-/// | `contest` | ✓⁹ | ✓⁴ | ✓⁴ ¹⁰ | | | | | ✓⁸ |
-/// | `eme_delay` | ✓ | | ¹⁰ | ¹⁰ | | | | ✓ |
+/// | `contest` | ✓⁹ | ✓⁴ | | | | | | ✓⁸ |
+/// | `eme_delay` | ✓ | | ✓ | ✓ | | | | ✓ |
 ///
 /// FST4, FST4W and Q65 are every sub-mode (one implementation each).
 ///
@@ -993,11 +993,8 @@ pub fn default_params(mode: Mode) -> DecodeParams {
 ///    `averaged_ap_list`).
 /// 9. FT8 also reads `contest` for its message filter (`/R`, `TU; `, §2.6), with or without
 ///    `ap_hint`.
-/// 10. **Differs from WSJT-X** (#704): upstream reads FST4 / FST4W `emedelay`
-///     (`fst4_decode.f90:889-892`), and bounds FST4's noise-blanker sweep with `ntol`
-///     (`fst4_decode.f90:318-319`; here `Fst4Extras::noise_blanker`'s `Sweep { ftol_hz }`); the port
-///     reads none of them. FST4's `contest` is the other way round: the port applies the contest's CQ
-///     token and the Fox rule, upstream's FST4 takes no `ncontest`.
+/// 10. **Differs from WSJT-X** (#704): upstream bounds FST4's noise-blanker sweep with `ntol`
+///     (`fst4_decode.f90:318-319`); here `Fst4Extras::noise_blanker`'s `Sweep { ftol_hz }` does.
 /// 11. JT65: upstream reads `nfqso` on its VHF / single-decode paths only (`jt65_decode.f90`),
 ///     which are not ported.
 /// 12. Q65's AP passes (`q65_ap.f90`): not read when `Q65Extras::ap_hint` is set, which replaces them; nor by the `fading` metric.
@@ -1036,10 +1033,20 @@ pub fn params_read(mode: Mode) -> ParamFields {
         | Mode::Fst4S120
         | Mode::Fst4S300
         | Mode::Fst4S900
-        | Mode::Fst4S1800 => ParamFields::of(FT_FAMILY),
+        | Mode::Fst4S1800 => ParamFields::of(&[
+            BandHz,
+            RxFreqHz,
+            Depth,
+            StationCall,
+            QsoHisCall,
+            QsoHisGrid,
+            QsoProgress,
+            Ap,
+            EmeDelay,
+        ]),
         #[cfg(feature = "fst4w")]
         Mode::Fst4W120 | Mode::Fst4W300 | Mode::Fst4W900 | Mode::Fst4W1800 => {
-            ParamFields::of(&[BandHz, RxFreqHz, TolHz, Depth])
+            ParamFields::of(&[BandHz, RxFreqHz, TolHz, Depth, EmeDelay])
         }
         #[cfg(feature = "wspr")]
         Mode::Wspr => ParamFields::of(&[Depth]),
