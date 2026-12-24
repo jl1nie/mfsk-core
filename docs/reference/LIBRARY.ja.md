@@ -807,7 +807,7 @@ FT8 と FT4 は `jt9` のコマンドラインの 200〜4000 Hz、FST4 は GUI �
 5. JT65: `deep_search` のときだけ（ヒントバンク）。
 6. JT65 は AP の設定を読まない: WSJT-X の AP パス（`extract.f90`）は未移植（`jt65/chase.rs`、#703）。
 7. WSPR は wsprd のベースバンド全体（1500 ± 187.5 Hz）を探す。`wsprd` も帯域を受け取らない: `fmin` / `fmax` は ±110 Hz の固定値で（`wsprd.c:781`）、この移植はその絞り込みを `WsprExtras::freq_span_hz` を設定したときだけ行う（`wspr/decode.rs`、#697）。`default_params` は WSPR にも帯域を設定するが、WSPR はそれを無視する。
-8. Q65: `rx_freq_hz` / `tol_hz` は `nfqso` / `ntol` で、AP リストと平均化 q3 デコード（`q65_decode.f90:520-533`）と、`ntol` 以内の最良の同期点での `q65_dec0` の段（`q65_dec_q012` と `q65_loops`。C/D/E で、これのないスキャンに対し約 1〜1.8 dB）の位置を決める。そのあとの候補リストが `band_hz` を探す（`score_threshold` は読まない: 採否は `q65_ccf_22` の SNR 6。`max_candidates` は 20 が上限）。`station.call`・QSO のコールサイン・`ap`・`contest` が AP リストを組み立てるのは、`ap` が Off でなく、自局のコールサインがあり、`rx_freq_hz` が設定されているか `Contest::GridExchange` のとき（リストを変える contest はそれだけ）。
+8. Q65: `rx_freq_hz` / `tol_hz` は `nfqso` / `ntol` で、AP リストと平均化 q3 デコード（`q65_decode.f90:520-533`）と、`ntol` 以内の最良の同期点での `q65_dec0` の段（`q65_dec_q012` と `q65_loops`。C/D/E で、これのないスキャンに対し約 1〜1.8 dB）の位置を決める。そのあとの候補リストが `band_hz` を探す（`score_threshold` は読まない: 採否は `q65_ccf_22` の SNR 6。`max_candidates` は 20 が上限）。`station.call`・QSO のコールサイン・`ap`・`contest` が AP リストを組み立てるのは、`ap` が Off でなく、自局のコールサインがあり、`rx_freq_hz` が設定されているとき（リストを変える contest は `Contest::GridExchange` だけで、平均化の `averaged_ap_list` は Rx 周波数なしでもそのリストを使う）。
 9. FT8 は `ap_hint` の有無にかかわらず、メッセージフィルタ（`/R`、`TU; `、§2.6）のためにも `contest` を読む。
 10. **WSJT-X と異なる**（#704）: 本家は FST4 / FST4W の `emedelay`（`fst4_decode.f90:889-892`）を読み、FST4 のノイズブランカのスイープ幅を `ntol` で決める（`fst4_decode.f90:318-319`。ここでは `Fst4Extras::noise_blanker` の `Sweep { ftol_hz }`）。この移植はどれも読まない。FST4 の `contest` は逆で、移植は contest の CQ トークンと Fox の規則を当てるが、本家の FST4 は `ncontest` を受け取らない。
 11. JT65: 本家が `nfqso` を読むのは VHF / 単一デコードの経路だけ（`jt65_decode.f90`）で、それらは未移植。
@@ -864,8 +864,8 @@ a7 は `a7` extra である。
 ビットは固定しない）、`Signoff` は 3, 1, 2。CQ のパスは自局の設定がなくても走る。`CqOnly` は種別 1 だけ、Fox・Hound は走らない。
 Rx 周波数の段（`q65_dec_q012`）は本家と同じく自分で文脈を決める: `ap` が `Off` 以外なら、`progress`・コンテストによらず 1, 2
 （`CqOnly` では平均スペクトル側だけ種別 1 のみ）。標準メッセージにならない DxCall は種別 2 以降を止める（`ft8apset`）。
-`Contest::GridExchange` で Rx 周波数がないときは AP リストだけをデコードする
-（[#818](https://github.com/jl1nie/mfsk-core/issues/818)）。fading 指標（`Q65Extras::fading`）はこれらのパスを走らせない。
+AP リストは Rx 周波数でだけデコードする。
+Rx 周波数がないとき、自分で渡した `Q65Extras::ap_list` があればそれだけをデコードする。fading 指標（`Q65Extras::fading`）はこれらのパスを走らせない。
 未移植: 非標準 MyCall のハッシュによるパス（[#819](https://github.com/jl1nie/mfsk-core/issues/819)）と EU VHF・Field Day・RTTY Roundup の種別 2 以降の
 ビット配置（これらのコンテストでは `q65_loops` は CQ パスだけ）。`Q65Extras::ap_hint` を与えるとパスは置き換わる。
 

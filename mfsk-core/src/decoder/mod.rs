@@ -989,7 +989,8 @@ pub fn default_params(mode: Mode) -> DecodeParams {
 ///    `band_hz` (`score_threshold` is not read: `q65_ccf_22`'s SNR 6 admits; `max_candidates` is capped at its 20);
 ///    `station.call`, the QSO calls,
 ///    `ap` and `contest` build the AP list only with `ap` not Off, a station call, and `rx_freq_hz`
-///    set or `Contest::GridExchange` (the only contest that changes the list).
+///    set (`Contest::GridExchange`, the only contest that changes the list, also without it for averaging's
+///    `averaged_ap_list`).
 /// 9. FT8 also reads `contest` for its message filter (`/R`, `TU; `, §2.6), with or without
 ///    `ap_hint`.
 /// 10. **Differs from WSJT-X** (#704): upstream reads FST4 / FST4W `emedelay`

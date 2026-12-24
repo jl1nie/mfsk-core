@@ -7,7 +7,9 @@
 mod common;
 
 use common::channel::AwgnChannel;
-use mfsk_core::decoder::{ApMode, Decodable, DecodeParams, Decoder, QsoProgress, SlotInput};
+use mfsk_core::decoder::{
+    ApMode, Contest, Decodable, DecodeParams, Decoder, QsoProgress, SlotInput,
+};
 use mfsk_core::q65::{Q65SubMode, Q65a30, Q65d60, Q65e60, synthesize_standard_flagged_for};
 
 const FS: u32 = 12_000;
@@ -121,4 +123,19 @@ fn every_pass_decodes_nothing_in_noise_a30_e60() {
     }
     check::<Q65a30>(30);
     check::<Q65e60>(60);
+}
+
+/// A contest with a station call and no Rx frequency still decodes what is not in the AP list (#818: it decoded the list
+/// only, 0 of 4 here).
+#[test]
+fn a_contest_without_an_rx_frequency_still_scans() {
+    let mut p = params(QsoProgress::Calling, ApMode::Full).contest(Contest::GridExchange);
+    p.rx_freq_hz = None;
+    assert_eq!(hits(&p, ("CQ", "JA1XYZ", "PM95"), 3.0), SEEDS as usize);
+    for seed in 0..8 {
+        let got = Decoder::<Q65d60>::new(p.clone())
+            .decode(&SlotInput::i16(&d60_slot(None, 20.0, seed)).period(0))
+            .rows;
+        assert!(got.is_empty(), "seed {seed}: {}", got.len());
+    }
 }

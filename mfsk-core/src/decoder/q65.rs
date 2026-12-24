@@ -41,7 +41,8 @@ pub struct Q65Extras {
     pub ap_hint: Option<ApHint>,
     /// Candidate messages for the AP-list decode (`q65_ap`), 63 symbols each,
     /// in place of the list the decoder builds from the station and QSO
-    /// (`q65_decode.f90:195-210`).
+    /// (`q65_decode.f90:195-210`). It is decoded at the Rx frequency; with no `rx_freq_hz` it is the only thing
+    /// decoded (a list-only scan).
     pub ap_list: Vec<[i32; 63]>,
     /// The contest callers heard (`q65_hist2`): with `Contest::GridExchange`
     /// they join the list (`ncontest = 1`).
@@ -362,7 +363,11 @@ fn decode<P: Q65SubMode>(
                     req = req.ap_hint(h);
                 }
                 req = req.ap_passes(passes);
-                if let Some(l) = ap_list {
+                // Upstream lists only in `q65_dec0`, at `nfqso`; its candidate loop runs the AP passes. Without an Rx
+                // frequency `DecodeRequest::ap_list` is a list-only scan, so the list built here is not handed to it
+                // (#818). A caller's own `ap_list` still is.
+                let listed = params.rx_freq_hz.is_some() || !extras.ap_list.is_empty();
+                if let Some(l) = ap_list.filter(|_| listed) {
                     req = req.ap_list(l);
                 }
                 if let Some((m, b90)) = extras.fading {
