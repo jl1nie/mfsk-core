@@ -107,10 +107,10 @@ fn a_cable_pulled_in_the_middle_of_a_frame() {
     m.plug();
     until("unkeyed", 10, || !keyed(&m.st));
     until("the link", 15, || r.link_up());
-    // its audio, on the slot's place
-    let slot = now_ms();
-    let heard = r.chunk(slot, 800);
-    assert!(heard.iter().any(|&x| x != 0), "nothing is received");
+    // (the mock's first whole slot may not have begun: silence until then)
+    until("the radio's audio", 10, || {
+        r.chunk(now_ms(), 800).iter().any(|&x| x != 0)
+    });
     let n = m.st.lock().unwrap().heard.len();
     let slot = (now_ms() / 7_500 + 1) * 7_500;
     std::thread::sleep(Duration::from_millis((slot - now_ms()) as u64));
