@@ -5,13 +5,18 @@ use std::time::{Duration, Instant};
 use mfsk_core::decoder::{AnyDecoder, Audio, SlotInput};
 use mfsk_core::registry::Mode;
 use mfsk_portable::air::read_wav_12k;
-use mfsk_portable::clock::PacedClock;
+use mfsk_portable::clock::UtcClock;
 use mfsk_portable::engine::Engine;
 use mfsk_portable::icomnet::{self, Config};
 use mfsk_portable::mockradio::MockRadio;
 use mfsk_portable::radio::RadioAir;
 
 pub fn engine_over_the_network(mock: &MockRadio) -> Engine {
+    engine_over_the_network_with(mock, true)
+}
+
+/// `gps`: the radio's GPS is asked for the time while the engine runs.
+pub fn engine_over_the_network_with(mock: &MockRadio, gps: bool) -> Engine {
     let parts =
         icomnet::connect(Config::new(&mock.addr.to_string(), "user", "secret").unwrap()).unwrap();
     // up once the radio's audio flows
@@ -30,8 +35,9 @@ pub fn engine_over_the_network(mock: &MockRadio) -> Engine {
         Box::new(parts.audio_out),
         Box::new(parts.cat),
     )
-    .unwrap();
-    Engine::new(Box::new(PacedClock::utc(1.0)), Box::new(air))
+    .unwrap()
+    .with_gps(gps, 0);
+    Engine::new(Box::new(UtcClock), Box::new(air))
 }
 
 pub fn next_boundary(period_ms: i64, lead_ms: i64) -> i64 {

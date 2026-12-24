@@ -109,6 +109,22 @@ pub trait Air: Send {
     ) -> Result<(), String> {
         Ok(())
     }
+    /// A live source's link to its radio is up (its audio arrives).
+    fn link_up(&self) -> bool {
+        true
+    }
+    /// The slot being read was placed by the stream's own clock: its DTs say something of ours. `false` in the first slot after a (re)connection, whose start is a guess.
+    fn timed(&self) -> bool {
+        true
+    }
+    /// Begin to ask the radio's GPS for the time, in the background (about a second); `false`: there is nobody to ask, or one is being asked.
+    fn gps_start(&mut self) -> bool {
+        false
+    }
+    /// What [`Air::gps_start`] found, once: `Some(None)` when the radio had no time to give.
+    fn gps_take(&mut self) -> Option<Option<crate::clock::GpsSync>> {
+        None
+    }
     /// The last transmit error of a source with a transmitter (PTT refused, the card stopped), once.
     fn take_error(&mut self) -> Option<String> {
         None
@@ -157,7 +173,7 @@ impl Rng {
     }
 
     /// In (0, 1).
-    fn unit(&mut self) -> f64 {
+    pub fn unit(&mut self) -> f64 {
         ((self.next() >> 11) as f64 + 0.5) / (1u64 << 53) as f64
     }
 
@@ -340,32 +356,61 @@ impl SimAir {
     }
 }
 
-impl Air for SimAir {
-    fn slot(&mut self, slot_ms: i64) -> Vec<i16> {
-        // FT8's noise is keyed by the slot's whole seconds, as it was before FT4 (so the runs measured then repeat); FT4's slots are not whole seconds, so by the millisecond
-        let key = match self.proto {
-            Proto::Ft8 => slot_ms / 1000,
-            Proto::Ft4 => slot_ms,
-        };
-        let mut rng = Rng::new(self.seed ^ (key as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
-        let mut a = noise(&mut rng, self.proto.slot_samples(), self.sigma);
-        if let Some((s, text)) = self.far.pending.take_if(|(s, _)| *s == slot_ms) {
-            let _ = s;
-            match encode(self.proto.mode(), &text) {
-                Ok(e) => {
-                    let amp = amplitude_for_snr(self.snr_db, self.sigma).min(32_000.0) as i16;
-                    let w = e.synthesize_i16(&TxAudio::new(RATE, self.far.hz), amp);
-                    for (i, s) in w.iter().enumerate() {
-                        if let Some(x) = a.get_mut(FRAME_START + i) {
-                            *x = x.saturating_add(*s);
-                        }
-                    }
-                }
-                Err(err) => {
-                    eprintln!("sim: the far station's message {text:?} does not encode: {err}")
+/// The slot's noise: seeded by the slot, so the same slot has the same noise whatever slots were skipped.
+fn slot_noise(seed: u64, slot_ms: i64, proto: Proto, sigma: f64) -> Vec<i16> {
+    // FT8's noise is keyed by the slot's whole seconds, as it was before FT4 (so the runs measured then repeat); FT4's slots are not whole seconds, so by the millisecond
+    let key = match proto {
+        Proto::Ft8 => slot_ms / 1000,
+        Proto::Ft4 => slot_ms,
+    };
+    let mut rng = Rng::new(seed ^ (key as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    noise(&mut rng, proto.slot_samples(), sigma)
+}
+
+/// What `far` sends in this slot, if anything, into the slot's audio at `snr_db` against the noise of `sigma`, `late` samples after its place.
+fn mix_in(
+    a: &mut [i16],
+    far: &mut Far,
+    slot_ms: i64,
+    proto: Proto,
+    snr_db: f64,
+    sigma: f64,
+    late: i64,
+) {
+    let Some((_, text)) = far.pending.take_if(|(s, _)| *s == slot_ms) else {
+        return;
+    };
+    match encode(proto.mode(), &text) {
+        Ok(e) => {
+            let amp = amplitude_for_snr(snr_db, sigma).min(32_000.0) as i16;
+            let w = e.synthesize_i16(&TxAudio::new(RATE, far.hz), amp);
+            for (i, s) in w.iter().enumerate() {
+                if let Some(x) = usize::try_from(FRAME_START as i64 + late + i as i64)
+                    .ok()
+                    .and_then(|i| a.get_mut(i))
+                {
+                    *x = x.saturating_add(*s);
                 }
             }
         }
+        Err(err) => {
+            eprintln!("sim: the far station's message {text:?} does not encode: {err}")
+        }
+    }
+}
+
+impl Air for SimAir {
+    fn slot(&mut self, slot_ms: i64) -> Vec<i16> {
+        let mut a = slot_noise(self.seed, slot_ms, self.proto, self.sigma);
+        mix_in(
+            &mut a,
+            &mut self.far,
+            slot_ms,
+            self.proto,
+            self.snr_db,
+            self.sigma,
+            0,
+        );
         a
     }
 
@@ -390,6 +435,161 @@ impl Air for SimAir {
 
     fn name(&self) -> &'static str {
         "sim"
+    }
+}
+
+/// What became of one of a [`Crowd`]'s stations.
+#[derive(Clone, Debug)]
+pub struct Caller {
+    pub call: String,
+    /// It logged us: our RR73 (or RRR) reached it.
+    pub logged: bool,
+    /// It stopped answering in the middle of the exchange.
+    pub left: bool,
+    /// Our first RR73 was not copied: it sent its R-report again.
+    pub missed_rr73: bool,
+}
+
+struct Member {
+    far: Far,
+    snr_db: f64,
+    late: i64,
+    /// Slots of ours it still answers before it is gone.
+    leaves_after: Option<u32>,
+    misses_rr73: bool,
+    idle: u32,
+    record: usize,
+}
+
+/// A pile-up: stations that answer our CQ, one to three at a time, each with its own call, frequency, level (-14 to +3 dB) and clock error (up to +-0.3 s). One in six leaves in the
+/// middle of the exchange and one in eight does not copy our first RR73 and asks again; the rest work us once and are gone. Seeded: the same transmissions of ours give the same
+/// crowd. What happened to each is in [`Crowd::callers`], to be held against the log.
+pub struct Crowd {
+    seed: u64,
+    rng: Rng,
+    sigma: f64,
+    proto: Proto,
+    here: Vec<Member>,
+    callers: std::sync::Arc<std::sync::Mutex<Vec<Caller>>>,
+}
+
+impl Crowd {
+    pub fn new(seed: u64) -> Self {
+        Self {
+            seed,
+            rng: Rng::new(seed.wrapping_mul(0x9E37_79B9)),
+            sigma: 1_000.0,
+            proto: Proto::Ft8,
+            here: vec![],
+            callers: Default::default(),
+        }
+    }
+
+    /// Every station so far, in the order they came: shared, so it can be read while the crowd is behind a mock radio.
+    pub fn callers(&self) -> std::sync::Arc<std::sync::Mutex<Vec<Caller>>> {
+        self.callers.clone()
+    }
+
+    fn arrive(&mut self, slot_ms: i64) {
+        let mut callers = self.callers.lock().unwrap();
+        let n = callers.len();
+        let letter = |k: usize| (b'A' + (k % 26) as u8) as char;
+        let call = format!(
+            "J{}{}{}{}{}",
+            ['A', 'E', 'F', 'G', 'H', 'I', 'K', 'M'][n % 8],
+            n % 10,
+            letter(n / 676),
+            letter(n / 26),
+            letter(n)
+        );
+        let mut far = Far::hunter(
+            &call,
+            ["PM95", "PM74", "QN02", "PM53"][n % 4],
+            1 - self.proto.timing().parity(slot_ms),
+            400.0 + (n * 170 % 2_000) as f32,
+        );
+        far.timing = self.proto.timing();
+        let leaves = self.rng.unit() < 1.0 / 6.0;
+        let misses_rr73 = !leaves && self.rng.unit() < 1.0 / 8.0;
+        callers.push(Caller {
+            call,
+            logged: false,
+            left: false,
+            missed_rr73: false,
+        });
+        self.here.push(Member {
+            far,
+            snr_db: -14.0 + 17.0 * self.rng.unit(),
+            late: ((self.rng.unit() - 0.5) * 0.6 * RATE as f64) as i64,
+            leaves_after: leaves.then(|| 1 + (self.rng.unit() * 2.0) as u32),
+            misses_rr73,
+            idle: 0,
+            record: n,
+        });
+    }
+}
+
+impl Air for Crowd {
+    fn slot(&mut self, slot_ms: i64) -> Vec<i16> {
+        let mut a = slot_noise(self.seed, slot_ms, self.proto, self.sigma);
+        for m in &mut self.here {
+            let sends = m.far.pending.as_ref().is_some_and(|(s, _)| *s == slot_ms);
+            m.idle = if sends { 0 } else { m.idle + 1 };
+            mix_in(
+                &mut a, &mut m.far, slot_ms, self.proto, m.snr_db, self.sigma, m.late,
+            );
+        }
+        // whoever has had nothing to say for four slots has gone
+        self.here.retain(|m| m.idle < 4);
+        a
+    }
+
+    fn transmitted(&mut self, slot_ms: i64, text: &str) {
+        if text.starts_with("CQ ") && self.here.len() < 2 {
+            for _ in 0..1 + (self.rng.unit() * 3.0) as usize {
+                self.arrive(slot_ms);
+            }
+        }
+        let mut callers = self.callers.lock().unwrap();
+        for m in &mut self.here {
+            let r = &mut callers[m.record];
+            let to_it = text.split_whitespace().next() == Some(r.call.as_str());
+            if to_it && let Some(k) = &mut m.leaves_after {
+                if *k == 0 {
+                    r.left = true;
+                    m.idle = 4;
+                    continue;
+                }
+                *k -= 1;
+            }
+            if to_it && m.misses_rr73 && text.ends_with(" RR73") {
+                m.misses_rr73 = false;
+                r.missed_rr73 = true;
+                continue;
+            }
+            m.far.hear(text, m.snr_db.round() as i8);
+        }
+    }
+
+    fn slot_over(&mut self, slot_ms: i64) {
+        let mut callers = self.callers.lock().unwrap();
+        for m in &mut self.here {
+            m.far.slot_over(slot_ms);
+            if m.idle >= 4 {
+                m.far.pending = None;
+            }
+            callers[m.record].logged |= !m.far.logged.is_empty();
+        }
+    }
+
+    fn set_proto(&mut self, p: Proto) -> Result<(), String> {
+        self.proto = p;
+        self.here.clear();
+        Ok(())
+    }
+
+    fn name(&self) -> &'static str {
+        "crowd"
     }
 }
 

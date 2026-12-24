@@ -12,8 +12,9 @@
 //!
 //! Account: the radio's network user and password (never printed, never stored by this module).
 
-use crate::audio::{AudioIn, AudioOut, ChunkQueue, ChunkSink};
+use crate::audio::{AudioIn, AudioOut, ChunkQueue, ChunkSink, StreamClock, TimedQueue};
 use crate::cat::Cat;
+use crate::clock::raw_ns;
 use mfsk_app_shared_hosttest::civ_frame;
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -57,6 +58,10 @@ const OUT_QUEUE: usize = 2;
 /// Lost audio packets filled with silence (the slot's clock goes on); the Pico gave up past 25, a host keeps its timeline up to this.
 const FILL_MAX: u16 = 500;
 const PTT_OFF: &[u8] = &[0x1c, 0x00, 0x00];
+/// A CI-V command is given up after this long (its answer never came, or the session was down).
+const CIV_TIMEOUT: Duration = Duration::from_secs(2);
+/// It is sent again after this long without an answer (a lost packet; the usual answer takes a few ms on a LAN): every command used here can be repeated.
+const CIV_AGAIN: Duration = Duration::from_millis(200);
 
 pub(crate) fn hdr(b: &mut [u8], len: u32, typ: u16, seq: u16, sent: u32, rcvd: u32) {
     b[0..4].copy_from_slice(&len.to_le_bytes());
@@ -207,8 +212,20 @@ fn civ_frames(d: &[u8]) -> Vec<Vec<u8>> {
     out
 }
 
-/// What the session thread is asked: a CI-V command (the bytes after `FE FE <radio> E0`, before `FD`) and where the radio's answer goes.
-type CivRequest = (Vec<u8>, Sender<Vec<u8>>);
+/// What the session thread is asked: a CI-V command (the bytes after `FE FE <radio> E0`, before `FD`), where the radio's answer goes, and when nobody waits for it any more.
+/// **An expired request is never sent**: a PTT on that was asked for while the link was down must not key the radio when it comes back.
+struct CivRequest {
+    cmd: Vec<u8>,
+    reply: Sender<Vec<u8>>,
+    expires: Instant,
+}
+
+/// Is `f` the radio's answer to `cmd`? A read is answered by its own command (or `FA`), a setting by `FB` / `FA`: an `FB` left over from a setting that was sent twice does not
+/// answer the read that follows.
+fn answers(cmd: &[u8], f: &[u8]) -> bool {
+    let read = matches!(cmd, [0x03] | [0x1c, 0x00] | [0x23, 0x00]);
+    f[4] == civ_frame::NG || (f[4] == if read { cmd[0] } else { civ_frame::OK })
+}
 
 /// Whether the session is up, and why not.
 #[derive(Default)]
@@ -258,7 +275,7 @@ pub struct Parts {
 pub fn connect(cfg: Config) -> Result<Parts, String> {
     let (mut sink, q) = ChunkQueue::new();
     let anchor = Arc::new(AtomicI64::new(0));
-    let anchor2 = anchor.clone();
+    let mut clock = StreamClock::new(anchor.clone());
     let (out_tx, out_rx) = sync_channel::<Vec<i16>>(OUT_QUEUE);
     let (req_tx, req_rx) = channel::<CivRequest>();
     let health = Arc::new(Health::default());
@@ -267,15 +284,18 @@ pub fn connect(cfg: Config) -> Result<Parts, String> {
         .name("icom".into())
         .spawn(move || {
             loop {
-                match session(&cfg, &mut sink, &anchor2, &out_rx, &req_rx, &h) {
-                    Ok(()) => {}
-                    Err(e) => {
-                        if let Ok(mut l) = h.last.lock() {
-                            *l = e;
-                        }
+                let r = session(&cfg, &mut sink, &mut clock, &out_rx, &req_rx, &h);
+                // what the old stream's samples said of the clock is nothing for the next one's
+                clock.stop();
+                let was_up = h.up.swap(false, Ordering::Relaxed);
+                if let Err(e) = r {
+                    if was_up {
+                        eprintln!("radio: the link went down: {e}; connecting again");
+                    }
+                    if let Ok(mut l) = h.last.lock() {
+                        *l = e;
                     }
                 }
-                h.up.store(false, Ordering::Relaxed);
                 // the engine side is gone: stop
                 if sink.is_closed() {
                     return;
@@ -285,7 +305,10 @@ pub fn connect(cfg: Config) -> Result<Parts, String> {
         })
         .map_err(|e| e.to_string())?;
     Ok(Parts {
-        audio_in: NetIn { q, anchor },
+        audio_in: NetIn {
+            q: TimedQueue::new(q, anchor),
+            health: health.clone(),
+        },
         audio_out: NetOut { tx: out_tx },
         cat: IcomCat {
             req: req_tx,
@@ -297,9 +320,8 @@ pub fn connect(cfg: Config) -> Result<Parts, String> {
 
 /// The radio's audio as 8 kHz chunks.
 pub struct NetIn {
-    q: ChunkQueue,
-    /// The UTC (ns) of stream sample 0, estimated from the packets' arrivals (0 until 2 s of audio are in).
-    anchor: Arc<AtomicI64>,
+    q: TimedQueue,
+    health: Arc<Health>,
 }
 impl AudioIn for NetIn {
     fn read(&mut self, n: usize, wait: Duration) -> Vec<i16> {
@@ -308,15 +330,20 @@ impl AudioIn for NetIn {
     fn flush(&mut self) -> usize {
         self.q.flush()
     }
-    /// By the stream's own sample clock: the sample at `utc_ms` is stream index `(utc - anchor) * 8`, whatever time its packet arrived at.
     fn seek(&mut self, utc_ms: i64) -> usize {
-        let a = self.anchor.load(Ordering::Relaxed);
-        if a == 0 {
-            return self.q.flush();
-        }
-        // the anchor is on the machine's own clock; `utc_ms` is UTC (the GPS offset, when there is one, applied)
-        let k = ((utc_ms * 1_000_000 - crate::clock::offset_ns() - a) / 125_000).max(0) as u64;
-        self.q.skip_to(k)
+        self.q.seek(utc_ms)
+    }
+    fn skip(&mut self, n: usize) {
+        self.q.skip(n)
+    }
+    fn timed(&self) -> bool {
+        self.q.timed()
+    }
+    fn behind(&self) -> usize {
+        self.q.behind()
+    }
+    fn up(&self) -> bool {
+        self.health.up.load(Ordering::Relaxed)
     }
     fn dropped(&self) -> u64 {
         self.q.dropped()
@@ -355,9 +382,13 @@ impl IcomCat {
     fn ask(&self, cmd: &[u8]) -> Result<Vec<u8>, String> {
         let (tx, rx) = channel();
         self.req
-            .send((cmd.to_vec(), tx))
+            .send(CivRequest {
+                cmd: cmd.to_vec(),
+                reply: tx,
+                expires: Instant::now() + CIV_TIMEOUT,
+            })
             .map_err(|_| "the session ended".to_string())?;
-        match rx.recv_timeout(Duration::from_secs(2)) {
+        match rx.recv_timeout(CIV_TIMEOUT) {
             Ok(f) => Ok(f),
             Err(RecvTimeoutError::Timeout) => Err(format!("CI-V: no answer to {:02x?}", cmd)),
             Err(_) => Err("the session ended".into()),
@@ -421,7 +452,7 @@ impl Cat for IcomCat {
 fn session(
     cfg: &Config,
     sink: &mut ChunkSink,
-    anchor: &AtomicI64,
+    clock: &mut StreamClock,
     out_rx: &Receiver<Vec<i16>>,
     req_rx: &Receiver<CivRequest>,
     health: &Health,
@@ -467,7 +498,9 @@ fn session(
     let (mut civ_data, mut t_open, mut t_vidle) = (false, None::<Instant>, Instant::now());
     // the CI-V requests: commands waiting, the one on the radio and who waits for it
     let mut waiting: std::collections::VecDeque<CivRequest> = Default::default();
-    let mut current: Option<(Vec<u8>, Sender<Vec<u8>>, Instant)> = None;
+    let mut current: Option<(CivRequest, Instant)> = None;
+    // what was asked or to be played while there was no session is not for this one
+    while out_rx.try_recv().is_ok() {}
     let mut auth: u16 = 0x30;
     let tokreq: u16 = (SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -481,9 +514,8 @@ fn session(
     let t_start = Instant::now();
     let mut logged_in = false;
     let mut last_seq: Option<u16> = None;
-    // this session's samples are a run of the sink's stream from `k_base`; the anchor estimate counts from the session's first sample
-    let k_base = sink.count();
-    let mut est = mfsk_core::slotgrid::AnchorEstimate::new(8_000, 30.0);
+    // this session's samples are a run of the sink's stream from here on, with a clock of their own
+    clock.start(sink.count());
     let (mut first_audio, mut t_audio) = (true, Instant::now());
     let mut t_audio_start = Instant::now();
     let mut next_block = Instant::now();
@@ -517,7 +549,11 @@ fn session(
             if !civ_data && due(&t_open, 100) {
                 if t_open.is_none() {
                     // never keyed by an earlier session that ended mid-frame
-                    waiting.push_front((PTT_OFF.to_vec(), channel().0));
+                    waiting.push_front(CivRequest {
+                        cmd: PTT_OFF.to_vec(),
+                        reply: channel().0,
+                        expires: now + Duration::from_secs(30),
+                    });
                 }
                 let b = [0xc0, 0x01, 0, (seq_b >> 8) as u8, seq_b as u8, 0x04];
                 seq_b = seq_b.wrapping_add(1);
@@ -527,20 +563,25 @@ fn session(
             while let Ok(r) = req_rx.try_recv() {
                 waiting.push_back(r);
             }
-            // a request that nobody is waiting for any more is dropped; one answer in flight at a time (the radio's frames carry no id)
-            if current
-                .as_ref()
-                .is_some_and(|(_, _, t)| now - *t > Duration::from_secs(2))
-            {
+            // a request that nobody is waiting for any more is dropped, sent or not; one answer in flight at a time (the radio's frames carry no id)
+            waiting.retain(|r| now < r.expires);
+            if current.as_ref().is_some_and(|(r, _)| now >= r.expires) {
                 current = None;
+            }
+            // no answer yet: the command or its answer was lost
+            if let Some((r, sent)) = &mut current
+                && now - *sent > CIV_AGAIN
+            {
+                civ_send(&civ, &mut v, &mut seq_b, civ_addr, &r.cmd);
+                *sent = now;
             }
             // the commands go once an open has been sent: the radio sends nothing of its own after the open, so its answer is what tells the stream is open
             if t_open.is_some()
                 && current.is_none()
-                && let Some((cmd, reply)) = waiting.pop_front()
+                && let Some(r) = waiting.pop_front()
             {
-                civ_send(&civ, &mut v, &mut seq_b, civ_addr, &cmd);
-                current = Some((cmd, reply, now));
+                civ_send(&civ, &mut v, &mut seq_b, civ_addr, &r.cmd);
+                current = Some((r, now));
             }
             if now - t_vidle > Duration::from_millis(100) {
                 civ.tracked(&mut v, &[], 0x10);
@@ -689,9 +730,7 @@ fn session(
         }
         if let Some(n) = aud.recv(&mut pa) {
             idle = false;
-            let arrival_ns = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos() as i64);
+            let arrival_ns = raw_ns();
             let p = &pa[..n];
             if !(aud.common(&mut a, p) || n < 0x20 || le16(p, 4) == 0x01) {
                 // the watchdog counts audio, not the radio's pings (which go on when the audio has stopped)
@@ -721,11 +760,7 @@ fn session(
                     .collect();
                 sink.push(s);
                 // the stream's zero in UTC: the smallest `arrival - elapsed` of the last 30 s (the radio's first buffered 1.4 s come in a burst, and the minimum is the settled one)
-                let done = sink.count() - k_base;
-                let best = est.push_elapsed(done, done as i64 * 125_000, arrival_ns);
-                if done >= 16_000 {
-                    anchor.store(best - (k_base as i64) * 125_000, Ordering::Relaxed);
-                }
+                clock.arrived(sink.count(), arrival_ns);
             }
         }
         if let Some(n) = civ.recv(&mut pv) {
@@ -742,10 +777,10 @@ fn session(
                 civ_data = true;
                 for f in civ_frames(&p[0x15..]) {
                     // the answer to what is on the radio: its command's own reply, or FB / FA
-                    if let Some((cmd, reply, _)) = &current
-                        && (f[4] == civ_frame::OK || f[4] == civ_frame::NG || f[4] == cmd[0])
+                    if let Some((r, _)) = &current
+                        && answers(&r.cmd, &f)
                     {
-                        let _ = reply.send(f.clone());
+                        let _ = r.reply.send(f.clone());
                         current = None;
                     }
                 }

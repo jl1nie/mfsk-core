@@ -21,11 +21,13 @@ use mfsk_core::ft8::decode_block::{ApContext, ApStage};
 use mfsk_serve::{EMIT_ROWS, Step, Stream};
 
 use crate::air::{Air, Proto, RATE};
-use crate::clock::Clock;
+use crate::clock::{self, Clock};
 use crate::logbook::Logbook;
 
 /// The audio of 100 ms.
 const CHUNK: usize = RATE as usize / 10;
+/// The wait for a slot in which the operator's commands are taken, ns.
+const WAIT_NS: i64 = 60_000_000_000;
 const CHUNK_NS: i64 = 100_000_000;
 /// The gain's start for a live source before any slot of that parity has been heard: full scale, which never saturates. Measured through the mock IC-705 on a recording whose
 /// peak is 32 244 (`191111_110615.wav`, 2026-12-09): an assumed peak of 3 000 decoded 11 of the reference's 20 (the cells' gain shift clipped the loud slot), 12 000, 20 000 and
@@ -38,6 +40,14 @@ const FT4_EMIT_AT_NS: i64 = 5_900_000_000;
 const FT4_SIC_AT_NS: i64 = 6_000_000_000;
 /// The transmitter's play-out delay the frame is sent ahead by (`tx_plan::send_start_ns`); the IC-705's network remote asks for 150 ms.
 const BUFFER_NS: i64 = 150_000_000;
+
+/// The radio's GPS clock is asked again this often once it has answered, and this often until it has.
+const GPS_EVERY_NS: i64 = 600_000_000_000;
+const GPS_RETRY_NS: i64 = 60_000_000_000;
+/// A clock step of more than this waits until no contact is under way (the slots on either side of it do not join up).
+const BIG_STEP_NS: i64 = 500_000_000;
+/// Decodes, decisions and transmissions kept in memory ([`Engine::decodes`] and the rest are for the tests and the console; the log on disk is the record).
+const HISTORY: usize = 4_096;
 
 /// A command from outside (the web), and where its answer goes.
 pub struct CmdReq {
@@ -134,6 +144,17 @@ pub struct Decision {
     pub keyed: bool,
 }
 
+/// When the last received slot's work was done, seconds from its boundary (UTC): what the reply deadline is judged by.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SlotTiming {
+    pub slot_ms: i64,
+    /// The early emit's rows were out (its decision follows at once).
+    pub emit_s: f32,
+    pub sic_s: f32,
+    /// The tail was done.
+    pub end_s: f32,
+}
+
 pub struct Engine {
     clock: Box<dyn Clock>,
     air: Box<dyn Air>,
@@ -157,7 +178,15 @@ pub struct Engine {
     pub decode_dt: Vec<f32>,
     /// Trim the clock's offset from the median DT of a live source's decodes (`clock::DtTrim`).
     pub dt_trim: bool,
-    trim: crate::clock::DtTrim,
+    trim: clock::DtTrim,
+    /// What the clock may be moved to: the GPS's value and the trim's limit round it.
+    pub discipline: clock::Discipline,
+    /// When the GPS is asked next, on the machine's time line.
+    gps_next: i64,
+    /// The trim is at its limit, said once.
+    at_limit: bool,
+    /// The last slot's timing, for the bench.
+    pub timing: SlotTiming,
     slots: u32,
     dropped: u32,
     dial_hz: u32,
@@ -199,6 +228,10 @@ impl Engine {
             decode_dt: Vec::new(),
             dt_trim: false,
             trim: Default::default(),
+            discipline: Default::default(),
+            gps_next: i64::MIN,
+            at_limit: false,
+            timing: Default::default(),
             slots: 0,
             dropped: 0,
             dial_hz: 0,
@@ -216,6 +249,10 @@ impl Engine {
     pub fn with_logbook(mut self, log: Logbook) -> Self {
         self.log = Some(log);
         self
+    }
+
+    pub fn logbook_mut(&mut self) -> Option<&mut Logbook> {
+        self.log.as_mut()
     }
 
     pub fn logbook(&self) -> Option<&Logbook> {
@@ -258,7 +295,11 @@ impl Engine {
         StatusOwned {
             utc_s: (self.clock.now_ns() / 1_000_000_000).rem_euclid(86_400) as u32,
             dial_hz: self.dial_hz,
-            source: self.air.name(),
+            source: if self.air.link_up() {
+                self.air.name()
+            } else {
+                "no link"
+            },
             proto: self.proto.name(),
             slots: self.slots,
             dropped: self.dropped,
@@ -387,8 +428,12 @@ impl Engine {
                 .decoded(slot_ms, &r.text, r.snr_db, r.freq_hz, r.dt_sec, to_pool);
             self.decodes.push((slot_ms, r.text.clone()));
             self.decode_dt.push(r.dt_sec);
-            if self.dt_trim && self.air.live() {
-                self.trim.push(r.dt_sec - self.proto.dt_bias());
+            if self.dt_trim
+                && self.air.live()
+                && self.air.timed()
+                && let Some(from) = clock::sender(&r.text)
+            {
+                self.trim.push(from, r.dt_sec - self.proto.dt_bias());
             }
             let row = web_ui::Row::new(
                 slot_ms.div_euclid(1000).rem_euclid(86_400) as u32,
@@ -497,8 +542,19 @@ impl Engine {
     /// One slot, from its boundary to its end.
     pub fn step_slot(&mut self, slot_ms: i64) {
         let t0 = slot_ms * 1_000_000;
-        self.clock.wait_until(t0);
+        // the wait can be a slot and more (the first one, or after a step of the clock): the operator is answered in it, STOP above all
+        self.clock.wait_until(t0 - WAIT_NS);
+        while self.clock.now_ns() < t0 {
+            self.clock
+                .wait_until((self.clock.now_ns() + CHUNK_NS).min(t0));
+            self.drain_commands();
+        }
         self.drain_commands();
+        cap(&mut self.tx_log);
+        cap(&mut self.decisions);
+        cap(&mut self.decodes);
+        cap(&mut self.decode_dt);
+        cap(&mut self.logged);
         if let Some((_, text)) = self.frame.take_if(|(s, _)| *s == slot_ms) {
             // our transmission: the slot's audio is our own, nothing is decoded. Time passes in chunks so a Halt is seen.
             self.tx_log.push(TxRecord {
@@ -507,18 +563,17 @@ impl Engine {
                 aborted: false,
             });
             // a radio keys and plays now; the simulation hears us at the slot's end (`transmitted`)
-            if let Err(e) = self
+            let started = self
                 .air
-                .tx_start(slot_ms, &text, self.proto, self.session.txdf())
-            {
+                .tx_start(slot_ms, &text, self.proto, self.session.txdf());
+            let (dial, df) = (self.dial(), self.session.txdf().round() as i32);
+            let (unix, label) = (slot_ms.div_euclid(1000), self.proto.label());
+            if let Err(e) = started {
                 eprintln!("slot {slot_ms}: not sent: {e}");
                 if let Some(t) = self.tx_log.last_mut() {
                     t.aborted = true;
                 }
-            }
-            let (dial, df) = (self.dial(), self.session.txdf().round() as i32);
-            let (unix, label) = (slot_ms.div_euclid(1000), self.proto.label());
-            if let Some(log) = self.log.as_mut() {
+            } else if let Some(log) = self.log.as_mut() {
                 log.all_txt(unix, &all_txt::tx_line(unix, dial, label, df, &text));
             }
             for i in 1..=(self.proto.timing().period_ms / 100) {
@@ -534,12 +589,17 @@ impl Engine {
                 self.air.transmitted(slot_ms, &text);
             }
         } else {
+            if self.air.live() && clock::raw_ns() >= self.gps_next && self.air.gps_start() {
+                // (moved on again when the answer is in)
+                self.gps_next = clock::raw_ns() + GPS_RETRY_NS;
+            }
             self.receive(slot_ms);
         }
         if let Some(e) = self.air.take_error() {
             eprintln!("slot {slot_ms}: radio: {e}");
         }
         self.air.slot_over(slot_ms);
+        self.keep_time();
         self.slots += 1;
         self.publish_status();
     }
@@ -580,6 +640,11 @@ impl Engine {
             return;
         }
         let (mut emitted, mut sicced) = (false, false);
+        let mut timing = SlotTiming {
+            slot_ms,
+            ..Default::default()
+        };
+        let since = |c: &dyn Clock| (c.now_ns() - t0) as f32 / 1e9;
         for i in 0..n_chunks {
             let t = t0 + (i as i64 + 1) * CHUNK_NS;
             // a live source arrives with the clock: the read waits for it; a recorded one is paced by the clock
@@ -610,6 +675,7 @@ impl Engine {
                     Ok(step) => self.rows(slot_ms, &step, true),
                     Err(e) => eprintln!("slot {slot_ms}: emit: {e}"),
                 }
+                timing.emit_s = since(&*self.clock);
                 self.decide(slot_ms);
             }
             if emitted && !sicced && t - t0 >= if ft4 { FT4_SIC_AT_NS } else { SIC_AT_NS } {
@@ -618,12 +684,15 @@ impl Engine {
                     Ok(step) => self.rows(slot_ms, &step, true),
                     Err(e) => eprintln!("slot {slot_ms}: sic: {e}"),
                 }
+                timing.sic_s = since(&*self.clock);
             }
         }
         match self.stream.finish() {
             Ok(step) => self.rows(slot_ms, &step, true),
             Err(e) => eprintln!("slot {slot_ms}: finish: {e}"),
         }
+        timing.end_s = since(&*self.clock);
+        self.timing = timing;
         if live && seen_peak > 0 {
             self.live_peak[par] = seen_peak;
         }
@@ -631,26 +700,137 @@ impl Engine {
         self.decide(slot_ms);
     }
 
-    /// The clock's offset moved by what the slot's decodes say of it (`clock::DtTrim`). A signal at DT +d in our grid means our clock is d ahead of the stations': the offset goes down by d.
+    /// The clock's offset moved by what the slot's decodes say of it (`clock::DtTrim`), within the GPS's limit (`clock::Discipline`). A signal at DT +d in our grid means our clock
+    /// is d ahead of the stations': the offset goes down by d.
     fn apply_dt_trim(&mut self) {
-        if let Some(c) = self.trim.take() {
-            let off = crate::clock::offset_ns() - (c as f64 * 1e9) as i64;
-            crate::clock::set_offset_ns(off);
+        let min = if self.discipline.has_gps() {
+            clock::DtTrim::MIN_GPS
+        } else {
+            clock::DtTrim::MIN
+        };
+        let Some(c) = self.trim.take(min) else { return };
+        let t = self
+            .discipline
+            .trim((c as f64 * 1e9) as i64, clock::raw_ns());
+        let limited = t.refused_ns > 0;
+        if !limited {
             eprintln!(
                 "clock: the band's median DT says {c:+.3} s; offset now {:+.3} s",
-                off as f64 / 1e9
+                t.offset_ns as f64 / 1e9
             );
+        } else if !self.at_limit {
+            eprintln!(
+                "clock: the band's DTs ask for {:.2} s more than the GPS allows: the clock stays {:+.2} s from the GPS's. If this holds on a busy band, the radio's GPS time is late: \
+                 measure it and give --gps-lag-ms",
+                t.refused_ns as f64 / 1e9,
+                self.discipline.trimmed_ns().unwrap_or(0) as f64 / 1e9
+            );
+        }
+        self.at_limit = limited;
+    }
+
+    /// A GPS value (`clock::sync_gps`): the start's, or one the air found while the engine ran.
+    pub fn gps_synced(&mut self, g: &clock::GpsSync) {
+        let raw = clock::raw_ns();
+        let before = clock::offset_ns();
+        let first = !self.discipline.has_gps();
+        if first
+            && (g.offset_ns - before).abs() > BIG_STEP_NS
+            && matches!(
+                self.session.snapshot().phase,
+                QsoPhase::Working | QsoPhase::Calling
+            )
+        {
+            // the radio got its fix in the middle of a contact: the step waits for its end
+            self.gps_next = raw + GPS_RETRY_NS;
+            return;
+        }
+        match self.discipline.sync(g, raw) {
+            clock::Synced::Taken(off) => {
+                self.gps_next = raw + if g.sharp { GPS_EVERY_NS } else { GPS_RETRY_NS };
+                if (off - before).abs() > DEAD_NS {
+                    self.trim.clear();
+                }
+                if (off - before).abs() > BIG_STEP_NS {
+                    // the slot a frame waits for is no longer coming
+                    self.frame = None;
+                }
+                eprintln!(
+                    "clock: the radio's GPS: offset {:+.3} s ({:+.3} s from before; +-{:.3} s, {} reads)",
+                    off as f64 / 1e9,
+                    (off - before) as f64 / 1e9,
+                    g.err_ns as f64 / 1e9,
+                    g.reads
+                );
+            }
+            clock::Synced::Coarse => self.gps_next = raw + GPS_RETRY_NS,
+            clock::Synced::Doubted { by_ns } => {
+                self.gps_next = raw + GPS_RETRY_NS;
+                eprintln!(
+                    "clock: the radio's GPS says {:+.3} s from its last value: not believed until it says it twice",
+                    by_ns as f64 / 1e9
+                );
+            }
         }
     }
 
-    /// `n` slots from `first_slot` (UTC seconds of a boundary), or until the stop flag when `n` is `None`.
+    /// Between slots: the wall clock's jumps, and the radio's GPS (asked in the background, in a slot we do not transmit in).
+    fn keep_time(&mut self) {
+        if !self.air.live() {
+            return;
+        }
+        let raw = clock::raw_ns();
+        if let Some(j) = self.discipline.follow_wall(clock::wall_ns(), raw) {
+            self.trim.clear();
+            self.frame = None;
+            eprintln!(
+                "clock: the machine's clock was set, {:+.3} s: followed",
+                j as f64 / 1e9
+            );
+        }
+        match self.air.gps_take() {
+            Some(Some(g)) => self.gps_synced(&g),
+            Some(None) => self.gps_next = raw + GPS_RETRY_NS,
+            None => {}
+        }
+    }
+
+    /// The slot after `prev`: the next on the grid, unless the clock or a stall has moved past it. A live source that fell behind (a link that was down, a clock that was set)
+    /// goes to the slot the clock is in, or to the next one when more than a second of it is gone: slots that are over are not worked off one by one.
+    pub fn next_slot(&self, prev: i64) -> i64 {
+        let p = self.proto.timing().period_ms;
+        let next = prev + p;
+        if !self.air.live() {
+            return next;
+        }
+        let now = self.clock.now_ns().div_euclid(1_000_000);
+        let cur = now - now.rem_euclid(p);
+        if next.rem_euclid(p) != 0 || next < cur || next > cur + p {
+            // (off the grid: the protocol was changed)
+            if now - cur < 1_000 { cur } else { cur + p }
+        } else {
+            next
+        }
+    }
+
+    /// `n` slots from `first_slot` (UTC milliseconds of a boundary), or until the stop flag when `n` is `None`.
     pub fn run(&mut self, first_slot: i64, n: Option<usize>) {
         let mut s = first_slot;
         let mut done = 0;
         while !self.stop.load(Ordering::Relaxed) && n.is_none_or(|n| done < n) {
             self.step_slot(s);
-            s += self.proto.timing().period_ms;
+            s = self.next_slot(s);
             done += 1;
         }
+    }
+}
+
+/// A clock change that makes the DTs heard so far stale.
+const DEAD_NS: i64 = 30_000_000;
+
+/// Drop the older half when a history is full.
+fn cap<T>(v: &mut Vec<T>) {
+    if v.len() >= HISTORY {
+        v.drain(..HISTORY / 2);
     }
 }

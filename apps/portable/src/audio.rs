@@ -3,12 +3,23 @@
 //! The commands are data (`Command`), so a test substitutes a shell that makes or swallows raw samples, and a board's device name is a setting, not code.
 //!
 //! The device is opened through ALSA's `plughw:` layer by default, which converts the card's own format (24-bit, say) to the 16-bit stereo asked for here; `-t raw -f S16_LE -r 48000 -c 2`.
-//! **Not run against a sound card** (this machine has none, 2026-12-09); the filters and the process plumbing are tested.
+//! **Not run against a sound card** (this machine has none, 2026-12-24); the filters, the process plumbing, the timing against a stand-in for `arecord` / `aplay` with their buffers
+//! (`mockradio`'s USB radio) and a cable that is pulled and put back are tested.
+//!
+//! **A cable that is pulled** ends both programs. They are started again every second until they stay up; what the card made meanwhile is lost, and the stream's clock starts anew.
 
 use std::io::{Read, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Command as Proc, Stdio};
+use std::process::{Child, ChildStdin, Command as Proc, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::mpsc::{Receiver, sync_channel};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+use mfsk_core::slotgrid::AnchorEstimate;
+
+/// The buffer `aplay` is asked for, and the period both programs are.
+pub const CARD_BUFFER_MS: i64 = 150;
+pub const PERIOD_MS: i64 = 20;
 
 /// The card's rate and the decoder's.
 pub const CARD_RATE: usize = 48_000;
@@ -125,16 +136,23 @@ pub struct Command {
 }
 
 impl Command {
-    /// `arecord` of `device` (`plughw:CARD=QDX,DEV=0`, `default`): raw 16-bit stereo at 48 kHz.
+    /// `arecord` of `device` (`plughw:CARD=QDX,DEV=0`, `default`): raw 16-bit stereo at 48 kHz, handed over every 20 ms (its own default is a quarter of a 500 ms buffer: the
+    /// audio would come 125 ms at a time, late by as much). The 500 ms buffer stays: it costs no delay, and a machine that is busy for a moment loses nothing.
     pub fn arecord(device: &str) -> Self {
-        Self::alsa("arecord", device)
+        Self::alsa("arecord", device, 500)
     }
+    /// `aplay` to `device` with a buffer of [`CARD_BUFFER_MS`] (its default of 500 ms would be heard as half a second of delay).
     pub fn aplay(device: &str) -> Self {
-        Self::alsa("aplay", device)
+        Self::alsa("aplay", device, CARD_BUFFER_MS)
     }
-    fn alsa(program: &str, device: &str) -> Self {
+    fn alsa(program: &str, device: &str, buffer_ms: i64) -> Self {
+        let (buffer, period) = (
+            format!("--buffer-time={}", buffer_ms * 1000),
+            format!("--period-time={}", PERIOD_MS * 1000),
+        );
         let args = [
-            "-q", "-D", device, "-t", "raw", "-f", "S16_LE", "-r", "48000", "-c", "2",
+            "-q", "-D", device, "-t", "raw", "-f", "S16_LE", "-r", "48000", "-c", "2", &buffer,
+            &period,
         ];
         Command {
             program: program.into(),
@@ -161,6 +179,21 @@ pub trait AudioIn: Send {
     fn seek(&mut self, _utc_ms: i64) -> usize {
         self.flush()
     }
+    /// How many samples of the last [`AudioIn::seek`]'s place on are gone (read already): the clock was moved forward, so this slot begins before the last one's samples end. The reader
+    /// fills them in; without that this slot, and every one after it, would be read late by as much.
+    fn behind(&self) -> usize {
+        0
+    }
+    /// The next `n` samples of the stream will not be waited for: when they come they are dropped, so what follows them keeps its place.
+    fn skip(&mut self, _n: usize) {}
+    /// The last [`AudioIn::seek`] placed the stream by its own clock (not by whatever was queued at that moment).
+    fn timed(&self) -> bool {
+        true
+    }
+    /// The audio is arriving.
+    fn up(&self) -> bool {
+        true
+    }
     /// Samples lost so far (a queue that overflowed, packets that never came).
     fn dropped(&self) -> u64;
 }
@@ -170,6 +203,10 @@ pub trait AudioOut: Send {
     fn write(&mut self, samples: &[i16]) -> Result<(), String>;
     /// How long after `write` returns the first sample is heard on the air (the device's buffer): a frame is written this long before it is due.
     fn lead_ms(&self) -> i64;
+    /// Open the device again after a `write` that failed.
+    fn reopen(&mut self) -> Result<(), String> {
+        Err("this output does not come back".into())
+    }
 }
 
 /// The queue between a reader thread and the engine: chunks in, `read` / `flush` / `seek` out. Every chunk carries the index of its first sample in the stream, so a lost chunk
@@ -182,6 +219,101 @@ pub struct ChunkQueue {
     /// Samples before this index are dropped as they come.
     skip_to: u64,
     pub dropped: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+/// Where a stream's samples lie in time, from their arrivals (`AnchorEstimate`): shared by the thread that receives them and the end that reads them. The anchor is on the
+/// machine's time line ([`crate::clock::raw_ns`]) and says when the stream's sample 0 was made; 0 while it is not known.
+pub struct StreamClock {
+    anchor: Arc<AtomicI64>,
+    est: AnchorEstimate,
+    k_base: u64,
+}
+
+impl StreamClock {
+    /// Samples that must be in before the estimate is used: 2 s (what a radio or a card had buffered comes first, in a burst).
+    const SETTLED: u64 = 2 * DECODER_RATE as u64;
+
+    pub fn new(anchor: Arc<AtomicI64>) -> Self {
+        Self {
+            anchor,
+            est: AnchorEstimate::new(DECODER_RATE as u32, 30.0),
+            k_base: 0,
+        }
+    }
+    /// The stream (re)starts: its next sample has index `k`.
+    pub fn start(&mut self, k: u64) {
+        self.stop();
+        self.k_base = k;
+        self.est = AnchorEstimate::new(DECODER_RATE as u32, 30.0);
+    }
+    /// The stream ended: where its samples lie says nothing of the next one's.
+    pub fn stop(&mut self) {
+        self.anchor.store(0, Ordering::Relaxed);
+    }
+    /// The samples before index `count` had all arrived at `raw_ns`.
+    pub fn arrived(&mut self, count: u64, raw_ns: i64) {
+        let done = count - self.k_base;
+        let best = self.est.push_elapsed(done, done as i64 * SAMPLE_NS, raw_ns);
+        if done >= Self::SETTLED {
+            self.anchor
+                .store(best - self.k_base as i64 * SAMPLE_NS, Ordering::Relaxed);
+        }
+    }
+}
+
+const SAMPLE_NS: i64 = 1_000_000_000 / DECODER_RATE as i64;
+
+/// A [`ChunkQueue`] that is read by the clock: the sample at a UTC instant is found by the stream's own sample clock ([`StreamClock`]), whatever time its packet arrived at.
+pub struct TimedQueue {
+    q: ChunkQueue,
+    anchor: Arc<AtomicI64>,
+    timed: bool,
+    behind: usize,
+}
+
+impl TimedQueue {
+    pub fn new(q: ChunkQueue, anchor: Arc<AtomicI64>) -> Self {
+        Self {
+            q,
+            anchor,
+            timed: false,
+            behind: 0,
+        }
+    }
+}
+
+impl AudioIn for TimedQueue {
+    fn read(&mut self, n: usize, wait: Duration) -> Vec<i16> {
+        self.q.read(n, wait)
+    }
+    fn flush(&mut self) -> usize {
+        self.q.flush()
+    }
+    fn seek(&mut self, utc_ms: i64) -> usize {
+        let a = self.anchor.load(Ordering::Relaxed);
+        self.timed = a != 0;
+        self.behind = 0;
+        if a == 0 {
+            return self.q.flush();
+        }
+        // the anchor is on the machine's own time line; `utc_ms` is UTC
+        let k = ((utc_ms * 1_000_000 - crate::clock::offset_ns() - a) / SAMPLE_NS).max(0) as u64;
+        let n = self.q.skip_to(k);
+        self.behind = self.q.position().saturating_sub(k) as usize;
+        n
+    }
+    fn behind(&self) -> usize {
+        self.behind
+    }
+    fn skip(&mut self, n: usize) {
+        self.q.skip_to(self.q.position() + n as u64);
+    }
+    fn timed(&self) -> bool {
+        self.timed
+    }
+    fn dropped(&self) -> u64 {
+        self.q.dropped()
+    }
 }
 
 /// The sending end, for the reader thread.
@@ -270,10 +402,8 @@ impl ChunkQueue {
         if self.start_k < self.skip_to {
             let d = ((self.skip_to - self.start_k) as usize).min(self.pending.len());
             self.pending.drain(..d);
+            // (no further than what has come: the rest is dropped as it comes)
             self.start_k += d as u64;
-            if self.pending.is_empty() {
-                self.start_k = self.start_k.max(self.skip_to);
-            }
         }
     }
 
@@ -289,11 +419,12 @@ impl ChunkQueue {
         self.start_k
     }
 
-    /// Drop everything before stream index `k` (what is queued, and what comes): how many samples.
+    /// Drop everything before stream index `k` (what is queued, and what comes): how many samples. The latest call counts, also when it asks for less than an earlier one: a
+    /// position computed while the stream had stopped lies ahead of where the stream goes on.
     pub fn skip_to(&mut self, k: u64) -> usize {
         self.take_all();
         let before = self.pending.len();
-        self.skip_to = self.skip_to.max(k);
+        self.skip_to = k;
         self.apply_skip();
         before - self.pending.len()
     }
@@ -317,7 +448,7 @@ impl AudioIn for ChunkQueue {
     fn flush(&mut self) -> usize {
         self.take_all();
         let n = self.pending.len();
-        self.skip_to = self.skip_to.max(self.end_k());
+        self.skip_to = self.end_k();
         self.apply_skip();
         n
     }
@@ -327,63 +458,143 @@ impl AudioIn for ChunkQueue {
     }
 }
 
+/// A card that gives nothing for this long is taken for gone and its program started again (one that hangs on a pulled cable instead of ending).
+const SILENT_NS: i64 = 3_000_000_000;
+const RESPAWN: Duration = Duration::from_secs(1);
+
 /// The card's receive audio as 8 kHz mono chunks. A reader thread drains the child's pipe (a stalled decoder must not stall the card: the pipe would fill and samples be lost
-/// in the kernel unseen) into a bounded queue; when the queue is full the new chunk is dropped and counted, not waited for.
+/// in the kernel unseen) into a bounded queue; when the queue is full the new chunk is dropped and counted, not waited for. The slot's first sample is found by the stream's
+/// sample clock, as the network radio's is: flushing the queue at the boundary would keep or lose a period, by the moment it fell on.
 pub struct Capture {
-    child: Child,
-    q: ChunkQueue,
+    child: Arc<Mutex<Child>>,
+    stop: Arc<AtomicBool>,
+    q: TimedQueue,
+    /// When the last audio came (`raw_ns`); 0 while the program is not running.
+    last: Arc<AtomicI64>,
 }
 
 impl Capture {
     pub fn spawn(cmd: &Command) -> Result<Self, String> {
-        let mut child = Proc::new(&cmd.program)
-            .args(&cmd.args)
-            .stdout(Stdio::piped())
-            .stdin(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("{}: {e}", cmd.program))?;
-        let mut out: ChildStdout = child.stdout.take().ok_or("no stdout")?;
+        let start = |cmd: &Command, quiet: bool| {
+            let mut p = Proc::new(&cmd.program);
+            p.args(&cmd.args)
+                .stdout(Stdio::piped())
+                .stdin(Stdio::null());
+            if quiet {
+                // a device that is not back yet is not worth a line a second
+                p.stderr(Stdio::null());
+            }
+            p.spawn().map_err(|e| format!("{}: {e}", cmd.program))
+        };
+        let mut first = start(cmd, false)?;
+        let mut out = first.stdout.take().ok_or("no stdout")?;
+        let child = Arc::new(Mutex::new(first));
         let (mut sink, q) = ChunkQueue::new();
+        let anchor = Arc::new(AtomicI64::new(0));
+        let mut clock = StreamClock::new(anchor.clone());
+        let stop = Arc::new(AtomicBool::new(false));
+        let last = Arc::new(AtomicI64::new(crate::clock::raw_ns()));
+        let (cmd, child2, stop2, last2) = (cmd.clone(), child.clone(), stop.clone(), last.clone());
         std::thread::Builder::new()
             .name("capture".into())
             .spawn(move || {
-                let mut down = Down6::new();
                 let mut buf = vec![0u8; 4 * 960]; // 960 stereo frames = 20 ms
-                let mut carry: Vec<u8> = vec![];
                 loop {
-                    let n = match out.read(&mut buf) {
-                        Ok(0) | Err(_) => return,
-                        Ok(n) => n,
-                    };
-                    carry.extend_from_slice(&buf[..n]);
-                    let frames = carry.len() / 4;
-                    let mono: Vec<i16> = carry[..frames * 4]
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .map(|f| {
-                            ((i16::from_le_bytes([f[0], f[1]]) as i32
-                                + i16::from_le_bytes([f[2], f[3]]) as i32)
-                                / 2) as i16
-                        })
-                        .collect();
-                    carry.drain(..frames * 4);
-                    let mut o = vec![];
-                    down.process(&mono, &mut o);
-                    sink.push(o);
+                    let mut down = Down6::new();
+                    let mut carry: Vec<u8> = vec![];
+                    clock.start(sink.count());
+                    while let Ok(n @ 1..) = out.read(&mut buf) {
+                        let now = crate::clock::raw_ns();
+                        last2.store(now, Ordering::Relaxed);
+                        carry.extend_from_slice(&buf[..n]);
+                        let frames = carry.len() / 4;
+                        let mono: Vec<i16> = carry[..frames * 4]
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .map(|f| {
+                                ((i16::from_le_bytes([f[0], f[1]]) as i32
+                                    + i16::from_le_bytes([f[2], f[3]]) as i32)
+                                    / 2) as i16
+                            })
+                            .collect();
+                        carry.drain(..frames * 4);
+                        let mut o = vec![];
+                        down.process(&mono, &mut o);
+                        sink.push(o);
+                        clock.arrived(sink.count(), now);
+                    }
+                    // the program ended (the cable was pulled): again, until it stays
+                    clock.stop();
+                    last2.store(0, Ordering::Relaxed);
+                    loop {
+                        if let Ok(mut c) = child2.lock() {
+                            let _ = c.kill();
+                            let _ = c.wait();
+                        }
+                        std::thread::sleep(RESPAWN);
+                        if stop2.load(Ordering::Relaxed) || sink.is_closed() {
+                            return;
+                        }
+                        if let Ok(mut c) = start(&cmd, true)
+                            && let Some(o) = c.stdout.take()
+                            && let Ok(mut slot) = child2.lock()
+                        {
+                            *slot = c;
+                            out = o;
+                            break;
+                        }
+                    }
                 }
             })
             .map_err(|e| e.to_string())?;
-        Ok(Capture { child, q })
+        Ok(Capture {
+            child,
+            stop,
+            q: TimedQueue::new(q, anchor),
+            last,
+        })
+    }
+
+    /// End the program if it has given nothing for [`SILENT_NS`]: the reader starts it again.
+    fn watch(&self) {
+        let l = self.last.load(Ordering::Relaxed);
+        if l != 0
+            && crate::clock::raw_ns() - l > SILENT_NS
+            && let Ok(mut c) = self.child.lock()
+        {
+            self.last.store(crate::clock::raw_ns(), Ordering::Relaxed);
+            let _ = c.kill();
+        }
     }
 }
 
 impl AudioIn for Capture {
     fn read(&mut self, n: usize, wait: Duration) -> Vec<i16> {
-        self.q.read(n, wait)
+        let v = self.q.read(n, wait);
+        if v.len() < n {
+            self.watch();
+        }
+        v
     }
     fn flush(&mut self) -> usize {
         self.q.flush()
+    }
+    fn seek(&mut self, utc_ms: i64) -> usize {
+        self.q.seek(utc_ms)
+    }
+    fn skip(&mut self, n: usize) {
+        self.q.skip(n)
+    }
+    fn timed(&self) -> bool {
+        self.q.timed()
+    }
+    fn behind(&self) -> usize {
+        self.q.behind()
+    }
+    fn up(&self) -> bool {
+        let l = self.last.load(Ordering::Relaxed);
+        l != 0 && crate::clock::raw_ns() - l < SILENT_NS
     }
     fn dropped(&self) -> u64 {
         self.q.dropped()
@@ -392,32 +603,71 @@ impl AudioIn for Capture {
 
 impl Drop for Capture {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.stop.store(true, Ordering::Relaxed);
+        if let Ok(mut c) = self.child.lock() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
     }
+}
+
+/// The bytes a pipe holds, made as small as it goes on Linux: `aplay` is fed through one, and the kernel's default of 64 KB is 0.34 s of 48 kHz stereo between `write` and the card,
+/// which every transmission would be late by (and its end cut by the PTT). Elsewhere (a development host) the default is reported.
+fn shrink_pipe(p: &ChildStdin) -> usize {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        // `fcntl(2)`, from the C library std links: F_SETPIPE_SZ, F_GETPIPE_SZ (linux/fcntl.h)
+        unsafe extern "C" {
+            fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+        }
+        const F_SETPIPE_SZ: i32 = 1031;
+        const F_GETPIPE_SZ: i32 = 1032;
+        let fd = p.as_raw_fd();
+        // SAFETY: `fd` is open for the life of `p`, and neither command touches memory of ours
+        let n = unsafe {
+            fcntl(fd, F_SETPIPE_SZ, 4096i32);
+            fcntl(fd, F_GETPIPE_SZ)
+        };
+        if n > 0 {
+            return n as usize;
+        }
+    }
+    let _ = p;
+    65_536
 }
 
 /// The card's transmit audio: 8 kHz mono in, 48 kHz stereo to `aplay`. Streamed: the process is kept open and silence is written between frames (the IC-705 measurement in
 /// `IC705_NETWORK_REMOTE.md`: audio sent only while keyed left the radio's buffer empty and the transmitter's products 10 dB worse).
 pub struct Playback {
+    cmd: Command,
     child: Child,
     stdin: Option<ChildStdin>,
     up: Up6,
+    pipe_bytes: usize,
 }
 
 impl Playback {
     pub fn spawn(cmd: &Command) -> Result<Self, String> {
-        let mut child = Proc::new(&cmd.program)
-            .args(&cmd.args)
-            .stdin(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("{}: {e}", cmd.program))?;
-        let stdin = child.stdin.take().ok_or("no stdin")?;
+        let (child, stdin, pipe_bytes) = Self::start(cmd, false)?;
         Ok(Playback {
+            cmd: cmd.clone(),
             child,
             stdin: Some(stdin),
             up: Up6::new(),
+            pipe_bytes,
         })
+    }
+    fn start(cmd: &Command, quiet: bool) -> Result<(Child, ChildStdin, usize), String> {
+        let mut p = Proc::new(&cmd.program);
+        p.args(&cmd.args).stdin(Stdio::piped());
+        if quiet {
+            p.stderr(Stdio::null());
+        }
+        let mut child = p.spawn().map_err(|e| format!("{}: {e}", cmd.program))?;
+        let stdin = child.stdin.take().ok_or("no stdin")?;
+        let n = shrink_pipe(&stdin);
+        Ok((child, stdin, n))
     }
     /// Write 8 kHz samples (blocks when the card's buffer is full: that is the pacing).
     pub fn write(&mut self, samples: &[i16]) -> Result<(), String> {
@@ -440,9 +690,26 @@ impl AudioOut for Playback {
     fn write(&mut self, samples: &[i16]) -> Result<(), String> {
         Playback::write(self, samples)
     }
-    /// `aplay`'s buffer, asked for as 150 ms (`radio.rs`): an assumption, not read back from the card.
+    /// What lies between `write` and the card: the pipe, the period `aplay` holds in its hand and the buffer it was asked for. Derived, **not read back from a card** (the card's
+    /// driver may round the buffer): the DT of our own frame on another receiver is the check.
     fn lead_ms(&self) -> i64 {
-        150
+        CARD_BUFFER_MS + PERIOD_MS + (self.pipe_bytes * 1000 / (CARD_RATE * 4)) as i64
+    }
+    fn reopen(&mut self) -> Result<(), String> {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        self.stdin = None;
+        let (child, stdin, n) = Self::start(&self.cmd, true)?;
+        self.child = child;
+        self.stdin = Some(stdin);
+        self.pipe_bytes = n;
+        self.up = Up6::new();
+        // a program whose device is not there starts and ends at once: up only when it takes a period and is still running
+        std::thread::sleep(Duration::from_millis(200));
+        match self.child.try_wait() {
+            Ok(None) => Ok(()),
+            _ => Err("the device is not back".into()),
+        }
     }
 }
 
@@ -543,6 +810,41 @@ mod tests {
         let rest = c.read(100_000, Duration::from_millis(300));
         assert!(rest.len() <= 1_000, "{}", rest.len());
         let _ = std::fs::remove_file(p);
+    }
+
+    /// A stream read by its own clock, whatever is done to the offset: the slot's first sample is the one made at its boundary; a clock that is moved forward leaves a slot whose
+    /// first samples were read with the last one, and says how many; a place asked for while the stream stood still does not hold back what comes when it goes on.
+    #[test]
+    fn a_seek_finds_the_sample_made_at_the_boundary() {
+        // (the offset of the process is not touched: 0 here)
+        let anchor = Arc::new(AtomicI64::new(0));
+        let (mut sink, q) = ChunkQueue::new();
+        let mut q = TimedQueue::new(q, anchor.clone());
+        let mut clock = StreamClock::new(anchor);
+        let t0 = 1_796_731_200_000i64; // ms: sample 0 is made here
+        let mut feed = |sink: &mut ChunkSink, secs: usize, from: i64| {
+            for i in 0..secs * 50 {
+                let k = sink.count();
+                sink.push((0..160).map(|j| ((k + j) / 80) as i16).collect());
+                clock.arrived(sink.count(), (from + (i as i64 + 1) * 20) * 1_000_000);
+            }
+        };
+        q.seek(t0);
+        assert!(!q.timed(), "no clock before the stream has run");
+        feed(&mut sink, 5, t0);
+        // sample k carries k / 80: hundredths of a second
+        q.seek(t0 + 3_000);
+        assert!(q.timed());
+        assert_eq!((q.behind(), q.read(8_000, Duration::ZERO)[0]), (0, 300));
+        // the next slot begins 0.4 s before what has been read: 3 200 samples are gone
+        q.seek(t0 + 3_600);
+        assert_eq!((q.behind(), q.read(80, Duration::ZERO)[0]), (3_200, 400));
+        // the stream stood still while the clock went on: a place 100 s ahead was asked for, and then the right one
+        q.seek(t0 + 103_600);
+        q.seek(t0 + 4_500);
+        feed(&mut sink, 1, t0 + 5_000);
+        let v = q.read(80, Duration::ZERO);
+        assert!(!v.is_empty(), "held back by the earlier place");
     }
 
     /// A program that does not exist is an error at once, not a silent source.

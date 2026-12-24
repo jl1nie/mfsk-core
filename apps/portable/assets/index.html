@@ -68,7 +68,7 @@ body.dark #cq{color:#000}
   </div>
   <button id="halt">HALT</button>
   <div id="callbar"><div>Call <b id="callwho"></b> ?</div><div class="row"><button id="callgo">CALL</button><button id="callno">cancel</button></div></div>
-  <div class="row"><button id="rearm">ARM +40</button><button id="theme">sun / dark</button></div>
+  <div class="row"><button id="rearm">ARM 40</button><button id="theme">sun / dark</button></div>
  </section>
 
  <section id="heard"><h2>HEARD · tap a CQ to call</h2><div id="rows"></div></section>
@@ -77,7 +77,7 @@ body.dark #cq{color:#000}
   <div id="bands"></div>
   <div id="modes"><button data-m="ft8">FT8</button><button data-m="ft4">FT4</button></div>
   <div class="two"><label>Reference<select id="refkind"><option>POTA</option><option>SOTA</option></select></label><span></span></div>
-  <div class="two"><label>number (JA-0001 · JA/TK-001)<input id="refid" autocapitalize="characters" autocomplete="off"></label><button id="refset">SET</button></div>
+  <div class="two"><label>number (JP-0001 · JA/TK-001)<input id="refid" autocapitalize="characters" autocomplete="off"></label><button id="refset">SET</button></div>
   <div class="two"><label>Stop after N QSOs (0 = never)<input id="tgt" inputmode="numeric" autocomplete="off"></label><button id="tgtset">SET</button></div>
   <div class="two"><label>My call · grid<input id="me" autocapitalize="characters" autocomplete="off" placeholder="JL1NIE PM95"></label><button id="meset">SET</button></div>
   <div class="two"><button id="newact">NEW ACTIVATION (reset count)</button><span></span></div>
@@ -144,7 +144,8 @@ function drawRows(){
 }
 function askCall(c){pend=c;$('callwho').textContent=c;$('callbar').classList.add('on')}
 
-function onStatus(j){st=j;drawTop()}
+// 'no link' (the engine's word for the source): the page is live, the radio is not
+function onStatus(j){st=j;if(j.source==='no link')setLink('RADIO: NO LINK',true);drawTop()}
 function onRow(r,id){if(id!=null){if(id<=lastSeq)return;lastSeq=id}rows.unshift(r);if(rows.length>40)rows.pop();drawRows()}
 
 function setLink(t,bad){const e=$('link');e.textContent=t;e.className=bad?'bad':''}
@@ -172,7 +173,7 @@ function poll(){
 
 $('cq').onclick=()=>{const m=$('cqmod').value;seq(['cq'+(m?' '+m:''),'arm'],'CQ started')};
 $('halt').onclick=()=>seq(['disarm','stop'],'HALTED');
-$('rearm').onclick=()=>seq(['arm'],'armed');
+$('rearm').onclick=()=>seq(['arm 40'],'armed for 40 transmissions');
 $('callgo').onclick=()=>{const c=pend;$('callbar').classList.remove('on');pend=null;if(c)seq(['call '+c,'arm'],'calling '+c)};
 $('callno').onclick=()=>{$('callbar').classList.remove('on');pend=null};
 $('theme').onclick=()=>{document.body.classList.toggle('dark');try{localStorage.setItem('dark',document.body.classList.contains('dark')?'1':'')}catch(e){}};

@@ -39,6 +39,8 @@ fn run(e: &mut Engine, from: i64, slots: i64) {
     for i in 0..slots {
         e.step_slot((from + 15 * i) * 1000);
     }
+    // the card is written by its own thread
+    assert!(e.logbook_mut().unwrap().flush(Duration::from_secs(10)));
 }
 
 fn read(d: &std::path::Path, name: &str) -> String {
@@ -189,6 +191,113 @@ fn a_log_that_cannot_be_written_does_not_stop_the_qso() {
         "{} errors",
         e.logbook().unwrap().errors()
     );
+    // the card is back: the next record takes the contact with it
+    std::fs::remove_file(&blocker).unwrap();
+    run(&mut e, START + 15 * 8, 1);
+    let adi: Vec<String> = names(&blocker.join("logs"))
+        .into_iter()
+        .filter(|n| n.ends_with(".adi"))
+        .collect();
+    assert_eq!(adi.len(), 1, "the contact is lost: {adi:?}");
+    let a = read(&blocker.join("logs"), &adi[0]);
+    assert_eq!(a.matches("<call:4>W1AW").count(), 1, "{a}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A card that hangs until the queue is full: `ALL.TXT` lines are lost and counted, the contacts are all written once it goes on, in order.
+#[test]
+#[cfg(unix)]
+fn a_full_queue_loses_lines_and_no_contact() {
+    use mfsk_app_shared_hosttest::adif::Qso;
+    let d = dir("full");
+    std::fs::create_dir_all(&d).unwrap();
+    let fifo = d.join("ALL-20261208.TXT");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let mut log = Logbook::open(&d);
+    for _ in 0..mfsk_portable::logbook::QUEUE + 100 {
+        log.all_txt(START, "a line\n");
+    }
+    assert!(log.errors() >= 90, "{} lines counted", log.errors());
+    for i in 0..5 {
+        log.contact(&Qso {
+            call: ["W1AW", "K1ABC", "JA1XYZ", "VK3ABC", "G4ABC"][i as usize],
+            grid: "FN31",
+            mode: "FT8",
+            rst_sent: -10,
+            rst_rcvd: Some(-10),
+            on_unix: START + 60 * i,
+            off_unix: START + 60 * i + 45,
+            dial_hz: None,
+            my_call: "JL1NIE/P",
+            my_grid: "PM95",
+            my_sota_ref: None,
+            my_pota_ref: None,
+        });
+    }
+    // open for both ends and kept so: the writer opens it once a line, and what it wrote (7 KB) stays in the pipe
+    let reader = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&fifo)
+        .unwrap();
+    assert!(log.flush(Duration::from_secs(20)));
+    let adi: Vec<String> = names(&d)
+        .into_iter()
+        .filter(|n| n.ends_with(".adi"))
+        .collect();
+    let a = read(&d, &adi[0]);
+    let at: Vec<Option<usize>> = ["W1AW", "K1ABC", "JA1XYZ", "VK3ABC", "G4ABC"]
+        .iter()
+        .map(|c| a.find(&format!(">{c}")))
+        .collect();
+    assert!(
+        at.iter().all(Option::is_some) && at.is_sorted(),
+        "{at:?} in {a}"
+    );
+    drop(log);
+    drop(reader);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A card that stops answering in the middle of a write (here a FIFO nobody reads, which blocks its writer for ever) holds up the log's thread, not the slots: the contact runs to
+/// its end, in the time it takes without a log.
+#[test]
+#[cfg(unix)]
+fn a_card_that_hangs_does_not_hold_up_the_slots() {
+    let d = dir("hang");
+    std::fs::create_dir_all(&d).unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(d.join("ALL-20261208.TXT"))
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let d2 = d.clone();
+    std::thread::spawn(move || {
+        let mut e = engine(Far::hunter("W1AW", "FN31", 0, 1_000.0), Logbook::open(&d2));
+        send(&mut e, "me JL1NIE/P PM95");
+        send(&mut e, "cq 1");
+        send(&mut e, "arm 40");
+        for i in 0..8 {
+            e.step_slot((START + 15 * i) * 1000);
+        }
+        let _ = tx.send(e.logged.len());
+    });
+    // 8 slots decode in well under a second in release; the limit only tells a hang from a run
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(120)),
+        Ok(1),
+        "the slot path waited for the card"
+    );
+    // let the writer go, so the thread ends
+    let _ = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(d.join("ALL-20261208.TXT"));
     let _ = std::fs::remove_dir_all(&d);
 }
 

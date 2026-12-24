@@ -2,7 +2,7 @@
 //! The clock trimmed from the band's own DTs, over the mock IC-705 in real time. Its own test binary: the clock offset is one value for the process, and this sets it.
 
 mod common;
-use common::{engine_over_the_network, load, next_boundary, reference};
+use common::{engine_over_the_network_with, load, next_boundary, reference};
 use mfsk_portable::air::{Proto, WavAir, to_8k};
 use mfsk_portable::clock::{offset_ns, set_offset_ns};
 use mfsk_portable::mockradio::{MockRadio, World};
@@ -22,7 +22,8 @@ fn a_clock_that_is_wrong_is_walked_back_by_the_dts_of_what_is_decoded() {
         proto: Proto::Ft8,
     };
     let mock = MockRadio::start_with_world("user", "secret", world);
-    let mut e = engine_over_the_network(&mock);
+    // a radio without a GPS to ask: nothing holds the trim
+    let mut e = engine_over_the_network_with(&mock, false);
     e.dt_trim = true;
     set_offset_ns(-450_000_000);
     let mut slot = next_boundary(15_000, 2_000);

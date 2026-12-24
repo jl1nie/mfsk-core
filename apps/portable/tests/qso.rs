@@ -9,7 +9,7 @@ use mfsk_app_shared_hosttest::session::Logged;
 use mfsk_app_shared_hosttest::web_ui::QsoRole;
 use mfsk_portable::air::{Air, Far, Proto, SimAir};
 use mfsk_portable::clock::VirtualClock;
-use mfsk_portable::engine::{Engine, TxRecord};
+use mfsk_portable::engine::{CmdReq, Engine, TxRecord};
 use mfsk_portable::server::Hub;
 
 /// 2026-12-08 12:00:00 UTC; a multiple of 30 s, so its slot is parity 0. The far station transmits in parity 0, we in parity 1.
@@ -384,6 +384,32 @@ fn a_halt_during_our_keyed_slot_drops_the_frame() {
     );
 }
 
+/// The page's buttons work while the engine waits for a slot (up to a slot and a half at the start): the answer comes at once, not with the slot (the server gives up after 3 s, and the
+/// line would have been carried out after that).
+#[test]
+fn a_command_is_answered_while_the_first_slot_is_waited_for() {
+    use mfsk_portable::clock::PacedClock;
+    let mut e = Engine::new(
+        Box::new(PacedClock::from((START - 5) * 1_000_000_000, 1.0)),
+        Box::new(SimAir::new(1, -10.0, Far::silent())),
+    );
+    let (cmd_tx, cmd_rx) = std::sync::mpsc::sync_channel(4);
+    let (events, _rx) = std::sync::mpsc::sync_channel(64);
+    e.attach(cmd_rx, events);
+    std::thread::spawn(move || e.step_slot(START * 1000));
+    let (reply, answer) = std::sync::mpsc::sync_channel(1);
+    cmd_tx
+        .send(CmdReq {
+            line: "me JL1NIE/P PM95".into(),
+            reply,
+        })
+        .unwrap();
+    assert_eq!(
+        answer.recv_timeout(std::time::Duration::from_secs(2)),
+        Ok(Ok("ok".to_string()))
+    );
+}
+
 /// What a `/P` call costs, measured (2026-12-08, before `ApContext` took `/P`; after it, 2026-12-09, the same run gives 11 / 8: `activation_qso_sweep` has more seeds): the same sixteen noise seeds at -20.5 dB (2500 Hz), our CQ answered by a station that calls, twenty slots. `JL1NIE/P` is a compound
 /// call, so neither the AP nor (on the other side, not simulated here) the partner's can be aimed (`ap_is_not_engaged_for_a_compound_call`). Completed QSOs: standard call 11 / 16,
 /// `/P` 5 / 16; at -20 dB 15 / 11, at -21 dB 3 / 0, and the same at -19 dB or stronger. Seeds this few move the borderline numbers; the test asserts the direction only.
@@ -659,10 +685,13 @@ fn a_frame_the_radio_refused_is_marked_not_sent() {
         at: 0,
         calls,
     };
+    let d = std::env::temp_dir().join(format!("mfskp-refuse-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
     let mut e = Engine::new(
         Box::new(VirtualClock::new(START * 1_000_000_000)),
         Box::new(Refuse(inner)),
-    );
+    )
+    .with_logbook(mfsk_portable::logbook::Logbook::open(&d));
     send(&mut e, "me JL1NIE/P PM95");
     send(&mut e, "cq 1");
     send(&mut e, "arm 40");
@@ -673,6 +702,11 @@ fn a_frame_the_radio_refused_is_marked_not_sent() {
         e.tx_log
     );
     assert!(e.logged.is_empty(), "the far station never heard us");
+    // `ALL.TXT` holds what went out
+    drop(e);
+    let all = std::fs::read_to_string(d.join("ALL-20261208.TXT")).unwrap_or_default();
+    assert!(!all.contains(" Tx "), "{all}");
+    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// QSOs completed by an activator's CQ, by MyCall form, AP and SNR (2500 Hz): our CQ answered by a station that calls, twenty slots, `SEEDS` noise seeds. Our receive side only:
@@ -778,4 +812,46 @@ fn a_standard_activator_completes_a_qso_with_a_digit_station() {
         e.decodes
     );
     assert_eq!(e.logged[0].rec.call.as_str(), "W1AW/1");
+}
+
+/// A pile-up of twenty in virtual time: every contact in our log is in the partner's, nobody is logged twice, and the target ends the run.
+#[test]
+fn a_crowd_is_worked_to_the_target() {
+    let crowd = mfsk_portable::air::Crowd::new(3);
+    let callers = crowd.callers();
+    let mut e = Engine::new(
+        Box::new(VirtualClock::new(START * 1_000_000_000)),
+        Box::new(crowd),
+    );
+    for l in ["me JL1NIE/P PM95", "target 20", "cq 1 POTA", "arm 400"] {
+        send(&mut e, l);
+    }
+    run(&mut e, START, 240);
+    let callers = callers.lock().unwrap();
+    let logged: Vec<&str> = e.logged.iter().map(|l| l.rec.call.as_str()).collect();
+    println!(
+        "{} contacts in {} transmissions; {} stations came, {} left, {} missed an RR73",
+        logged.len(),
+        e.tx_log.len(),
+        callers.len(),
+        callers.iter().filter(|c| c.left).count(),
+        callers.iter().filter(|c| c.missed_rr73).count()
+    );
+    assert_eq!(logged.len(), 20, "{logged:?}");
+    let mut once = logged.clone();
+    once.sort();
+    once.dedup();
+    assert_eq!(once.len(), logged.len(), "logged twice: {logged:?}");
+    for c in &logged {
+        let far = callers
+            .iter()
+            .find(|f| f.call == *c)
+            .unwrap_or_else(|| panic!("{c} was never there"));
+        // the last partner's RR73 may be the run's last frame
+        assert!(
+            far.logged || far.left,
+            "{c} is in our log and not in theirs: {far:?}"
+        );
+    }
+    assert_eq!(e.session.activation().logged, 20);
 }

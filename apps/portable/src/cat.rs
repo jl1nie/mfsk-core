@@ -198,10 +198,14 @@ impl<L: Read + Write + Send> Cat for Kenwood<L> {
 ///
 /// The radio may echo our frames back (the menu's "USB Echo Back"): `civ_frame::parse` ignores frames that are not from the radio, so either setting works. Frames the radio sends
 /// on its own (the transceive announcements of the dial) are skipped while an answer is awaited. **Not run on a radio**: tested against a simulated IC-705.
+///
+/// **A line that failed (the cable was pulled) starts over with PTT off**: the radio may have been keyed when it went, and stays so ([`SerialLine`] opens the port again at the next command).
 pub struct CivSerial<L: Read + Write + Send> {
     link: L,
     addr: u8,
     reader: civ_frame::Reader,
+    /// The line failed since the last answer: unkey before anything else.
+    failed: bool,
 }
 
 use mfsk_app_shared_hosttest::civ_frame;
@@ -212,6 +216,7 @@ impl<L: Read + Write + Send> CivSerial<L> {
             link,
             addr: civ_frame::IC705_ADDR,
             reader: civ_frame::Reader::new(),
+            failed: false,
         }
     }
 
@@ -223,6 +228,23 @@ impl<L: Read + Write + Send> CivSerial<L> {
 
     /// [`CivSerial::ask`], the answer as the frame.
     fn ask_frame(&mut self, body: &[u8]) -> Result<Vec<u8>, String> {
+        if self.failed {
+            self.exchange(&[0x1c, 0x00, 0x00])?;
+        }
+        self.exchange(body)
+    }
+
+    fn exchange(&mut self, body: &[u8]) -> Result<Vec<u8>, String> {
+        let r = self.exchange_once(body);
+        self.failed = r.is_err();
+        if self.failed {
+            // half a frame of the old conversation is not the start of the next answer
+            self.reader = civ_frame::Reader::new();
+        }
+        r
+    }
+
+    fn exchange_once(&mut self, body: &[u8]) -> Result<Vec<u8>, String> {
         self.link
             .write_all(&civ_frame::build(self.addr, body))
             .map_err(|e| format!("CI-V write: {e}"))?;
@@ -306,6 +328,78 @@ impl<L: Read + Write + Send> Cat for CivSerial<L> {
     }
 }
 
+/// A serial port that is opened again after it failed (a USB cable that was pulled and put back: the old handle never works again, the device node comes back under the same
+/// `/dev/serial/by-id` name). Opening is tried once at each `write`; while the port is away, reads give nothing, which is "no answer".
+pub struct SerialLine {
+    open: Box<dyn FnMut() -> Result<Box<dyn Port>, String> + Send>,
+    port: Option<Box<dyn Port>>,
+}
+
+/// What a line is read from and written to: a tty's file, a socket in the tests.
+pub trait Port: Read + Write + Send {}
+impl<T: Read + Write + Send> Port for T {}
+
+impl SerialLine {
+    /// `open` is called now, and again after each failure.
+    pub fn new(
+        mut open: impl FnMut() -> Result<Box<dyn Port>, String> + Send + 'static,
+    ) -> Result<Self, String> {
+        let port = Some(open()?);
+        Ok(Self {
+            open: Box::new(open),
+            port,
+        })
+    }
+
+    /// The tty at `path` ([`open_serial_baud`]).
+    pub fn tty(path: &str, baud: u32) -> Result<Self, String> {
+        let path = path.to_string();
+        Self::new(move || Ok(Box::new(open_serial_baud(&path, baud)?) as Box<dyn Port>))
+    }
+}
+
+impl Write for SerialLine {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        if let Some(p) = &mut self.port {
+            match p.write(b) {
+                Ok(n) if n > 0 => return Ok(n),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(e),
+                _ => self.port = None,
+            }
+        }
+        let p = (self.open)().map_err(io::Error::other)?;
+        self.port.insert(p).write(b)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.port.as_mut().map_or(Ok(()), |p| p.flush())
+    }
+}
+
+impl Read for SerialLine {
+    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+        let Some(p) = &mut self.port else {
+            return Ok(0);
+        };
+        match p.read(b) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => Err(e),
+            // a socket's timeout is a tty's empty read
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                Ok(0)
+            }
+            Err(e) => {
+                self.port = None;
+                Err(e)
+            }
+            ok => ok,
+        }
+    }
+}
+
 /// Open a CAT serial device (a QDX's `/dev/serial/by-id/usb-QRP_Labs_QDX_Transceiver-if00`, a `ttyACM`) raw, no echo, a 1 s read timeout (a read that returns 0 bytes is "no answer").
 /// The line is set with `stty` (no new dependency).
 pub fn open_serial(path: &str) -> Result<std::fs::File, String> {
@@ -322,15 +416,18 @@ pub fn open_serial_baud(path: &str, baud: u32) -> Result<std::fs::File, String> 
             "raw",
             "-echo",
             "-hupcl",
+            // (no waiting for a carrier that a virtual port may not report)
+            "clocal",
             "min",
             "0",
             "time",
             "10",
         ])
-        .status()
+        .output()
         .map_err(|e| format!("stty: {e}"))?;
-    if !st.success() {
-        return Err(format!("stty -F {path} failed"));
+    if !st.status.success() {
+        // (its own words are in the error, not on our stderr: a port that is away is tried again and again)
+        return Err(String::from_utf8_lossy(&st.stderr).trim().to_string());
     }
     std::fs::OpenOptions::new().read(true).write(true).open(path).map_err(|e| {
         format!("{path}: {e} (on Linux, ModemManager and brltty send AT commands to a QDX and break CAT: stop and mask them, QDX manual 'Linux special note')")

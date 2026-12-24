@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **`apps/portable`: the clock is held to the GPS, a radio link may drop, and whole activations run against a mock IC-705 with faults, over the network and over USB** (additive; no library change; **no radio, no sound card yet**). The DT trim stays within 0.30 s of the radio's GPS and needs stations that agree;
+  the offset stands on the monotonic clock. A network outage or a pulled cable leaves no late key and no lost place in the slots (reconnection, expiring CI-V requests, PTT off until confirmed); USB transmit audio was ~0.7 s late (pipe and `aplay` buffer). The log is written
+  by its own thread and keeps its contacts through a card that fails. `tests/soak.rs` is the long run, `docs/notes/ZERO2W_WEB_UI.md` sections 7-9 the results, the SOTA / POTA proposal and the bench checklist (not run).
 - **FST4 / FST4W search the time window WSJT-X searches; results change** (#704). `fst4_sync_search` counts from the start of the period: DT -1 to +2 s (FST4-15: -0.5 to +2.5), not -1.5 to +1.5 around the TX start, so a signal 1.6-2.0 s late decodes now (`jt9` did). `eme_delay` moves it to 2.5 s +- 1.5. FST4 no longer reads `contest` (upstream passes no `ncontest`).
 - **QSO-context AP packs the two calls as WSJT-X does; results change** (#819; FT8, FT4, FST4, Q65, nonstandard or suffixed calls only). FT8 and Q65 lock a nonstandard MyCall as its hash (`ft8apset`; `<PJ4/K1ABC> W9XYZ -15`, 16 seeds: 0 -> 10 decodes), a `/R` call now gets its passes (0 -> 13), and a compound or `/P` DxCall no longer leaves the MyCall pass on. Standard calls lock the same bits as before.
 - **Q65: a `GridExchange` decode with no Rx frequency scans the band again** (#818; Q65 `Decoder` only). The list built from the station replaced the scan, so only listed messages decoded (a strong CQ: 0 of 4). Upstream lists at `nfqso` only; a caller's own `ap_list` behaves as before.
