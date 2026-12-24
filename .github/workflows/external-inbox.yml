@@ -1,8 +1,8 @@
 name: external inbox
 
 # Keeps one issue, labelled `external-inbox`, listing every open issue and pull request by someone other than the owner that still
-# waits for the owner's reply; @-mentions the owner when an item joins the list and, on the weekly run (Friday morning JST), again for items waiting 3 days or more; closes the
-# issue when the list is empty. Each listed item carries the label `awaiting-owner`, and an outside pull request gets the owner as
+# waits for the owner's reply; @-mentions the owner when an item joins the list (an issue at once, a pull request within 3 hours)
+# and, on the weekly run (Friday 08:17 JST), again for items waiting 3 days or more; closes the issue when the list is empty. Each listed item carries the label `awaiting-owner`, and an outside pull request gets the owner as
 # requested reviewer (the "Review requested" list on github.com and in the mobile app).
 #
 # Why (2026-12-20): #781 (an outside issue, 2026-12-05) had no reply after 15 days, and #809 (an outside pull request) waited 6 days
@@ -10,18 +10,21 @@ name: external inbox
 # `main-red.yml`: an issue with an @-mention reaches the owner through the ordinary notification settings and leaves a record.
 #
 # "Waiting" = open, the author is neither the owner nor a bot, and the owner has not commented or reviewed since the author's last
-# comment (or ever). Every run recomputes the whole list from the API, so a missed event costs nothing: the weekly run repairs it.
-# `pull_request_target` runs this file from the default branch with a write token and never checks out the pull request's code.
+# comment (or ever). Every run recomputes the whole list from the API, so a missed event costs nothing: the next scheduled run repairs it.
+#
+# No `pull_request_target` (2026-12-24): all 4 of its runs (PRs #815 opened and closed, #768 closed, #820 opened) ended in
+# `startup_failure` with no job and no log, while the same file ran green on issues, comments and the schedule; the REST API gives no
+# reason. Pull requests are picked up by the 3-hourly run instead. Those runs post nothing unless an item is new, and a successful run
+# notifies no one; the reminder is on the Friday run only (daily reminders were too noisy, the owner said on 2026-12-23).
 
 on:
-  pull_request_target:
-    types: [opened, reopened, ready_for_review, closed]
   issues:
     types: [opened, reopened, closed]
   issue_comment:
     types: [created]
   schedule:
-    - cron: '17 23 * * 4' # Friday 08:17 JST (Thursday 23:17 UTC); weekly since 2026-12-24, daily was too noisy
+    - cron: '17 */3 * * *' # every 3 hours: picks up new pull requests, silent unless one is new
+    - cron: '17 23 * * 4' # Friday 08:17 JST (Thursday 23:17 UTC): also the reminder; keep equal to WEEKLY in the script
   workflow_dispatch:
 
 permissions:
@@ -46,6 +49,7 @@ jobs:
             const { owner, repo } = context.repo;
             const INBOX = 'external-inbox', WAIT = 'awaiting-owner';
             const REMIND_DAYS = 3;
+            const WEEKLY = '17 23 * * 4'; // the reminder's cron entry above
             const now = Date.now();
             const days = t => (now - new Date(t).getTime()) / 86400e3;
             const isBot = u => !u || u.type === 'Bot' || u.login.endsWith('[bot]');
@@ -116,7 +120,7 @@ jobs:
             const line = w => `- ${w.isPR ? 'PR' : 'issue'} #${w.n} by \`${w.who}\`, waiting ${Math.floor(days(w.since))} d (since ${w.since.slice(0, 10)}): ${w.title}`;
             const body = `Outside issues and pull requests waiting for a reply from @${owner}, oldest first:\n\n${waiting.map(line).join('\n')}\n\n` +
               `An item leaves this list when @${owner} comments on it or reviews it, or when it closes; this issue closes itself when the list is empty. ` +
-              `Kept by \`.github/workflows/external-inbox.yml\` (on every issue / PR / comment event and every Friday morning, JST).`;
+              `Kept by \`.github/workflows/external-inbox.yml\` (on every issue and comment event, every 3 hours, and Friday 08:17 JST).`;
             const title = `External inbox: ${waiting.length} waiting for a reply`;
 
             if (!inbox) {
@@ -129,12 +133,9 @@ jobs:
                 body: `@${owner} new from outside:\n\n${fresh.map(line).join('\n')}` });
               return;
             }
-            // Remind on the weekly run only, when something has waited REMIND_DAYS and nothing was posted for REMIND_DAYS.
-            if (context.eventName !== 'schedule') return;
+            // Remind on the weekly run only, about what has waited REMIND_DAYS or more.
+            if (context.eventName !== 'schedule' || context.payload.schedule !== WEEKLY) return;
             const overdue = waiting.filter(w => days(w.since) >= REMIND_DAYS);
             if (!overdue.length) return;
-            const cs = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: inbox.number, per_page: 100 });
-            const lastPost = cs.length ? cs[cs.length - 1].created_at : inbox.created_at;
-            if (days(lastPost) < REMIND_DAYS) return;
             await github.rest.issues.createComment({ owner, repo, issue_number: inbox.number,
               body: `@${owner} reminder: waiting ${REMIND_DAYS} days or more:\n\n${overdue.map(line).join('\n')}` });
