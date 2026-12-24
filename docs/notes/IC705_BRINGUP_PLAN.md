@@ -24,6 +24,9 @@ is set to, unless the operator says otherwise.
 
 ## 2. Order
 
+(2026-12-24: the Zero 2 W's steps, settings and command lines, one list for USB and one for Wi-Fi, are section 9 of `ZERO2W_WEB_UI.md`. What changed since this plan: the IC-705 as the access point takes one device
+only, so the phone and the Zero 2 W cannot both join it; the app's reconnection, its clock limit and long runs have been seen against the mock.)
+
 0. **Before the bench (no radio).** Ping / SSH the Zero 2 W; cross-build `portable` for aarch64; build the Pico firmware
    (`rp2350-wifi`); on the radio: network remote on, the user, the IP; the dummy load connected (the operator).
 1. **The radio side, from the known-good Pico (about 15 min, no transmit).** Audio over the network remote and CI-V answers
