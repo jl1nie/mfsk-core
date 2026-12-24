@@ -1368,7 +1368,7 @@ fn q65_60a_eme6m_candidate_score_calibration_diag() {
 /// `DecodeRequest::on_result` streaming callback — real-signal
 /// verification, mirroring `tests/ft8_streaming_decode.rs`'s
 /// sequential-exact-match contract. Q65's wide-band scan
-/// (`decode_scan_for` → `decode_scan_inner`) is sequential and
+/// (`decode_scan_with_passes_for` → `decode_scan_inner`) is sequential and
 /// dedup-then-push with no early exit, so — same as FT8's
 /// `.sic_rounds()` path — the callback-delivered set must exactly
 /// equal the batch `Vec`, no divergence mechanism exists.

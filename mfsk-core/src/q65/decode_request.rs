@@ -60,7 +60,7 @@ use crate::msg::ApHint;
 use crate::msg::hash_table::CallsignHashTable;
 
 use super::Q65Result;
-use super::rx::{MaxDrift, Q65Ap};
+use super::rx::{MaxDrift, Q65Ap, Q65Passes};
 use super::search::SearchParams;
 use crate::engine::alignment::Alignment;
 
@@ -107,7 +107,7 @@ impl Q65SubMode for super::Q65a300 {}
 /// [`DecodeRequest::decode`].
 ///
 /// Replaces `q65::rx`'s `decode_scan`/`decode_scan_default`/
-/// `decode_scan_for`/`decode_scan_with_ap`/`decode_scan_with_ap_for`/
+/// `decode_scan_with_passes_for`/`decode_scan_with_ap`/`decode_scan_with_ap_for`/
 /// `decode_scan_fading_for`/`decode_scan_with_ap_list_for` (issue #204).
 pub struct DecodeRequest<'a, P: Q65SubMode> {
     audio: &'a [f32],
@@ -120,6 +120,7 @@ pub struct DecodeRequest<'a, P: Q65SubMode> {
     rx_freq: Option<f32>,
     /// Set via [`DecodeRequest::ftol`].
     ftol: f32,
+    passes: Q65Passes<'a>,
     ap_hint: Option<&'a ApHint>,
     /// Set via [`DecodeRequest::depth`].
     depth: super::rx::GridDepth,
@@ -161,6 +162,7 @@ impl<'a, P: Q65SubMode> DecodeRequest<'a, P> {
             eme_delay: false,
             rx_freq: None,
             ftol: DEFAULT_FTOL_HZ,
+            passes: Q65Passes::default(),
             ap_hint: None,
             depth: super::rx::GridDepth::Fast,
             pileup: false,
@@ -218,7 +220,15 @@ impl<'a, P: Q65SubMode> DecodeRequest<'a, P> {
         self.ap_hint.map(|hint| Q65Ap {
             hint,
             pileup: self.pileup,
+            blank_free: false,
         })
+    }
+
+    /// Upstream's own AP pass lists (`Decoder<Q65*>` builds them from the station and QSO). [`Self::ap_hint`], when set,
+    /// replaces them.
+    pub(crate) fn ap_passes(mut self, passes: Q65Passes<'a>) -> Self {
+        self.passes = passes;
+        self
     }
 
     /// WSJT-X's **Max Drift** (`sbMaxDrift`, 0..50 in steps of 5; off by
@@ -354,7 +364,7 @@ impl<'a, P: Q65SubMode> DecodeRequest<'a, P> {
     /// `mfsk-core`'s engine layers stay usable on `no_std` targets).
     ///
     /// **Delivery order/dedup contract**: `q65::rx`'s scan loops
-    /// (`decode_scan_for`/`decode_scan_with_ap_for`/
+    /// (`decode_scan_with_passes_for`/`decode_scan_with_ap_for`/
     /// `decode_scan_fading_for`/`decode_scan_with_ap_list_for`) are
     /// sequential and dedup-then-push, with no early exit — `cb`
     /// fires exactly once per result that ends up in the returned
@@ -380,7 +390,7 @@ impl<'a, P: Q65SubMode> DecodeRequest<'a, P> {
     /// Resolves to `decode_scan_with_ap_list_for` if [`Self::ap_list`]
     /// was set, else `decode_scan_fading_for` if [`Self::fading`] was
     /// set (carrying any `.ap_hint()` along), else
-    /// `decode_scan_with_ap_for`/`decode_scan_for` depending on
+    /// `decode_scan_with_ap_for`/`decode_scan_with_passes_for` depending on
     /// [`Self::ap_hint`].
     pub fn decode(&self) -> Vec<Q65Result> {
         self.decode_reported().0
@@ -649,13 +659,15 @@ impl<'a, P: Q65SubMode> DecodeRequest<'a, P> {
                 ctx,
                 gate,
             ),
-            None => super::rx::decode_scan_for::<P>(
+            // Empty lists (the default) are a scan with no AP.
+            None => super::rx::decode_scan_with_passes_for::<P>(
                 audio,
                 self.sample_rate,
                 nominal_start_sample,
                 &self.search_params(),
                 self.depth,
                 &self.scan_options(q3_hit),
+                self.passes,
                 drift,
                 on_result,
                 ctx,
