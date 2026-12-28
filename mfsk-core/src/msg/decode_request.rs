@@ -306,6 +306,9 @@ where
     let mut out: Vec<(Vec<u8>, Vec<u8>, u8)> = Vec::with_capacity(ap_hints.len());
     for (hint, pid) in &ap_hints {
         let (m, v) = super::pipeline_ap::ap_bits_for::<P>(hint);
+        if m.iter().all(|&b| b == 0) {
+            continue; // nothing locked (a call with no 28-bit form): not an AP pass
+        }
         if !out.iter().any(|(m2, v2, _)| *m2 == m && *v2 == v) {
             out.push((m, v, *pid));
         }

@@ -2250,6 +2250,14 @@ pub fn pack28(call: &str) -> Option<u32> {
     (!(NTOKENS..NTOKENS + MAX22).contains(&n28)).then_some(n28)
 }
 
+/// The 28-bit field of a `<CALL>` hash token (`NTOKENS + hash22`, `packjt77.f90` `pack28`), for an
+/// AP lock: the call's own hash, no table. `None` for a token [`valid_hash_call_token`] refuses
+/// and for `<...>`, which names no call.
+pub(crate) fn pack28_hash(tok: &str) -> Option<u32> {
+    let t = tok.trim().to_ascii_uppercase();
+    (valid_hash_call_token(&t) && t != "<...>").then(|| message::pack28_token(&t))
+}
+
 /// Pack a 4-character Maidenhead grid locator into a 15-bit index.
 pub fn pack_grid4(grid: &str) -> Option<u32> {
     let g = grid.as_bytes();
