@@ -22,7 +22,11 @@ after #810 and #819.
   hash, `/R` with `/P`) lock neither. A hypothesis that locks nothing is no AP pass.
 - `ApHint::hashed_calls_hold`: the FT8 validator checks a locked hash by its 28 bits (the text is `<...>`). A
   consistency check, not an independent test of the call: the hash is 22 bits.
-- FT4 / FST4: `ap_bits_for` drops `/P` and hashed calls from a caller's hint.
+- FT4 / FST4 / Q65: `/P` and hashed calls are dropped from a caller's hint (`i3_1_calls_only`); upstream Q65 builds
+  its AP by `ft8apset` too. A hint whose calls all drop keeps no grid or report.
+- FT8's a8 list decoder now runs for a `/P` QSO that has a `qso.his_grid` (the hint has its calls; `ft8_a8d.f90`
+  does not depend on `apsym`). Noise guard: `list_decoders_find_nothing_in_noise` with a `/P` DX call. The review of
+  this change measured, -22 dB, 16 slots with the grid: 0 -> 16 and 1 -> 16 decodes (2 and 3 of them from a8).
 - `qso_hint`, FT8 only: a `/P` partner or `/P` MyCall runs the AP (**a divergence**, marked in `decoder/frame.rs`).
 
 ## Measured

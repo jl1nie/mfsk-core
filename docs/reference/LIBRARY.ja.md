@@ -848,8 +848,10 @@ extra で設定したものは除く（[§2.5](#25-extras-と-decoder-の外に�
 | `RogerReport`、`Rogers` | 3, 4, 5, 6 | 3, 6 |
 | `Signoff` | 3, 1, 2 | 3, 1, 2 |
 
-種別 2 以降は、本家が 2 つのコールを詰めるメッセージが種別 1 になる必要がある: 複合コールや `/P` の `qso.his_call` は
-それらを止め、`/R` は止めない。`PJ4/K1ABC` のような非標準の `station.call` は、FT8 と Q65 ではハッシュとして固定し
+種別 2 以降は、本家が 2 つのコールを詰めるメッセージが種別 1 になる必要がある: 複合コールの `qso.his_call` は
+それらを止め、`/R` は止めない。**FT8 では `/P` の `station.call` や `qso.his_call` でも走る**（型 2 の
+メッセージ。`ft8apset.f90` との違い）。`qso.his_grid` があれば a8 リストデコーダも走る。FT4・FST4・Q65 では
+`/P` は種別 2 以降を止める。`PJ4/K1ABC` のような非標準の `station.call` は、FT8 と Q65 ではハッシュとして固定し
 （`ft8apset`）、FT4 と FST4 では種別 2 以降を止める。
 タイプ 3 以上は、Rx または Tx 周波数の 50 Hz 以内でだけ走る。`ApMode::CqOnly` はタイプ 1 を
 残し、`Off` は何も残さない。FT4 と FST4 は `Fast` では AP を走らせず、Fox（と FT4 の Hound）
@@ -1074,7 +1076,7 @@ C では、デコーダを持つ全モードが `MFSK_CAP_BUDGET` を公開し�
 | フィールド | 型 | 既定 | 効果 |
 |---|---|---|---|
 | `tuning` | `Tuning<S>` | 全て `None` | ライブラリ独自の探索設定。`Depth` が決めたものを、**設定したときだけ**上書きする: `sync_min`、`max_cand`、`osd`、`strictness`（`DecodeStrictness`、[§6](#6-engine-プリミティブ)）、`strategy`。組込み（候補 15、1 パス）と tier-C スイープが使う |
-| `ap_hint` | `Option<ApHint>` | なし | 本家の QSO 文脈 AP とは別の、自由形式の a-priori ヒント: skimmer の「DX を 1 局狙う」場合で、本家は QSO 文脈でしか表現できない。設定すると導出されたヒントを置き換える。コールサインは `CALL/P`（Type 2、`i3 = 2`）、`CALL/R`、ハッシュ `<CALL>`（標準局が非標準コールに返信するときに送るもの）でもよい。FT8 / Q65 は `/P` を固定する（`ft8b` は固定せず、オプトインの `ft8var` が固定する）。FT4 と FST4 は `ft4_decode.f90` / `fst4_decode.f90` に合わせ、`/P` もハッシュも固定しない。`<>` のない `/1` や複合コールは何も固定しない（`docs/notes/APHINT_SLASH_HASH.md`）。両コールサインを固定する仮説は `rx_freq_hz` の 50 Hz 以内の候補にだけ走る（`ft4_decode.f90` / `ft8b.f90` は常に `nfqso` を持つ） |
+| `ap_hint` | `Option<ApHint>` | なし | 本家の QSO 文脈 AP とは別の、自由形式の a-priori ヒント: skimmer の「DX を 1 局狙う」場合で、本家は QSO 文脈でしか表現できない。設定すると導出されたヒントを置き換える。コールサインは `CALL/P`（Type 2、`i3 = 2`）、`CALL/R`、ハッシュ `<CALL>`（標準局が非標準コールに返信するときに送るもの）でもよい。FT8 は `/P` を固定する（`ft8b` は固定せず、オプトインの `ft8var` が固定する）。FT4、FST4、Q65 は本家に合わせ、`/P` もハッシュも固定しない。`<>` のない `/1` や複合コールは何も固定しない（`docs/notes/APHINT_SLASH_HASH.md`）。両コールサインを固定する仮説は `rx_freq_hz` の 50 Hz 以内の候補にだけ走る（`ft4_decode.f90` / `ft8b.f90` は常に `nfqso` を持つ） |
 | `grid_rr73` | `bool` | `false` | 標準メッセージ末尾の `RR73` を、WSJT-X 3.2 まで（およびそのコードを使うプログラム）が送る形、つまりグリッド `RR73`（フィールド 32373）としても待つ。パッカと AP が使う 3.3 の応答 32403 に加えて、`iaptype` 6 が走る所に a-priori 仮説を 1 つ追加し（pass id 13、10 の直後。rc1 で `mrr73` が固定するもの、`ft8b.f90:47`。`ap_hint` でも同じ）、FT8 では a7 と a8 のリストにメッセージを 1 つ追加する。その形で送るのは `EncodeOptions::grid_rr73`（`Pack77Options::grid_rr73`）。オンエアで実際に送られている形の計測: issue #781 |
 | `eq` | `EqMode` | `Off` | `Off` / `Local`。探索ではなく**入力音声**の性質である |
 | `filter` | `MessageFilter` | `Default` | メッセージの受理、[§2.6](#26-メッセージの受理) |

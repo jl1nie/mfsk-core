@@ -873,7 +873,10 @@ nothing runs unless `station` is set. The `iaptype`s tried in a period by
 | `Signoff` | 3, 1, 2 | 3, 1, 2 |
 
 Types 2 and up need the message upstream packs the two calls into to be a type 1
-one: a compound or `/P` `qso.his_call` rules them out, `/R` does not. A
+one: a compound `qso.his_call` rules them out, `/R` does not. **On FT8 a `/P`
+`station.call` or `qso.his_call` runs them too** (a type 2 message; a divergence
+from `ft8apset.f90`), and with a `qso.his_grid` the a8 list decoder; on FT4, FST4
+and Q65 a `/P` rules them out. A
 nonstandard `station.call` such as `PJ4/K1ABC` is locked as its hash on FT8 and
 Q65 (`ft8apset`), and rules them out on FT4 and FST4. Types 3 and above run only within 50 Hz of the Rx or
 Tx frequency. `ApMode::CqOnly` keeps type 1, `Off` none; FT4 and FST4 run no
@@ -1140,7 +1143,7 @@ may change between periods.
 | field | type | default | effect |
 |---|---|---|---|
 | `tuning` | `Tuning<S>` | all `None` | the library's own search settings, overriding what `Depth` sets **only when set**: `sync_min`, `max_cand`, `osd`, `strictness` (`DecodeStrictness`, [§6](#6-engine-primitives)) and `strategy`. Embedded (15 candidates, one pass) and the tier-C sweeps use it |
-| `ap_hint` | `Option<ApHint>` | none | a free-form a-priori hint beside upstream's QSO-context AP: the skimmer's "hunt one DX" case, which upstream expresses only through the QSO context. When set it replaces the derived hint. A call may be `CALL/P` (Type 2, `i3 = 2`), `CALL/R` or a hash `<CALL>` (what a standard station sends when it replies to a non-standard call). FT8 / Q65 lock `/P`, which `ft8b` does not (the opt-in `ft8var` does); FT4 and FST4 lock no `/P` and no hash, as `ft4_decode.f90` / `fst4_decode.f90`. A `/1` or compound call without `<>` locks nothing (`docs/notes/APHINT_SLASH_HASH.md`). Hypotheses that lock both callsigns run only for a candidate within 50 Hz of `rx_freq_hz` (`ft4_decode.f90` / `ft8b.f90` always have an `nfqso`) |
+| `ap_hint` | `Option<ApHint>` | none | a free-form a-priori hint beside upstream's QSO-context AP: the skimmer's "hunt one DX" case, which upstream expresses only through the QSO context. When set it replaces the derived hint. A call may be `CALL/P` (Type 2, `i3 = 2`), `CALL/R` or a hash `<CALL>` (what a standard station sends when it replies to a non-standard call). FT8 locks `/P`, which `ft8b` does not (the opt-in `ft8var` does); FT4, FST4 and Q65 lock no `/P` and no hash, as upstream. A `/1` or compound call without `<>` locks nothing (`docs/notes/APHINT_SLASH_HASH.md`). Hypotheses that lock both callsigns run only for a candidate within 50 Hz of `rx_freq_hz` (`ft4_decode.f90` / `ft8b.f90` always have an `nfqso`) |
 | `grid_rr73` | `bool` | `false` | also expect the `RR73` of a standard message in the code WSJT-X up to 3.2 (and the programs on its code) sends, the grid `RR73` (field 32373), beside 3.3's acknowledgment 32403 that the packer and the AP use: one more a-priori hypothesis where `iaptype` 6 runs (pass id 13, right after 10; what `mrr73` locks in rc1, `ft8b.f90:47`), with `ap_hint` too, and on FT8 one more message in the a7 and a8 lists. `EncodeOptions::grid_rr73` (`Pack77Options::grid_rr73`) sends that code. What the air sends, measured: issue #781 |
 | `eq` | `EqMode` | `Off` | `Off` / `Local`. A property of the **input audio**, not the search |
 | `filter` | `MessageFilter` | `Default` | message acceptance, [§2.6](#26-message-acceptance) |

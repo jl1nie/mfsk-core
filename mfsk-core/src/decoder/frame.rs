@@ -482,7 +482,8 @@ fn pass_of(iaptype: u8) -> u8 {
 
 /// `DecodeParams` as the hint the engines take: upstream's QSO-context AP.
 ///
-/// `MyCall` and `DxCall` become the hint's two calls; `ap` and
+/// `MyCall` and `DxCall` become the hint's two calls (on FT8 a `/P` call too,
+/// [`slash_p_calls`], a divergence); `ap` and
 /// `nQSOProgress` decide which `iaptype`s may run; a call that is not a
 /// standard one (`apbits(1) > 1`) rules out the types that need it. The
 /// engines' own rules complete it: types 3 and above only within 50 Hz of
@@ -562,7 +563,9 @@ fn slash_p_calls(my: &str, his: &str) -> Option<bool> {
     use crate::msg::ap::ApCall;
 
     // `pack28` also takes `CQ` / `DE` / `QRZ`, which are no station's call.
-    let station = |c: &str| ApCall::parse(c).filter(|a| a.n28() >= crate::msg::wsjt77::NTOKENS);
+    let station = |c: &str| {
+        ApCall::parse(&c.to_ascii_uppercase()).filter(|a| a.n28() >= crate::msg::wsjt77::NTOKENS)
+    };
     let (my, his) = (my.trim(), his.trim());
     let mine = station(my)?;
     let theirs = if his.len() < 3 {
@@ -1345,6 +1348,7 @@ mod ap_tests {
             );
         }
         assert_eq!(passes(&ft8("K1JT/P", "")), [5]);
+        assert_eq!(passes(&ft8("k1jt/p", "ha0du")), [5, 8]);
         // `/R` beside `/P`: nothing to lock together.
         assert_eq!(passes(&ft8("K1JT/R", "HA0DU/P")), [] as [u8; 0]);
         // FT4 / FST4: no AP for a `/P`.

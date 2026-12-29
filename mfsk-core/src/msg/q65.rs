@@ -179,6 +179,8 @@ pub fn ap_hint_to_q65_mask(hint: &ApHint) -> ([i32; 13], [i32; 13]) {
 /// (`if(.not.lq65pileup) apmask(78)=1`). Every other shape locks it to 0
 /// either way, as upstream's iaptypes 1, 2 and 4-6 do.
 pub fn ap_hint_to_q65_mask_for(hint: &ApHint, pileup: bool) -> ([i32; 13], [i32; 13]) {
+    // Upstream builds Q65's AP by `ft8apset` (`q65_decode.f90`): no `/P`, no hash from a caller.
+    let hint = &hint.i3_1_calls_only();
     let (mut mask77, mut values77) = hint.build_bits(77);
     // Extend to 78 bits, locking the padding bit (= 0) whenever any
     // AP info is present.

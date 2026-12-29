@@ -178,7 +178,7 @@ impl ApCall {
 ///
 /// **A divergence from WSJT-X's standard decoder** for `/P`: `ft8apset.f90` gives the AP up for a
 /// message that is not `i3 = 1`. The multithreaded decoder (`lib/ft8var/ft8apsetvar.f90`) locks
-/// `i3 = 2`. FT4 and FST4 keep the `i3 = 1` rule ([`ApHint::i3_1_calls_only`]).
+/// `i3 = 2`. **FT8 only**: FT4, FST4 and Q65 keep the `i3 = 1` rule ([`ApHint::i3_1_calls_only`]).
 /// Measurement: `docs/notes/APHINT_SLASH_HASH.md`.
 #[derive(Clone, Copy, Debug)]
 enum Lock {
@@ -189,10 +189,12 @@ enum Lock {
 
 impl Lock {
     fn parse(call: &str) -> Option<Self> {
-        if call.trim().starts_with('<') {
-            pack28_hash(call).map(Lock::Hash)
+        // Any case, as `pack28` takes it (`split_suffix` looks for an upper-case `/P`, `/R`).
+        let call = call.trim().to_ascii_uppercase();
+        if call.starts_with('<') {
+            pack28_hash(&call).map(Lock::Hash)
         } else {
-            ApCall::parse(call).map(Lock::Call)
+            ApCall::parse(&call).map(Lock::Call)
         }
     }
 
@@ -453,6 +455,12 @@ impl ApHint {
             }
         }
 
+        // A hint that names calls and can lock none of them locks nothing: a report alone would be
+        // tried on every candidate, against no call.
+        if !any_locked && self.has_info() {
+            return (mask, values);
+        }
+
         // Bits 58–73: grid or response field (15-bit value + 1-bit ir flag).
         if let Some(ref grid) = self.grid
             && let Some(igrid) = pack_grid4(grid)
@@ -517,25 +525,30 @@ impl ApHint {
             })
     }
 
-    /// The hint without the calls only a type 2 or hashed message carries: what FT4 and FST4 lock
-    /// (`ft4_decode.f90`, `fst4_decode.f90`: no `i3 = 1`, no AP).
-    // Used by `ap_bits_for`: FT4 and FST4.
-    #[cfg_attr(not(any(feature = "ft4", feature = "fst4")), allow(dead_code))]
+    /// The hint with only the calls a type 1 message holds: what FT4, FST4 and Q65 lock from a
+    /// caller's hint (`ft4_decode.f90`, `fst4_decode.f90`, `q65_decode.f90`'s `ft8apset`: no
+    /// `i3 = 1`, no AP). A hint left with no call keeps no grid and no report either.
+    // Used by `ap_bits_for` (FT4, FST4) and Q65's mask.
+    #[cfg_attr(
+        not(any(feature = "ft4", feature = "fst4", feature = "q65")),
+        allow(dead_code)
+    )]
     pub(crate) fn i3_1_calls_only(&self) -> ApHint {
         let keep = |c: &Option<String>| {
-            c.clone().filter(|c| match Lock::parse(c) {
-                Some(Lock::Hash(_)) => false,
-                Some(l) => l.suffix() != ApSuffix::P,
-                None => true,
-            })
+            c.clone().filter(
+                |c| matches!(Lock::parse(c), Some(l @ Lock::Call(_)) if l.suffix() != ApSuffix::P),
+            )
         };
         let mut h = self.clone();
-        // A packed `<MyCall>` (`ap_calls`, FT8 / Q65 only) is not a caller's hash.
+        // A packed slot (`ap_calls`: a `<MyCall>`, a `/R`) is upstream's own, not a caller's text.
         if h.packed[0].is_none() {
             h.call1 = keep(&self.call1);
         }
         if h.packed[1].is_none() {
             h.call2 = keep(&self.call2);
+        }
+        if self.has_info() && !h.has_info() {
+            (h.grid, h.report) = (None, None);
         }
         h
     }
@@ -608,5 +621,44 @@ mod apset_tests {
         }
         // A caller's own `with_call1` drops the packed bits.
         assert!(hint.with_call1("K1ABC").packed[0].is_none());
+    }
+}
+
+#[cfg(test)]
+mod slash_hash_tests {
+    use super::*;
+
+    #[test]
+    fn a_call_is_locked_in_any_case() {
+        for call in ["JA1ABC/P", "JA1ABC/R", "<JA1ABC/1>"] {
+            let bits = |c: &str| ApHint::new().with_call1(c).build_bits(77);
+            assert_eq!(bits(&call.to_ascii_lowercase()), bits(call), "{call}");
+            assert!(bits(call).0.contains(&1), "{call}");
+        }
+    }
+
+    /// Calls given and none lockable: no report either, here and for FT4 / FST4 / Q65.
+    #[test]
+    fn a_hint_whose_calls_lock_nothing_locks_no_report() {
+        let hint = |a: &str, b: &str| {
+            ApHint::new()
+                .with_call1(a)
+                .with_call2(b)
+                .with_report("RR73")
+        };
+        for (a, b) in [("JA1ABC/1", "PJ4/K1ABC"), ("JA1ABC/R", "K1XYZ/P")] {
+            assert_eq!(hint(a, b).locked_bits(77), 0, "{a} {b}");
+        }
+        assert_eq!(
+            hint("JA1ABC/P", "K1XYZ/P")
+                .i3_1_calls_only()
+                .locked_bits(77),
+            0
+        );
+        // One type 1 call left: it and the report are locked.
+        assert_eq!(
+            hint("JA1ABC/P", "K1XYZ").i3_1_calls_only().locked_bits(77),
+            48
+        );
     }
 }
