@@ -528,11 +528,8 @@ impl ApHint {
     /// The hint with only the calls a type 1 message holds: what FT4, FST4 and Q65 lock from a
     /// caller's hint (`ft4_decode.f90`, `fst4_decode.f90`, `q65_decode.f90`'s `ft8apset`: no
     /// `i3 = 1`, no AP). A hint left with no call keeps no grid and no report either.
-    // Used by `ap_bits_for` (FT4, FST4) and Q65's mask.
-    #[cfg_attr(
-        not(any(feature = "ft4", feature = "fst4", feature = "q65")),
-        allow(dead_code)
-    )]
+    // Used by `ap_bits_for` (FT4, FST4) and Q65's mask; which builds reach them depends on the FFT features too.
+    #[allow(dead_code)]
     pub(crate) fn i3_1_calls_only(&self) -> ApHint {
         let keep = |c: &Option<String>| {
             c.clone().filter(
