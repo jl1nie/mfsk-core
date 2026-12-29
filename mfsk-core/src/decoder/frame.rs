@@ -482,7 +482,8 @@ fn pass_of(iaptype: u8) -> u8 {
 
 /// `DecodeParams` as the hint the engines take: upstream's QSO-context AP.
 ///
-/// `MyCall` and `DxCall` become the hint's two calls; `ap` and
+/// `MyCall` and `DxCall` become the hint's two calls (on FT8 a `/P` call too,
+/// [`slash_p_calls`], a divergence); `ap` and
 /// `nQSOProgress` decide which `iaptype`s may run; a call that is not a
 /// standard one (`apbits(1) > 1`) rules out the types that need it. The
 /// engines' own rules complete it: types 3 and above only within 50 Hz of
@@ -509,8 +510,18 @@ fn qso_hint(params: &DecodeParams, table: ApTable, enabled: bool) -> ApHint {
         ApTable::Ft8 => ApSet::Ft8apset,
         ApTable::Ft4Fst4 => ApSet::Ft4Fst4,
     };
-    let calls = ap_calls(mycall, hiscall, set);
-    let has_his = calls.is_some_and(|(_, his)| his.is_some());
+    // **A divergence from WSJT-X** (FT8 only): `ft8apset.f90` gives the AP up for a `/P` call
+    // (`i3 = 2`), the usual call on a SOTA / POTA summit. Lock the pair as the cells flow's
+    // `ApContext` does; `ApHint::build_bits` sets the flag and `i3 = 010`.
+    let slash_p = matches!(table, ApTable::Ft8)
+        .then(|| slash_p_calls(mycall, hiscall))
+        .flatten();
+    let calls = match slash_p {
+        Some(_) => None,
+        None => ap_calls(mycall, hiscall, set),
+    };
+    let has_my = slash_p.is_some() || calls.is_some();
+    let has_his = slash_p.unwrap_or_else(|| calls.is_some_and(|(_, his)| his.is_some()));
     let types: &[u8] = if params.ap == ApMode::CqOnly {
         &[1]
     } else {
@@ -519,7 +530,7 @@ fn qso_hint(params: &DecodeParams, table: ApTable, enabled: bool) -> ApHint {
     let ids: alloc::vec::Vec<u8> = types
         .iter()
         .copied()
-        .filter(|&t| t < 2 || calls.is_some())
+        .filter(|&t| t < 2 || has_my)
         .filter(|&t| t < 3 || has_his)
         .map(pass_of)
         .collect();
@@ -533,10 +544,36 @@ fn qso_hint(params: &DecodeParams, table: ApTable, enabled: bool) -> ApHint {
             hint = hint.with_packed_call(1, hiscall, his);
         }
     }
+    if slash_p.is_some() {
+        hint = hint.with_call1(mycall);
+        if has_his {
+            hint = hint.with_call2(hiscall);
+        }
+    }
     if !params.qso.his_grid.is_empty() {
         hint = hint.with_his_grid(&params.qso.his_grid);
     }
     hint
+}
+
+/// Whether the QSO's calls make a type 2 (`/P`) message, both of them standard calls: `Some(true)`
+/// with the partner, `Some(false)` with MyCall alone (no DxCall), `None` where no `/P` is involved or
+/// the two cannot share a message (`/R`, a hashed or compound call).
+fn slash_p_calls(my: &str, his: &str) -> Option<bool> {
+    use crate::msg::ap::ApCall;
+
+    // `pack28` also takes `CQ` / `DE` / `QRZ`, which are no station's call.
+    let station = |c: &str| {
+        ApCall::parse(&c.to_ascii_uppercase()).filter(|a| a.n28() >= crate::msg::wsjt77::NTOKENS)
+    };
+    let (my, his) = (my.trim(), his.trim());
+    let mine = station(my)?;
+    let theirs = if his.len() < 3 {
+        None
+    } else {
+        Some(station(his)?)
+    };
+    (ApCall::message_type(Some(mine), theirs) == Some(2)).then_some(theirs.is_some())
 }
 
 /// Upstream saves both calls when it packs the AP message (`ft8apset`), so a decode naming a nonstandard one prints it
@@ -1287,6 +1324,38 @@ mod ap_tests {
 
     fn passes(h: &ApHint) -> alloc::vec::Vec<u8> {
         (0u8..16).filter(|&i| h.allow.allows(i)).collect()
+    }
+
+    /// FT8 locks a `/P` partner and a `/P` MyCall (a divergence); FT4 / FST4 keep upstream's rule;
+    /// calls no one message carries leave MyCall's pass, or none.
+    #[test]
+    fn a_slash_p_qso_runs_ft8s_ap_passes() {
+        let replying = QsoProgress::Replying;
+        let ft8 = |my: &str, his: &str| {
+            let p = block(replying).station(my, "").qso(his, "", replying);
+            qso_hint(&p, ApTable::Ft8, true)
+        };
+        for (my, his) in [
+            ("K1JT", "HA0DU/P"),
+            ("K1JT/P", "HA0DU"),
+            ("K1JT/P", "HA0DU/P"),
+        ] {
+            let h = ft8(my, his);
+            assert_eq!(passes(&h), [5, 8], "{my} {his}");
+            assert_eq!(
+                (h.call1.as_deref(), h.call2.as_deref()),
+                (Some(my), Some(his))
+            );
+        }
+        assert_eq!(passes(&ft8("K1JT/P", "")), [5]);
+        assert_eq!(passes(&ft8("k1jt/p", "ha0du")), [5, 8]);
+        // `/R` beside `/P`: nothing to lock together.
+        assert_eq!(passes(&ft8("K1JT/R", "HA0DU/P")), [] as [u8; 0]);
+        // FT4 / FST4: no AP for a `/P`.
+        let p = block(replying)
+            .station("K1JT/P", "")
+            .qso("HA0DU", "", replying);
+        assert_eq!(passes(&qso_hint(&p, ApTable::Ft4Fst4, true)), [] as [u8; 0]);
     }
 
     /// `naptypes(nQSOProgress, ·)`: 1 CQ, 2 MyCall, 3 MyCall DxCall, 4/5/6

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **`ApHint` locks a `/P` call, a `/R` call and a `<CALL>` hash; FT8's QSO-context AP runs for a `/P` partner or MyCall** (#812; results change for such calls only). A call with no 28-bit form (`/1`, compound without `<>`) now locks nothing, not even `i3`.
+  `/P` is a divergence from WSJT-X's standard decoder (`ft8apset.f90`), FT8 only (with a DX grid, a8 runs too); FT4 / FST4 / Q65 lock no `/P` and no hash, as upstream. -22 dB, 16 slots, without -> with: hint `/P` 0 -> 12, hash 2 -> 13, QSO `/P` MyCall 0 -> 14; no other decode. Tier C owed. `docs/notes/APHINT_SLASH_HASH.md`.
 - **`apps/portable`: the page shows what the contacts are worth to SOTA (different stations, of 4) and to POTA (this UTC day's without repeats of call, band and mode, of 10)** (additive; `state.json` gets an `award` object, the Pico's does not).
   Counted under the reference that is set, and read back from the ADIF files after a restart. The running count and the target are unchanged: repeats included.
 - **`apps/portable`: the clock is held to the GPS, a radio link may drop, and whole activations run against a mock IC-705 with faults, over the network and over USB** (additive; no library change; **no radio, no sound card yet**). The DT trim stays within 0.30 s of the radio's GPS and needs stations that agree;

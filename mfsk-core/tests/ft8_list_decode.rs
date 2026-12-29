@@ -246,7 +246,7 @@ fn list_decoders_find_nothing_in_noise() {
     let prev = DecodeRequest::<Ft8>::new(&prev_audio, 100.0, 3000.0, 1.3, 50)
         .decode()
         .results;
-    for (dx, grid) in [("W9XYZ", "EN37"), ("K1ABC/R", "FN42")] {
+    for (dx, grid) in [("W9XYZ", "EN37"), ("K1ABC/R", "FN42"), ("K1ABC/P", "FN42")] {
         let hint = ApHint::new()
             .with_call1("JA1ABC")
             .with_call2(dx)
