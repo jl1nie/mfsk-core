@@ -50,6 +50,8 @@ pub mod interleave;
 // still get `protocol`, `tx`, equalize, and the synthesis-side dsp
 // helpers (gfsk, resample, subtract).
 #[cfg(any(feature = "fft-rustfft", feature = "fft-extern"))]
+pub(crate) mod combining;
+#[cfg(any(feature = "fft-rustfft", feature = "fft-extern"))]
 pub mod llr;
 #[cfg(any(feature = "fft-rustfft", feature = "fft-extern"))]
 pub(crate) mod pipeline;

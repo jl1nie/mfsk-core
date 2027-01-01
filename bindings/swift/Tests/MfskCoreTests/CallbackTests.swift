@@ -42,10 +42,15 @@ final class CallbackTests: XCTestCase {
         let slot = try ft8Slot()
         let decoder = try Decoder(mode: .ft8)
         let collected = Collected()
-        try autoreleasepool {
-            let sink = collected           // captured, then this scope ends
+        func install() throws {
+            let sink = collected
             try decoder.onDecode { sink.append($0) }
         }
+        #if canImport(ObjectiveC)
+        try autoreleasepool(invoking: install)
+        #else
+        try install()
+        #endif
         _ = try decoder.decode(slot)
         XCTAssertFalse(collected.snapshot.isEmpty)
     }

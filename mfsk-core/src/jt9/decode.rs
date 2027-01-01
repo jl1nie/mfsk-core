@@ -74,7 +74,7 @@ pub fn decode_at_baseband_with_fft_depth(
     freq_hz: f32,
     depth: Jt9Depth,
 ) -> Option<Jt9Result> {
-    decode_at_baseband_gated(big_fft, freq_hz, depth, Gates::WIDE)
+    decode_at_baseband_gated(big_fft, freq_hz, depth, Gates::WIDE, None, 0.0)
 }
 
 /// The two sync gates a candidate must clear before Fano is run.
@@ -106,6 +106,8 @@ pub fn decode_at_baseband_gated(
     freq_hz: f32,
     depth: Jt9Depth,
     gates: Gates,
+    soft: Option<&crate::engine::combining::Round>,
+    nominal_start: f32,
 ) -> Option<Jt9Result> {
     if freq_hz <= 0.0 {
         return None;
@@ -141,7 +143,16 @@ pub fn decode_at_baseband_gated(
         max_cycles_per_bit: Some(depth.max_cycles_per_bit()),
         ..FecOpts::default()
     };
-    let res = ConvFano232.decode_soft(&llrs, &opts)?;
+    let dt_sec = lag_to_audio_sample_signed(lagpk) as f32 / 12_000.0;
+    let freq_corrected = freq_hz - afc.a0;
+    let (res, combined_periods) = if let Some(r) = ConvFano232.decode_soft(&llrs, &opts) {
+        (r, None)
+    } else {
+        let (r, periods) = soft?
+            .candidate(freq_corrected, dt_sec - nominal_start, sync)
+            .retry_fec::<ConvFano232>(&llrs, &opts)?;
+        (r, Some(periods))
+    };
     let mut payload = [0u8; 72];
     payload.copy_from_slice(&res.info);
     let msg = Jt72Codec::default().unpack(&payload, &DecodeContext::default())?;
@@ -156,15 +167,15 @@ pub fn decode_at_baseband_gated(
     // Translate (lagpk, df) back to audio-sample / Hz coordinates so
     // downstream consumers see a consistent timing/freq report.
     let start_sample = lag_to_audio_sample(lagpk);
-    let freq_corrected = freq_hz - afc.a0;
     Some(Jt9Result {
+        combined_periods,
         message: msg,
         freq_hz: freq_corrected,
         start_sample,
         // Relative to the buffer origin here; `decode_scan_inner`
         // subtracts the nominal start. Signed, because an early
         // frame is negative and `start_sample` clamps at 0.
-        dt_sec: lag_to_audio_sample_signed(lagpk) as f32 / 12_000.0,
+        dt_sec,
         snr_db,
     })
 }

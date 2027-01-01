@@ -211,6 +211,7 @@ impl SupportsSicRounds for Ft4 {
             req.budget,
             &ap,
             &accept,
+            req.soft,
         );
         // Multi-pass SIC has no single "the" cache (residual changes every
         // pass) — rebuild from the original audio, matching the shape

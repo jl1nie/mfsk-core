@@ -115,7 +115,7 @@ public struct IQDecode: Sendable, Equatable {
         self.keyBits = raw.key_bits
         self.delivery = detail.delivery
         self.hash22 = detail.hash22
-        self.method = DecodeMethod(method: raw.method, iaptype: raw.iaptype)
+        self.method = DecodeMethod(method: raw.method, iaptype: raw.iaptype, periods: raw.combined_periods)
         switch Int32(raw.stage) {
         case MFSK_STAGE_EARLY: self.stage = .early
         case MFSK_STAGE_FINAL: self.stage = .final

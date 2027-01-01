@@ -308,7 +308,10 @@ pub struct DecodeParams {
     pub tx_freq_hz: Option<f32>,
     /// Decoding depth (`ndepth & 7`).
     pub depth: Depth,
-    /// Average over periods (`ndepth & 16`; JT65, Q65).
+    /// Average across numbered periods (off by default). JT65 and Q65 use
+    /// native spectral averaging (`ndepth & 16`). The other slot modes retry
+    /// failed candidates with soft bits from matching previous transmissions.
+    /// Clear the decoder when retuning to a different RF band.
     pub averaging: bool,
     /// JT65 deep search (`ndepth & 32`).
     pub deep_search: bool,

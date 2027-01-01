@@ -111,6 +111,9 @@ fn decode_at_inner(
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct Jt9Result {
+    /// Number of distinct periods whose soft bits were combined, or
+    /// `None` for an ordinary single-period decode.
+    pub combined_periods: Option<u8>,
     pub message: crate::msg::Jt72Message,
     pub freq_hz: f32,
     /// Sample index of symbol 0, **clamped at 0**: a frame starting
@@ -163,6 +166,7 @@ fn decode_scan_inner(
     low_sidelobes: bool,
     on_result: Option<&(dyn Fn(&Jt9Result) + Sync)>,
     gate: &crate::engine::pipeline::BudgetGate<'_>,
+    soft: Option<&crate::engine::combining::Round>,
 ) -> Vec<Jt9Result> {
     use sync9::{DF3, bin_range};
 
@@ -230,7 +234,14 @@ fn decode_scan_inner(
             if !gate.proceed() {
                 return found;
             }
-            let Some(mut d) = decode::decode_at_baseband_gated(&big_fft, f, limit, gates) else {
+            let Some(mut d) = decode::decode_at_baseband_gated(
+                &big_fft,
+                f,
+                limit,
+                gates,
+                soft,
+                nominal_start_sample as f32 / sample_rate as f32,
+            ) else {
                 continue;
             };
             // The builder reports dt from the buffer origin; dt is defined from the nominal start.

@@ -704,6 +704,35 @@ fn jt9_reports_the_signal_and_no_all_zero_codewords() {
     unsafe { mfsk_decoder_close(dec) };
 }
 
+#[test]
+fn averaging_reports_distinct_periods() {
+    let mut p = params(MfskMode::Ft8);
+    p.depth = MFSK_DEPTH_FAST;
+    p.flags |= MFSK_PARAM_AVERAGING;
+    let d = open(MfskMode::Ft8, Some(&p), None);
+    let signal = synth_slot_i16(MfskMode::Ft8, "CQ", "JA1ABC", "PM95", 1_500.0);
+    let noisy = |seed: u32| {
+        let mut x = seed.wrapping_mul(2_654_435_761).wrapping_add(1);
+        signal
+            .iter()
+            .map(|&s| {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let noise = (x >> 16) as i16 as f32 * (5000.0 * 3f32.sqrt() / 32768.0);
+                let amplitude = 5000.0 * (2.0f32 * 2500.0 / 6000.0 * 0.01).sqrt();
+                (s as f32 * (amplitude / 8000.0) + noise) as i16
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(decode_i16_at(d, &noisy(7), 10).is_empty());
+    let rows = decode_i16_at(d, &noisy(8), 12);
+    unsafe { mfsk_decoder_close(d) };
+    assert_eq!(rows.len(), 1);
+    assert_eq!(text_of(&rows[0]), "CQ JA1ABC PM95");
+    assert_eq!(rows[0].method, MFSK_METHOD_SOFT_COMBINED);
+    assert_eq!(rows[0].combined_periods, 2);
+    assert_eq!(rows[0].iaptype, 0);
+}
+
 /// #696: a row names how it was decoded (`method`, with `iaptype` for an a-priori one) and the
 /// last call's report says how many candidates the search kept (`candidates`, -1 where none).
 /// A strong synthetic FT8 station decodes on the first BP rung; JT9 records no method.
@@ -715,6 +744,7 @@ fn rows_carry_their_method_and_the_report_the_candidate_count() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].method, MFSK_METHOD_BP);
     assert_eq!(rows[0].iaptype, 0);
+    assert_eq!(rows[0].combined_periods, 0);
     let mut report = MfskBudgetReport {
         size: std::mem::size_of::<MfskBudgetReport>() as u32,
         ..Default::default()

@@ -175,6 +175,13 @@ impl<'a> DecodeRequest<'a> {
     /// once (`false` without a budget), and how many candidates the first coarse
     /// search kept (`SlotResult::candidates`, #697).
     pub fn decode_reported(&mut self) -> (Vec<WsprResult>, bool, Option<u32>) {
+        self.decode_with_history(None)
+    }
+
+    pub(crate) fn decode_with_history(
+        &mut self,
+        soft: Option<&crate::engine::combining::Round>,
+    ) -> (Vec<WsprResult>, bool, Option<u32>) {
         super::decode::decode_scan_inner(
             self.audio,
             self.sample_rate,
@@ -184,6 +191,7 @@ impl<'a> DecodeRequest<'a> {
             self.table.as_deref_mut(),
             self.depth,
             self.budget,
+            soft,
         )
     }
 }

@@ -1711,6 +1711,7 @@ fn decode_sniper_inner<Pol: MessagePolicy>(
     on_result: Option<&(dyn Fn(&DecodeResult) + Sync)>,
     budget: &mut BudgetState<'_>,
     policy: &Pol,
+    soft: Option<&crate::engine::combining::Round>,
 ) -> (Vec<DecodeResult>, FftCache) {
     let freq_min = (target_freq - search_hz).max(100.0);
     let freq_max = (target_freq + search_hz).min(5900.0);
@@ -1760,7 +1761,11 @@ fn decode_sniper_inner<Pol: MessagePolicy>(
             eq_mode,
             ap_hint,
             policy,
-            PassCtx::FIRST.with_bp(StaircaseBp::FAITHFUL),
+            PassCtx {
+                soft,
+                ..PassCtx::FIRST
+            }
+            .with_bp(StaircaseBp::FAITHFUL),
             crate::engine::pipeline::QsoFreqs::rx(Some(target_freq)).classify(cand.freq_hz),
         )?;
         #[cfg(all(feature = "fft-rustfft", feature = "std"))]
@@ -2134,11 +2139,14 @@ impl<'a, Pol: MessagePolicy> DecodeRequest<'a, Ft8, Pol> {
 
 /// The first pass's context for a request: its `jt9 -d1/-d2` tier and
 /// whether a contest is being worked.
-fn base_pass_of<Pol: MessagePolicy>(req: &DecodeRequest<'_, Ft8, Pol>) -> PassCtx {
-    PassCtx::FIRST
-        .with_bp(StaircaseBp::FAITHFUL)
-        .low_depth(req.wsjtx_low_depth)
-        .contest(req.wsjtx_contest)
+fn base_pass_of<'a, Pol: MessagePolicy>(req: &DecodeRequest<'a, Ft8, Pol>) -> PassCtx<'a> {
+    PassCtx {
+        soft: req.soft,
+        ..PassCtx::FIRST
+    }
+    .with_bp(StaircaseBp::FAITHFUL)
+    .low_depth(req.wsjtx_low_depth)
+    .contest(req.wsjtx_contest)
 }
 
 /// WSJT-X's EME-delay display shift (`ft8_decode.f90:234`,
@@ -2228,6 +2236,7 @@ impl crate::msg::decode_request::SupportsSniper for Ft8 {
             req.on_result,
             &mut budget,
             &req.policy,
+            req.soft,
         );
         DecodeOutcome::new(results, fft_cache, budget.report)
     }

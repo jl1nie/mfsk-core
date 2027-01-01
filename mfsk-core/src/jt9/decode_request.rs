@@ -149,6 +149,13 @@ impl<'a> DecodeRequest<'a> {
     /// before that pass, so it includes bins an Rx-window decode marked done; `None` if the budget
     /// stopped the scan in the Rx-window pass; `SlotResult::candidates`, #697).
     pub fn decode_reported(&self) -> (Vec<Jt9Result>, bool, Option<u32>) {
+        self.decode_with_history(None)
+    }
+
+    pub(crate) fn decode_with_history(
+        &self,
+        soft: Option<&crate::engine::combining::Round>,
+    ) -> (Vec<Jt9Result>, bool, Option<u32>) {
         let gate = crate::engine::pipeline::BudgetGate::new(self.budget);
         let rows = super::decode_scan_inner(
             self.audio,
@@ -160,6 +167,7 @@ impl<'a> DecodeRequest<'a> {
             self.low_sidelobes,
             self.on_result,
             &gate,
+            soft,
         );
         (rows, gate.exhausted(), gate.candidates())
     }

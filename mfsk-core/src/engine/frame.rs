@@ -377,8 +377,7 @@ impl DecodeStrictness {
 /// same thing as a number that means something else in every mode (FT4 and FST4 even give 5 to
 /// both an OSD depth-3 decode and an AP one), so a caller reads this.
 ///
-/// `None` where a mode records no method: WSPR, JT9, JT65, Q65 and FST4W (their `pass` is 0, or
-/// FST4W's LLR variant, not a decode method).
+/// JT65 and Q65 record no method. WSPR, JT9 and FST4W report only soft combining.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum DecodeMethod {
@@ -396,6 +395,9 @@ pub enum DecodeMethod {
     ListA7,
     /// FT8's a8 list decode: the message is one of the calls in the QSO.
     ListA8,
+    /// Blind soft metrics from repeated transmissions of the same message.
+    /// `periods` counts distinct received periods, including the current one.
+    SoftCombined { periods: u8 },
 }
 
 impl DecodeMethod {

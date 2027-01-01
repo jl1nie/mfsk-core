@@ -68,11 +68,13 @@ fun main() {
     check("FT8 opens a decoder", Mfsk.supports(ft8, Mfsk.CAP_DECODER))
     check("FT8 has the sniper", Mfsk.supports(ft8, Mfsk.CAP_SNIPER))
     // The field word crosses intact: FT8 reads the Tx frequency, nothing
-    // reads mygrid, and WSPR reads only the depth.
+    // reads mygrid, and WSPR reads depth and averaging.
     check("FT8 reads the Tx frequency", Mfsk.reads(ft8, Mfsk.FIELD_TX_FREQ))
+    check("FT8 supports averaging", Mfsk.reads(ft8, Mfsk.FIELD_AVERAGING))
     check("FT8 does not read mygrid", !Mfsk.reads(ft8, Mfsk.FIELD_MYGRID))
     modes.firstOrNull { Mfsk.modeName(it) == "WSPR" }?.let { wspr ->
-        checkEq("WSPR reads only the depth", Mfsk.fieldsRead(wspr), Mfsk.FIELD_DEPTH)
+        checkEq("WSPR reads depth and averaging", Mfsk.fieldsRead(wspr),
+                Mfsk.FIELD_DEPTH or Mfsk.FIELD_AVERAGING)
     }
     val ft4 = modes.first { Mfsk.modeName(it) == "FT4" }
     check("FT4 has no sniper", !Mfsk.supports(ft4, Mfsk.CAP_SNIPER))
@@ -140,6 +142,7 @@ fun main() {
             check("FT8 reports its numbers, so none is null",
                   r.syncCv != null && r.hardErrors != null)
             checkEq("the key is the 77-bit message", r.keyBits, 77)
+            checkEq("a single-slot row has no combined count", r.combinedPeriods, null)
             checkEq("packed into ten bytes of hex", r.key.length, 20)
             checkEq("and no listener means no delivery", r.delivery, null)
             check("nothing needed the hash table here", !r.hashResolved)

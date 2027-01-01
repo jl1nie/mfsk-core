@@ -21,6 +21,7 @@ final class RowDetailTests: XCTestCase {
         XCTAssertNotNil(row.syncCV)
         XCTAssertNotNil(row.hardErrors)
         XCTAssertEqual(row.keyBits, 77)
+        XCTAssertEqual(row.method, .bp)
         XCTAssertEqual(row.key.count, 10)
         XCTAssertNil(row.delivery, "no handler, no delivery")
     }

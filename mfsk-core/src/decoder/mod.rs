@@ -8,7 +8,8 @@
 //! averaged spectra, wsprd's `hashtable.txt`. Each period the GUI fills one
 //! parameter block (`lib/jt9com.f90`) and the decoder reads it.
 //!
-//! This module is that model:
+//! This module follows that model. As an opt-in extension, the binary
+//! modes can also retain unresolved channel metrics across periods.
 //!
 //! - [`Decoder<P>`] owns `P`'s cross-period state ([`Decodable::State`]),
 //!   allocated lazily, never shared between decoders: two channels of the
@@ -97,6 +98,7 @@ pub use params::{
 
 use alloc::vec::Vec;
 
+use crate::engine::combining;
 pub use crate::engine::frame::{BudgetCheck, BudgetReport, DecodeMethod};
 use crate::msg::ApHint;
 use crate::msg::decoded::Decoded;
@@ -201,6 +203,84 @@ impl<'a> SlotInput<'a> {
     }
 }
 
+/// Input of a single decoder invocation. The borrow of the running search
+/// stays here so that a caller's `SlotInput` remains Send + Sync even on
+/// no_std targets where the search stores observations in a RefCell.
+#[doc(hidden)]
+pub struct DecodeInput<'a> {
+    slot: &'a SlotInput<'a>,
+    #[cfg_attr(
+        not(any(
+            feature = "ft8",
+            feature = "ft4",
+            feature = "fst4",
+            feature = "fst4w",
+            feature = "jt9",
+            feature = "wspr"
+        )),
+        allow(dead_code)
+    )]
+    soft: Option<&'a combining::Round>,
+}
+
+impl<'a> core::ops::Deref for DecodeInput<'a> {
+    type Target = SlotInput<'a>;
+
+    fn deref(&self) -> &Self::Target {
+        self.slot
+    }
+}
+
+/// Only a numbered, final call can contribute new evidence. Early calls
+/// and single recordings leave the accumulated observations untouched.
+fn with_combining<R>(
+    history: &mut combining::History,
+    mode: Mode,
+    params: &DecodeParams,
+    input: &SlotInput<'_>,
+    full: bool,
+    decode: impl FnOnce(&DecodeInput<'_>) -> SlotResult<R>,
+) -> SlotResult<R> {
+    let input = DecodeInput {
+        slot: input,
+        soft: None,
+    };
+    let Some(index) = input.period.filter(|_| full) else {
+        return decode(&input);
+    };
+    if !params.averaging {
+        *history = combining::History::default();
+        return decode(&input);
+    }
+    let meta = mode.meta();
+    let Some(round) = history.begin(
+        meta.id,
+        index,
+        params.band_hz,
+        meta.tone_spacing_hz,
+        meta.symbol_dt,
+    ) else {
+        return decode(&input);
+    };
+    let out = decode(&DecodeInput {
+        soft: Some(&round),
+        ..input
+    });
+    // NOTE: FT8 adds the EME display delay after its candidate ladder.
+    let display_delay = if meta.id == crate::engine::ProtocolId::Ft8 && params.eme_delay {
+        2.0
+    } else {
+        0.0
+    };
+    history.finish(
+        round,
+        out.rows
+            .iter()
+            .map(|row| (row.decoded.freq_hz, row.decoded.dt_sec - display_delay)),
+    );
+    out
+}
+
 /// What a row carries beyond the common [`Decoded`], in the shape every
 /// mode shares (a mode without a field leaves it at its default).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -224,9 +304,8 @@ pub struct RowDetail {
     /// both OSD depth 3 and an a-priori decode). **Read [`RowDetail::method`] instead**;
     /// this stays for diagnostics and for code that already matches on it.
     pub pass: u8,
-    /// How the row was decoded: BP, OSD, a-priori (with WSJT-X's `iaptype` where it has
-    /// one) or an FT8 list decode (#696). `None` where the mode records none: WSPR, JT9,
-    /// JT65, Q65 (their `pass` is 0) and FST4W (its `pass` is the LLR variant, not a method).
+    /// How the row was decoded. JT65 and Q65 record no method. WSPR, JT9
+    /// and FST4W report only cross-period soft combining.
     pub method: Option<DecodeMethod>,
     /// The message's identity key, one bit per byte: what two rows are
     /// compared by, and what the crate's own de-duplication uses. FT8 and
@@ -466,7 +545,7 @@ pub trait Decodable: Sized {
         params: &DecodeParams,
         extras: &Self::Extras,
         state: &mut Self::State,
-        slot: &SlotInput<'_>,
+        slot: &DecodeInput<'_>,
         on_row: Option<OnRow<'_, Self::Row>>,
     ) -> SlotResult<Self::Row>;
 
@@ -479,7 +558,7 @@ pub trait Decodable: Sized {
         params: &DecodeParams,
         extras: &Self::Extras,
         state: &mut Self::State,
-        slot: &SlotInput<'_>,
+        slot: &DecodeInput<'_>,
         on_row: Option<OnRow<'_, Self::Row>>,
         full: bool,
     ) -> SlotResult<Self::Row> {
@@ -501,6 +580,7 @@ pub struct Decoder<P: Decodable> {
     extras: P::Extras,
     state: P::State,
     prefix: PrefixBook<P::Row>,
+    history: combining::History,
 }
 
 impl<P: Decodable> core::fmt::Debug for Decoder<P> {
@@ -537,6 +617,7 @@ impl<P: Decodable> Decoder<P> {
             extras: P::Extras::default(),
             state: P::State::default(),
             prefix: PrefixBook::default(),
+            history: combining::History::default(),
         }
     }
 
@@ -570,13 +651,18 @@ impl<P: Decodable> Decoder<P> {
 
     /// Decode one period.
     pub fn decode(&mut self, slot: &SlotInput<'_>) -> SlotResult<P::Row> {
-        P::__decode(
-            &self.params.normalised(),
-            &self.extras,
-            &mut self.state,
-            slot,
-            None,
-        )
+        self.decode_period(slot, None)
+    }
+
+    fn decode_period(
+        &mut self,
+        slot: &SlotInput<'_>,
+        on_row: Option<OnRow<'_, P::Row>>,
+    ) -> SlotResult<P::Row> {
+        let params = self.params.normalised();
+        with_combining(&mut self.history, P::MODE, &params, slot, true, |slot| {
+            P::__decode(&params, &self.extras, &mut self.state, slot, on_row)
+        })
     }
 
     /// Decode one period of `i16` audio: [`Decoder::decode`] of
@@ -645,13 +731,7 @@ impl<P: Decodable> Decoder<P> {
             r.detail.delivery = Some(deliveries.record(&r.decoded, &r.detail));
             on_row(&r);
         };
-        let mut out = P::__decode(
-            &self.params.normalised(),
-            &self.extras,
-            &mut self.state,
-            slot,
-            Some(&wrapped),
-        );
+        let mut out = self.decode_period(slot, Some(&wrapped));
         for row in &mut out.rows {
             row.detail.delivery = deliveries.find(&row.decoded, &row.detail);
         }
@@ -689,6 +769,7 @@ impl<P: Decodable> Decoder<P> {
     pub fn clear(&mut self) {
         self.state = P::State::default();
         self.prefix = PrefixBook::default();
+        self.history = combining::History::default();
     }
 
     /// Decode the period so far, keeping what this period has already
@@ -775,14 +856,17 @@ impl<P: Decodable> Decoder<P> {
                 cb(&r);
             }
         };
-        let mut out = P::__decode_prefix(
-            &self.params.normalised(),
-            &self.extras,
-            &mut self.state,
-            slot,
-            on_row.map(|_| &wrapped as OnRow<'_, P::Row>),
-            full,
-        );
+        let params = self.params.normalised();
+        let mut out = with_combining(&mut self.history, P::MODE, &params, slot, full, |slot| {
+            P::__decode_prefix(
+                &params,
+                &self.extras,
+                &mut self.state,
+                slot,
+                on_row.map(|_| &wrapped as OnRow<'_, P::Row>),
+                full,
+            )
+        });
         for row in &mut out.rows {
             row.detail.stage.get_or_insert(stage);
             if on_row.is_some() || full {
@@ -958,7 +1042,7 @@ pub fn default_params(mode: Mode) -> DecodeParams {
 /// | `tol_hz` | | | ¹⁰ | ✓ | | ✓² | ✓³ | ✓⁸ |
 /// | `tx_freq_hz` | ✓ | | | | | | | |
 /// | `depth` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-/// | `averaging` | | | | | | | ✓ | ✓ |
+/// | `averaging` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 /// | `deep_search` | | | | | | | ✓ | |
 /// | `station.call` | ✓⁴ | ✓⁴ | ✓⁴ | | | | ✓⁵ | ✓⁸ |
 /// | `station.grid` | | | | | | | | |
@@ -1010,6 +1094,7 @@ pub fn params_read(mode: Mode) -> ParamFields {
     use ParamField::*;
     #[allow(dead_code)] // a build without FT8, FT4 and FST4
     const FT_FAMILY: &[ParamField] = &[
+        Averaging,
         BandHz,
         RxFreqHz,
         Depth,
@@ -1034,6 +1119,7 @@ pub fn params_read(mode: Mode) -> ParamFields {
         | Mode::Fst4S300
         | Mode::Fst4S900
         | Mode::Fst4S1800 => ParamFields::of(&[
+            Averaging,
             BandHz,
             RxFreqHz,
             Depth,
@@ -1046,12 +1132,12 @@ pub fn params_read(mode: Mode) -> ParamFields {
         ]),
         #[cfg(feature = "fst4w")]
         Mode::Fst4W120 | Mode::Fst4W300 | Mode::Fst4W900 | Mode::Fst4W1800 => {
-            ParamFields::of(&[BandHz, RxFreqHz, TolHz, Depth, EmeDelay])
+            ParamFields::of(&[BandHz, RxFreqHz, TolHz, Depth, Averaging, EmeDelay])
         }
         #[cfg(feature = "wspr")]
-        Mode::Wspr => ParamFields::of(&[Depth]),
+        Mode::Wspr => ParamFields::of(&[Depth, Averaging]),
         #[cfg(feature = "jt9")]
-        Mode::Jt9 => ParamFields::of(&[BandHz, RxFreqHz, TolHz, Depth]),
+        Mode::Jt9 => ParamFields::of(&[BandHz, RxFreqHz, TolHz, Depth, Averaging]),
         #[cfg(feature = "jt65")]
         Mode::Jt65 => ParamFields::of(&[
             BandHz,

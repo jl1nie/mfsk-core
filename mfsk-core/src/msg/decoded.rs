@@ -321,6 +321,7 @@ mod tests {
         let expected = msg.to_string();
 
         let r = WsprResult {
+            combined_periods: None,
             message: msg,
             freq_hz: 1400.0,
             start_sample: 0,

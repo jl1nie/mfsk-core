@@ -28,6 +28,9 @@ use super::search::coarse_search;
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct WsprResult {
+    /// Number of distinct periods whose soft bits were combined, or
+    /// `None` for an ordinary single-period decode.
+    pub combined_periods: Option<u8>,
     /// Recovered message payload.
     pub message: WsprMessage,
     /// Base frequency (tone 0) used for demodulation.
@@ -741,6 +744,7 @@ fn decode_from_refined(
         confirmed,
         budget,
         ladder,
+        None,
     ) {
         LadderOutcome::Decoded(r, _) => Some(*r),
         LadderOutcome::Failed | LadderOutcome::NoPrint => None,
@@ -777,6 +781,7 @@ fn ladder_decode(
     confirmed: Option<&WsprCallsignTable>,
     budget: Option<&(dyn Fn() -> bool + Sync)>,
     ladder: Ladder,
+    soft: Option<crate::engine::combining::Candidate<'_>>,
 ) -> LadderOutcome {
     use crate::engine::{FecCodec, MessageCodec};
     let codec = crate::fec::ConvFano;
@@ -824,8 +829,15 @@ fn ladder_decode(
     // took `refine_cascade` from a 93-103 KB peak to 61.5 KB; see
     // `tone_amplitudes_into`'s doc comment.
     let mut jitter_isqs = super::demod::IsQs::zeroed();
-    'rungs: for &nblock in nblocks {
-        'jitter: for idt in 0..=if ladder.jitter { N_JITTER } else { 0 } {
+    // NOTE: Extra rung only after every single-period attempt. Recompute
+    // the blind metric at the refined lag so no jitter or OSD prior enters it.
+    let retry = soft.map(|candidate| (1, Some(candidate)));
+    'rungs: for (nblock, candidate) in nblocks.iter().map(|&n| (n, None)).chain(retry) {
+        'jitter: for idt in 0..=if ladder.jitter && candidate.is_none() {
+            N_JITTER
+        } else {
+            0
+        } {
             if let Some(check) = budget
                 && !check()
             {
@@ -957,12 +969,24 @@ fn ladder_decode(
             // as `wspr-pass2-topn`.
             #[cfg(all(feature = "std", feature = "instrument"))]
             let t_fano = crate::clock::Tick::now();
-            let fano_res = codec.decode_soft_detailed(
-                &llrs,
-                ladder.max_cycles_per_bit,
-                ladder.bias,
-                &mut fano_scratch,
-            );
+            let mut fano = |v: &[f32]| {
+                codec.decode_soft_detailed(
+                    v,
+                    ladder.max_cycles_per_bit,
+                    ladder.bias,
+                    &mut fano_scratch,
+                )
+            };
+            let (fano_res, combined_periods) = if let Some(candidate) = candidate {
+                let Some((r, periods)) =
+                    candidate.retry::<crate::fec::ConvFano, _>(&llrs, fano, |r| &r.info)
+                else {
+                    continue;
+                };
+                (Some(r), Some(periods))
+            } else {
+                (fano(&llrs), None)
+            };
             #[cfg(all(feature = "std", feature = "instrument"))]
             super::instrument::add_us(&super::instrument::FANO_US, t_fano.elapsed_micros() as u32);
             // The accepted codeword: its 50 payload bits, what `nhardmin` will be, `fano`'s
@@ -1089,6 +1113,7 @@ fn ladder_decode(
             }
             return LadderOutcome::Decoded(
                 Box::new(WsprResult {
+                    combined_periods,
                     message,
                     freq_hz: best_freq + super::baseband::CENTER_HZ
                         - 1.5 * super::demod::TONE_SPACING_HZ,
@@ -1617,6 +1642,7 @@ fn sic_pass(
     seen: &mut Vec<WsprResult>,
     budget: Option<&(dyn Fn() -> bool + Sync)>,
     on_result: Option<&(dyn Fn(&WsprResult) + Sync)>,
+    soft: Option<&crate::engine::combining::Round>,
 ) -> usize {
     const MINSYNC2_EARLY: f32 = 0.12;
     const MINSYNC2_FINAL: f32 = 0.10;
@@ -1654,6 +1680,8 @@ fn sic_pass(
             break;
         }
         let osd = pass.use_osd.then_some(&*confirmed);
+        let dt_sec = ((r.lag as i64 * 32 - pad as i64) as f32) / sample_rate as f32
+            - <super::Wspr as crate::engine::FrameLayout>::TX_START_OFFSET_S;
         let (mut d, hard) = match ladder_decode(
             idat,
             qdat,
@@ -1666,6 +1694,7 @@ fn sic_pass(
             osd,
             budget,
             ladder,
+            soft.map(|round| round.candidate(r.freq + super::baseband::CENTER_HZ, dt_sec, r.sync)),
         ) {
             LadderOutcome::Decoded(d, hard) => (*d, hard),
             LadderOutcome::NoPrint => {
@@ -1682,8 +1711,7 @@ fn sic_pass(
         // wsprd prints `dt = shift1 * dt - 1.0` (`wsprd.c:1473`): the refined
         // alignment, not the jittered one the decode succeeded at (up to
         // +-64 baseband samples, 0.17 s, away).
-        d.dt_sec = ((r.lag as i64 * 32 - pad as i64) as f32) / sample_rate as f32
-            - <super::Wspr as crate::engine::FrameLayout>::TX_START_OFFSET_S;
+        d.dt_sec = dt_sec;
         d.start_sample = d.start_sample.saturating_sub(pad);
         d.snr_db = r.snr_db;
         // `unpk_` looks a Type 3 hash up in the table as it stands, and
@@ -1760,6 +1788,7 @@ pub(super) fn decode_scan_inner(
     carried: Option<&mut WsprCallsignTable>,
     depth: ScanDepth,
     budget: Option<&(dyn Fn() -> bool + Sync)>,
+    soft: Option<&crate::engine::combining::Round>,
 ) -> (Vec<WsprResult>, bool, Option<u32>) {
     let ladder = depth.ladder;
     // The caller's budget, remembering whether it ever said stop: what a
@@ -2026,6 +2055,7 @@ pub(super) fn decode_scan_inner(
             &mut seen,
             budget,
             on_result,
+            soft,
         );
         ipass += 1;
     }
@@ -2186,6 +2216,7 @@ mod ladder_tests {
                 Some(&table),
                 Some(&budget),
                 ladder,
+                None,
             );
             shortest = shortest.min(polls.load(Ordering::Relaxed));
         }
@@ -2412,6 +2443,7 @@ pub(crate) mod testing {
                 None,
                 None,
                 ScanDepth::DEFAULT,
+                None,
                 None,
             )
             .0;

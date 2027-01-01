@@ -147,7 +147,7 @@ GUI と同じく周期の合間に変え、WSJT-X が覚えていることをデ
 **ライブ受信: デコーダを持ち続け、周期に番号を付ける。** API はこの使い方を中心に
 作られている。デコーダは一度だけ作り、周期が終わるたびに渡し、周期には UTC の格子上の
 番号（`t / T`）を付ける。番号は、どの周期が連続しているかをデコーダに伝える。FT8 の a7 と
-Q65 の平均はこれを必要とする。コールサイン表はデコーダの中にあるので、ある周期で聞いた
+各モードの平均化にはこの番号が必要になる。コールサイン表はデコーダの中にあるので、ある周期で聞いた
 コールが、次の周期のハッシュ化された `<...>` を解決する:
 
 ```rust
@@ -646,7 +646,7 @@ pub struct Decoder<P: Decodable> { params, extras, state }
 | フィールド / コンストラクタ | 意味 |
 |---|---|
 | `SlotInput::i16(&[i16])`、`SlotInput::f32(&[f32])` | 音声。`Audio::I16`（`jt9` が `id2` として読むもの）または `Audio::F32`。フレーム系（FT8・FT4・FST4）は WSJT-X と同じく 16 ビット音声を取るので、`F32` はまず固定 RMS（`decoder::F32_TO_I16_RMS`）に揃えられる。WSPR・JT9・JT65・Q65 は `f32` で動くので、`I16` は 32768 で割られる。呼び出し側がレベルを選ぶことはない |
-| `.period(n)` | 周期の UTC グリッド上の番号（`t / T`）。連続した周期を要する状態（FT8 の a7、Q65 の平均）は、これが分かっているときだけ使われる。無ければ、単発の録音はその状態に触れない |
+| `.period(n)` | 周期の UTC グリッド上の番号（`t / T`）。周期をまたぐ状態（FT8 の a7、各モードの平均）は、これが分かっているときだけ使われる。無ければ、単発の録音はその状態に触れない |
 | `.budget(check)` | 締切の述語、[§2.3](#23-早期デコードと計算予算) |
 
 `decode` にとって `SlotInput` は周期全体である。`decode_prefix` は代わりにその周期で
@@ -664,12 +664,11 @@ pub struct Decoder<P: Decodable> { params, extras, state }
 | フィールド | 内容 |
 |---|---|
 | `decoded: Decoded` | モード共通の行: `text`（デコーダのハッシュ表で解決済み）、`freq_hz`、`dt_sec`、`snr_db`、`protocol`（ファミリー、`ProtocolId`: FST4・FST4W・Q65 のサブモードは 1 つのタグを共有する。正確な `Mode` はデコーダのもの（`AnyDecoder::mode()` または `P`）で、行をチャンネルやスポットへ送るアプリケーションは、skimmer がするようにモードを添えて送る。#700） |
-| `detail: RowDetail` | それ以外でモード間に共通するもの: `sync_score`、`sync_cv`、`hard_errors`、`method`（どう復号したか: `Bp`、`Osd`、`Ap { iaptype }`、`ListA7`、`ListA8`。WSPR・JT9・JT65・Q65・FST4W では `None`。#696）、`pass`（そのモード固有の id で、意味はモードごとに違う: `method` を読む。id の一覧は `docs/notes/PASS_IDS.md`）、`info`（メッセージのビット、全モード）、`hash_resolved`（`<...>` の解決に表が要った）、`delivery`（`decode_with` の何番目の配信か、だったか: [§2.4](#24-ストリーミング配信)）、`stage`（`decode_prefix` の呼び出し列からなら `Early` / `Final`、それ以外は `None`）、`copied_last_tx`（Q65 Pileup）。3 つの数値は `Option` で、モードが測らないものは `None`: WSPR・JT9・JT65・Q65、および sync の 2 つについては FT8 の a7 / a8 リストデコード。`sync_score` はモード自身の探索の尺度で、モード間では比べられない |
+| `detail: RowDetail` | それ以外でモード間に共通するもの: `sync_score`、`sync_cv`、`hard_errors`、`method`（どう復号したか: `Bp`、`Osd`、`Ap { iaptype }`、`ListA7`、`ListA8`、`SoftCombined { periods }`。JT65・Q65 は `None`、WSPR・JT9・FST4W は `SoftCombined` のみを報告）、`pass`（そのモード固有の id で、意味はモードごとに違う: `method` を読む。id の一覧は `docs/notes/PASS_IDS.md`）、`info`（メッセージのビット、全モード）、`hash_resolved`（`<...>` の解決に表が要った）、`delivery`（`decode_with` の何番目の配信か、だったか: [§2.4](#24-ストリーミング配信)）、`stage`（`decode_prefix` の呼び出し列からなら `Early` / `Final`、それ以外は `None`）、`copied_last_tx`（Q65 Pileup）。3 つの数値は `Option` で、モードが測らないものは `None`: WSPR・JT9・JT65・Q65、および sync の 2 つについては FT8 の a7 / a8 リストデコード。`sync_score` はモード自身の探索の尺度で、モード間では比べられない |
 | `native: R` | そのモード固有の結果: `DecodeResult`（FT8・FT4・FST4）、`WsprResult`、`Jt9Result`、`Jt65Result`、`Q65Result` |
 
-**デコーダが周期をまたいで持つもの**は、本家のデコーダが持つものだけである。デコーダごと
-であり、デコーダ間で共有されることはない（本家の表がプロセスごとなのと同じ）: 同じ
-モードの 2 チャンネルは 2 つの表を持つ。
+**周期をまたぐ状態**はデコーダごとに独立している。同一モードの 2 チャンネルも
+それぞれ独自の表と平均化の履歴を持つ。
 
 | モード | `State` | 本家 |
 |---|---|---|
@@ -678,6 +677,39 @@ pub struct Decoder<P: Decodable> { params, extras, state }
 | WSPR | `WsprState`: OSD が、Fano が既に聞いた局を確認できるようにするコールサイン表（上限なし） | wsprd の `hashtable.txt` |
 | JT9 | `()` — 72 ビットメッセージはハッシュ呼出符号を運ばない | — |
 | JT65 | `Averager`: `avg65` が合算する周期（最大 64、各 63 × 64 のシンボル電力。1 つ 16 KB で、来た分だけ確保） | `jt65_decode.f90` の `avg65` |
+
+**メッセージの平均化**は既定で無効。チャンネルごとに 1 つのデコーダを使い続け、
+受信しなかった周期も含めて UTC 上の実際の周期番号を渡す。JT65 と Q65 は各モード
+固有のスペクトル平均を使う。FT8・FT4・FST4・FST4W・JT9・WSPR では同じ設定で
+ライブラリ独自の周期間の軟判定合成を有効にできる。
+
+```rust
+use mfsk_core::{Ft8, Mode};
+use mfsk_core::decoder::{Decoder, DecodeMethod, default_params};
+
+let mut rx = Decoder::<Ft8>::new(default_params(Mode::Ft8).averaging(true));
+let mut receive = |pcm: &[i16], utc_seconds: i64| {
+    for row in rx.decode_i16(pcm, Some(utc_seconds.div_euclid(15))).rows {
+        if let Some(DecodeMethod::SoftCombined { periods }) = row.detail.method {
+            println!("{} ({periods})", row.decoded.text);
+        }
+    }
+};
+```
+
+同期した候補の通常復号に失敗すると、**同一の符号化メッセージ**の受信結果を
+今回を含めて最大 8 回分合成する。FT8・FT4・FST4・JT9 は直近 14 周期のうち
+偶奇が同じ周期を使う。FST4W と WSPR は偶奇を問わず最大 32 周期さかのぼる。
+SIC や `decode_prefix` の繰り返しでも同じ周期を重複して数えない。
+番号のない録音は履歴を参照も更新もしない。
+
+未復号の候補を各周期最大 32 件保持する。周波数、時間ずれ、軟判定値の相関で
+候補を選び、復号した符号語を各周期の観測値と照合する。レポートやグリッドが
+変わると別のメッセージになる。この確認で混信による誤りを減らせるが、特に CRC の
+ない JT9 と WSPR では同一局の送信であることを保証できない。SNR と時刻は今回の
+受信値。復号に成功した信号の履歴は削除する。周期番号を戻したとき、探索帯域を
+変えたとき、平均化を切って番号付きの周期を復号したときに軟判定の履歴が消える。
+受信する RF チャンネルを変えたら `clear()` を呼ぶ。
 
 ハッシュは候補ループの**後**に、単一スレッドで、デコード順に解決・学習される
 （`unpack77_learn`）: メッセージは、自分が導入する呼出符号で自身のハッシュを解決
@@ -757,7 +789,7 @@ assert!(wspr.set_ap_hint(None).is_err());
 | `tol_hz` | `ntol` | FST4W（探索の幅）、JT9（既定 50 Hz）、JT65（平均化の窓）、Q65（F Tol、既定 10 Hz） |
 | `tx_freq_hz` | `nftx` | FT8: この周波数の 50 Hz 以内で両コールサインの仮説 |
 | `depth` | `ndepth & 7` | 全モード。下の表 |
-| `averaging` | `ndepth & 16` | Q65 と JT65（どちらも `SlotInput::period` が要る。JT65 のは `jt65::averaging`、`avg65`） |
+| `averaging` | JT65 と Q65 では `ndepth & 16` | `SlotInput::period` を指定した全スロットモード。二元符号の 6 モードは軟判定値を合成する。 |
 | `deep_search` | `ndepth & 32` | JT65: 既知局との相関 `hint65`（`Jt65Extras::known_calls`。MYCALL と DX 局は `station` と `qso`） |
 | `station` | `mycall`、`mygrid` | `call`: FT8・FT4・FST4（AP）、JT65（deep search）、Q65（AP リストとパス）。`grid`: 読むモードは無い |
 | `qso` | `hiscall`、`hisgrid`、`nQSOProgress` | コールサインは `station.call` と同じ。`progress` は FT8・FT4・FST4・Q65 |
@@ -790,7 +822,7 @@ FT8 と FT4 は `jt9` のコマンドラインの 200〜4000 Hz、FST4 は GUI �
 | `tol_hz` | | | ¹⁰ | ✓ | | ✓² | ✓³ | ✓⁸ |
 | `tx_freq_hz` | ✓ | | | | | | | |
 | `depth` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| `averaging` | | | | | | | ✓ | ✓ |
+| `averaging` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | `deep_search` | | | | | | | ✓ | |
 | `station.call` | ✓⁴ | ✓⁴ | ✓⁴ | | | | ✓⁵ | ✓⁸ |
 | `station.grid` | | | | | | | | |

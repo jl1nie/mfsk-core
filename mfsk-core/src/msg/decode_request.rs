@@ -393,6 +393,7 @@ where
             req.budget,
             &ap,
             &accept,
+            req.soft,
             cand_band,
             // `decode_at_52s` sets `emedelay=2.5` (`mainwindow.cpp`); only FST4 reads it here.
             if req.eme_delay { 2.5 } else { 0.0 },
@@ -933,6 +934,7 @@ pub struct DecodeRequest<'a, P: FrameDecodable, Pol: MessagePolicy = DefaultPoli
     pub(crate) on_result: Option<OnResultCallback<'a, P>>,
     /// Set via [`DecodeRequest::budget`].
     pub(crate) budget: Option<BudgetCheck<'a>>,
+    pub(crate) soft: Option<&'a crate::engine::combining::Round>,
     /// Set via [`DecodeRequest::also_accept`] /
     /// [`DecodeRequest::message_filter`]; [`DefaultPolicy`] otherwise,
     /// which is zero-sized and inlines to the codec's own verdict.
@@ -984,6 +986,7 @@ impl<'a, P: FrameDecodable> DecodeRequest<'a, P, DefaultPolicy> {
             given_candidates: None,
             on_result: None,
             budget: None,
+            soft: None,
             policy: DefaultPolicy,
             tag: P::DEFAULT_STRATEGY,
             strategy: P::__default_strategy,
@@ -1305,6 +1308,7 @@ impl<'a, P: SupportsMessageFilter, Pol: MessagePolicy> DecodeRequest<'a, P, Pol>
             given_candidates: self.given_candidates,
             on_result: self.on_result,
             budget: self.budget,
+            soft: self.soft,
             policy,
             tag: self.tag,
             strategy: P::__strategy_for::<Q>(self.tag),
@@ -1518,6 +1522,7 @@ pub struct SniperRequest<'a, P: FrameDecodable, Pol: MessagePolicy = DefaultPoli
     pub(crate) on_result: Option<OnResultCallback<'a, P>>,
     /// Set via [`SniperRequest::budget`].
     pub(crate) budget: Option<BudgetCheck<'a>>,
+    pub(crate) soft: Option<&'a crate::engine::combining::Round>,
     /// Half-width of the search window, Hz. Set via
     /// [`SniperRequest::search_hz`].
     pub(crate) search_hz: f32,
@@ -1549,6 +1554,7 @@ impl<'a, P: SupportsSniper> SniperRequest<'a, P, DefaultPolicy> {
             ap_hint: None,
             on_result: None,
             budget: None,
+            soft: None,
             search_hz: 250.0,
             policy: DefaultPolicy,
             _protocol: core::marker::PhantomData,
@@ -1693,6 +1699,7 @@ impl<'a, P: SupportsSniper, Pol: MessagePolicy> SniperRequest<'a, P, Pol> {
             ap_hint: self.ap_hint,
             on_result: self.on_result,
             budget: self.budget,
+            soft: self.soft,
             search_hz: self.search_hz,
             policy,
             _protocol: core::marker::PhantomData,
