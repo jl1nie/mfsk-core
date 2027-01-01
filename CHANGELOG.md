@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Opt-in message averaging for FT8, FT4, FST4, FST4W, JT9 and WSPR.** A persistent decoder with `averaging(true)` and numbered periods retries failed candidates with matching soft bits from earlier transmissions. This extends WSJT-X's averaging switch. JT65 and Q65 keep their existing averaging algorithms. Rust, C, Kotlin and Swift expose the combined period count. See `docs/reference/LIBRARY.md` and `docs/reference/BINDINGS.md`.
+
 ## 0.18.1 — Q65 runs WSJT-X's a-priori passes and follows v3.3.0-beta14; FST4 / FST4W search WSJT-X's time window; the QSO-context AP packs calls as WSJT-X does; `/P`, `/R` and hashed calls in `ApHint` and on the boards; `grid_rr73`
 
 A patch: `scripts/semver-check.sh` against 0.18.0 reports no break and the C ABI is unchanged. **Decode results change** in Q65, FST4 / FST4W and, for nonstandard or suffixed calls, the a-priori passes of the FT family; the entries below say which. The tracked WSJT-X reference is now v3.3.0-beta14 (#816).

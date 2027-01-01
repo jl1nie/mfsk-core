@@ -149,7 +149,7 @@ top of [§2](#2-the-decode-api).
 use the API is built around. Create the decoder once, give it each
 period as it completes, and number the periods on the UTC grid
 (`t / T`). The number tells the decoder which periods are consecutive,
-which FT8's a7 and Q65's averaging need. The callsign table lives in the
+which FT8's a7 and the averaging modes need. The callsign table lives in the
 decoder, so a call heard in one period resolves a hashed `<...>` in the
 next:
 
@@ -662,7 +662,7 @@ its nominal start:
 | field / constructor | meaning |
 |---|---|
 | `SlotInput::i16(&[i16])`, `SlotInput::f32(&[f32])` | the audio, `Audio::I16` (what `jt9` reads as `id2`) or `Audio::F32`. The frame family (FT8, FT4, FST4) takes 16-bit audio as WSJT-X does, so `F32` is scaled to a fixed RMS (`decoder::F32_TO_I16_RMS`) first; WSPR, JT9, JT65 and Q65 work in `f32`, so `I16` is divided by 32768. A caller never picks a level |
-| `.period(n)` | the period's index on the UTC grid (`t / T`). State that needs consecutive periods (FT8 a7, Q65 averaging) is used only when it is known; without it a lone recording leaves that state untouched |
+| `.period(n)` | the period's index on the UTC grid (`t / T`). Cross-period state (FT8 a7, averaging) is used only when it is known; without it a lone recording leaves that state untouched |
 | `.budget(check)` | a deadline predicate, [§2.3](#23-early-decode-and-the-compute-budget) |
 
 For `decode`, a `SlotInput` is the whole period. `decode_prefix` takes the
@@ -681,13 +681,11 @@ what was searched, not what was missed, and it counts noise candidates (#696, #6
 | field | what |
 |---|---|
 | `decoded: Decoded` | the cross-mode row: `text` (resolved against the decoder's hash table), `freq_hz`, `dt_sec`, `snr_db`, `protocol` (the family, a `ProtocolId`: the FST4, FST4W and Q65 sub-modes share one tag. The exact `Mode` is the decoder's, `AnyDecoder::mode()` or `P`; an application that sends rows on, to a channel or a spot, sends the mode with them, as the skimmer does; #700) |
-| `detail: RowDetail` | what the modes share beyond it: `sync_score`, `sync_cv`, `hard_errors`, `method` (how it was decoded: `Bp`, `Osd`, `Ap { iaptype }`, `ListA7`, `ListA8`; `None` for WSPR, JT9, JT65, Q65 and FST4W; #696), `pass` (the mode's own id, which means something else in every mode: read `method`; the ids are in `docs/notes/PASS_IDS.md`), `info` (the message bits, every mode), `hash_resolved` (the text needed the table for a `<...>`), `delivery` (which `decode_with` delivery the row is, or was: [§2.4](#24-streaming-delivery)), `stage` (`Early` / `Final` from a `decode_prefix` sequence, else `None`), `copied_last_tx` (Q65 Pileup). The three numbers are `Option`s, `None` where the mode measures none: WSPR, JT9, JT65 and Q65, and for the sync pair FT8's a7 / a8 list decodes. `sync_score` is on the mode's own search scale, not comparable between modes |
+| `detail: RowDetail` | what the modes share beyond it: `sync_score`, `sync_cv`, `hard_errors`, `method` (how it was decoded: `Bp`, `Osd`, `Ap { iaptype }`, `ListA7`, `ListA8`, `SoftCombined { periods }`. JT65 and Q65 report `None`. WSPR, JT9 and FST4W report only `SoftCombined`), `pass` (the mode's own id, which means something else in every mode: read `method`; the ids are in `docs/notes/PASS_IDS.md`), `info` (the message bits, every mode), `hash_resolved` (the text needed the table for a `<...>`), `delivery` (which `decode_with` delivery the row is, or was: [§2.4](#24-streaming-delivery)), `stage` (`Early` / `Final` from a `decode_prefix` sequence, else `None`), `copied_last_tx` (Q65 Pileup). The three numbers are `Option`s, `None` where the mode measures none: WSPR, JT9, JT65 and Q65, and for the sync pair FT8's a7 / a8 list decodes. `sync_score` is on the mode's own search scale, not comparable between modes |
 | `native: R` | the mode's own result: `DecodeResult` (FT8, FT4, FST4), `WsprResult`, `Jt9Result`, `Jt65Result`, `Q65Result` |
 
-**What a decoder keeps across periods** is what its upstream decoder keeps,
-and nothing else. It is per decoder and never shared between decoders, as
-upstream's tables are per process: two channels of one mode have two
-tables.
+**State across periods** belongs to one decoder. Two channels of the same
+mode have independent tables and averaging histories.
 
 | mode | `State` | upstream |
 |---|---|---|
@@ -696,6 +694,42 @@ tables.
 | WSPR | `WsprState`: the callsign table that lets OSD confirm a station Fano already heard (not capped) | wsprd `hashtable.txt` |
 | JT9 | `()` — its 72-bit messages carry no hashed calls | — |
 | JT65 | `Averager`: the periods `avg65` sums (up to 64, each 63 × 64 symbol powers; 16 KB apiece, allocated as they come) | `jt65_decode.f90` `avg65` |
+
+**Message averaging** is off by default. Keep one decoder per channel and
+supply the actual UTC period index, including gaps. JT65 and Q65 use their
+own spectral averaging algorithms. For FT8, FT4, FST4, FST4W, JT9 and WSPR
+the same switch enables cross-period soft combining, a library extension.
+
+```rust
+use mfsk_core::{Ft8, Mode};
+use mfsk_core::decoder::{Decoder, DecodeMethod, default_params};
+
+let mut rx = Decoder::<Ft8>::new(default_params(Mode::Ft8).averaging(true));
+let mut receive = |pcm: &[i16], utc_seconds: i64| {
+    for row in rx.decode_i16(pcm, Some(utc_seconds.div_euclid(15))).rows {
+        if let Some(DecodeMethod::SoftCombined { periods }) = row.detail.method {
+            println!("{} ({periods})", row.decoded.text);
+        }
+    }
+};
+```
+
+When a synchronized candidate fails its ordinary decode, the decoder can
+combine up to eight observations of the **same encoded message**. FT8,
+FT4, FST4 and JT9 look back 14 slots on the same even/odd sequence.
+FST4W and WSPR allow either parity and gaps of up to 32 slots. Each
+period contributes at most once, including across SIC passes and prefix
+calls. An unnumbered recording leaves this history alone.
+
+The decoder keeps up to 32 unresolved candidates per period. It matches
+frequency, time offset and soft-bit correlation, then checks the recovered
+codeword against every contributing observation. A new report or grid is
+a different message. These checks reduce false matches but cannot prove
+that the transmitter stayed the same, especially on JT9 and WSPR, which
+lack a CRC. The reported SNR and timing describe the current observation.
+A successful decode retires matching evidence. Going backwards in time,
+changing the search band or decoding a numbered slot with averaging off
+resets the soft history. Call `clear()` when changing RF channels.
 
 Hashes are resolved and learned **after** the candidate loop, single
 threaded, in decode order (`unpack77_learn`): a message does not resolve its
@@ -776,7 +810,7 @@ tolerance counts as unset; `params()` shows what you set.
 | `tol_hz` | `ntol` | FST4W (the width of its search), JT9 (default 50 Hz), JT65 (the averaging window), Q65 (F Tol, default 10 Hz) |
 | `tx_freq_hz` | `nftx` | FT8: both-callsign hypotheses within 50 Hz of it |
 | `depth` | `ndepth & 7` | every mode, table below |
-| `averaging` | `ndepth & 16` | Q65 and JT65 (both need `SlotInput::period`; JT65's is `jt65::averaging`, `avg65`) |
+| `averaging` | `ndepth & 16` on JT65 and Q65 | Every slot mode with `SlotInput::period`. The six binary modes use soft combining. |
 | `deep_search` | `ndepth & 32` | JT65: the known-call correlation `hint65` (`Jt65Extras::known_calls`; `station` and `qso` give MYCALL and the DX station) |
 | `station` | `mycall`, `mygrid` | `call`: FT8, FT4, FST4 (AP), JT65 (deep search), Q65 (AP list and passes); `grid`: none |
 | `qso` | `hiscall`, `hisgrid`, `nQSOProgress` | the calls: as `station.call`; `progress`: FT8, FT4, FST4, Q65 |
@@ -812,7 +846,7 @@ the set). FST4, FST4W and Q65 mean every sub-mode.
 | `tol_hz` | | | ¹⁰ | ✓ | | ✓² | ✓³ | ✓⁸ |
 | `tx_freq_hz` | ✓ | | | | | | | |
 | `depth` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| `averaging` | | | | | | | ✓ | ✓ |
+| `averaging` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | `deep_search` | | | | | | | ✓ | |
 | `station.call` | ✓⁴ | ✓⁴ | ✓⁴ | | | | ✓⁵ | ✓⁸ |
 | `station.grid` | | | | | | | | |
