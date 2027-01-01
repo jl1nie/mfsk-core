@@ -473,6 +473,7 @@ where
         false,
         false,
         &AcceptAll,
+        None,
         QsoFreq::Unknown,
     )
 }
@@ -553,6 +554,7 @@ where
         skip_snr,
         skip_llr_nsym_max,
         &AcceptAll,
+        None,
         QsoFreq::Unknown,
     )
 }
@@ -626,6 +628,7 @@ pub(crate) fn process_candidate_basic_ap<P: GenericPipelineProtocol, A: InfoAcce
     sync_q_min: u32,
     ap: &[(&[u8], &[u8], u8)],
     accept: &A,
+    soft: Option<&crate::engine::combining::Round>,
     qso: QsoFreq,
 ) -> Option<DecodeResult>
 where
@@ -633,7 +636,7 @@ where
 {
     process_candidate_basic_impl::<P, A>(
         cand, fft_cache, cfg, depth, strictness, known, eq_mode, sync_q_min, ap, None, false,
-        false, accept, qso,
+        false, accept, soft, qso,
     )
 }
 
@@ -649,6 +652,7 @@ pub(crate) struct LadderCtx<'a, A> {
     pub(crate) skip_snr: bool,
     pub(crate) skip_llr_nsym_max: bool,
     pub(crate) accept: &'a A,
+    pub(crate) soft: Option<&'a crate::engine::combining::Round>,
     pub(crate) qso: QsoFreq,
     pub(crate) nsync: u32,
     pub(crate) bp_max_iter: u32,
@@ -683,6 +687,7 @@ where
         skip_snr,
         skip_llr_nsym_max,
         accept,
+        soft,
         qso,
         nsync,
         bp_max_iter,
@@ -1035,7 +1040,23 @@ where
         }
     }
 
-    None
+    let opts = FecOpts {
+        osd_depth: if depth.osd && nsync >= osd_attempt_min {
+            2
+        } else {
+            0
+        },
+        ..bp_opts
+    };
+    let (r, periods) = soft?
+        .candidate(refined.freq_hz, refined.dt_sec, refined.score)
+        .retry_fec::<P::Fec>(&llr_set.llra, &opts)?;
+    finish(
+        r,
+        crate::engine::combining::PASS,
+        DecodeMethod::SoftCombined { periods },
+        true,
+    )
 }
 
 fn process_candidate_basic_impl<P: GenericPipelineProtocol, A: InfoAccept>(
@@ -1097,6 +1118,7 @@ fn process_candidate_basic_impl<P: GenericPipelineProtocol, A: InfoAccept>(
     // for every existing caller (behaves exactly as before).
     skip_llr_nsym_max: bool,
     accept: &A,
+    soft: Option<&crate::engine::combining::Round>,
     // Where the candidate is relative to the request's `freq_hint`
     // ([`QsoFreq`]): `Near` decodes with `maxosd = 3` instead of 2
     // (`FecOpts::osd_snapshots`) and is the only place the heavy AP hypotheses
@@ -1217,6 +1239,7 @@ where
             skip_snr,
             skip_llr_nsym_max,
             accept,
+            soft,
             qso,
             nsync,
             bp_max_iter,
@@ -1592,6 +1615,7 @@ where
         &[],
         &AcceptAll,
         None,
+        None,
         0.0,
     );
     (results, fft_cache)
@@ -1622,6 +1646,7 @@ pub(crate) fn decode_frame_budgeted<P: GenericPipelineProtocol, A: InfoAccept>(
     budget: Option<BudgetCheck<'_>>,
     ap: &[(&[u8], &[u8], u8)],
     accept: &A,
+    soft: Option<&crate::engine::combining::Round>,
     cand_band: Option<(f32, f32)>,
     emedelay: f32,
 ) -> (Vec<DecodeResult>, FftCache, BudgetReport)
@@ -1645,6 +1670,7 @@ where
         budget,
         ap,
         accept,
+        soft,
         cand_band,
         emedelay,
     )
@@ -1866,6 +1892,7 @@ fn decode_frame_impl<P: GenericPipelineProtocol, A: InfoAccept>(
     // candidate's ladder. See `process_candidate_basic_impl`.
     ap: &[(&[u8], &[u8], u8)],
     accept: &A,
+    soft: Option<&crate::engine::combining::Round>,
     // Keep only the coarse candidates whose tone-0 frequency lies in
     // `[lo, hi]`, *after* the search over `freq_min..freq_max` (so the
     // noise baseline still sees the whole window): FST4's blanker sweep,
@@ -1994,6 +2021,7 @@ where
                     sync_q_min,
                     ap,
                     accept,
+                    soft,
                     qso_freq(cand.freq_hz, freq_hint),
                 ) {
                     if let Some(cb) = on_result {
@@ -2030,6 +2058,7 @@ where
                         sync_q_min,
                         ap,
                         accept,
+                        soft,
                         qso_freq(cand.freq_hz, freq_hint),
                     )?;
                     if let Some(cb) = on_result {
@@ -2053,6 +2082,7 @@ where
                         sync_q_min,
                         ap,
                         accept,
+                        soft,
                         qso_freq(cand.freq_hz, freq_hint),
                     )?;
                     if let Some(cb) = on_result {
@@ -2136,6 +2166,7 @@ where
                     false,
                     false,
                     accept,
+                    soft,
                     qso_freq(cand.freq_hz, freq_hint),
                 ) {
                     if let Some(cb) = on_result {
@@ -2175,6 +2206,7 @@ where
                     false,
                     false,
                     accept,
+                    soft,
                     qso_freq(cand.freq_hz, freq_hint),
                 )?;
                 if let Some(cb) = on_result {
@@ -2201,6 +2233,7 @@ where
                     false,
                     false,
                     accept,
+                    soft,
                     qso_freq(cand.freq_hz, freq_hint),
                 )?;
                 if let Some(cb) = on_result {
@@ -2327,6 +2360,7 @@ pub(crate) fn decode_frame_subtract<P: GenericPipelineProtocol, A: InfoAccept>(
     // empty list until #553, so every SIC round dropped the blind CQ rung.
     ap: &[(&[u8], &[u8], u8)],
     accept: &A,
+    soft: Option<&crate::engine::combining::Round>,
 ) -> (Vec<DecodeResult>, BudgetReport)
 where
     P::Fec: BpPooledFec,
@@ -2423,6 +2457,7 @@ where
                     false,
                     false,
                     accept,
+                    soft,
                     qso_freq(cand.freq_hz, freq_hint),
                 )
             })
@@ -2450,6 +2485,7 @@ where
                     false,
                     false,
                     accept,
+                    soft,
                     qso_freq(cand.freq_hz, freq_hint),
                 )
             })

@@ -3,11 +3,10 @@
 //! messages are not the 77-bit frame: WSPR, JT9 and JT65 (Q65 has its own
 //! module). Also the [`SearchTuning`] they share.
 //!
-//! What each keeps across periods is what its upstream decoder keeps:
-//! WSPR's callsign table (`wsprd`'s `hashtable`, which is what lets OSD
-//! confirm a station Fano has already heard), and nothing for JT9 and
-//! JT65 outside averaging (`jt65::averaging`, `avg65`). Their
-//! 72-bit messages carry no hashed calls.
+//! WSPR keeps a callsign table (`wsprd`'s `hashtable`) so OSD can confirm
+//! a station Fano has already heard. JT9 and JT65 have no hashed calls.
+//! WSPR and JT9 use the shared soft-bit history when averaging is enabled.
+//! JT65 keeps its own symbol powers (`jt65::averaging`, `avg65`).
 //!
 //! [`Depth`] reaches each engine as far as the engine exposes it today; the
 //! rest of upstream's per-depth behaviour is ported mode by mode and
@@ -20,7 +19,7 @@ use alloc::vec::Vec;
 use super::Depth;
 use super::{Audio, DecodeParams, SearchTuning};
 #[cfg(any(feature = "wspr", feature = "jt9", feature = "jt65"))]
-use super::{Decodable, OnRow, Row, RowDetail, SlotInput, SlotResult};
+use super::{Decodable, DecodeInput, OnRow, Row, RowDetail, SlotResult};
 
 #[cfg(any(feature = "wspr", feature = "jt9", feature = "jt65"))]
 /// `f32` audio at the level the engines take (full scale is 1.0): an `i16`
@@ -40,8 +39,9 @@ fn f32_audio<'a>(audio: Audio<'a>, owned: &'a mut Vec<f32>) -> &'a [f32] {
 /// A row detail carrying only the identity key (`RowDetail::info`, #592):
 /// these modes have no sync score or hard-error count to report.
 #[cfg(any(feature = "wspr", feature = "jt9", feature = "jt65"))]
-fn info_detail(info: Vec<u8>) -> RowDetail {
+fn info_detail(info: Vec<u8>, combined_periods: Option<u8>) -> RowDetail {
     RowDetail {
+        method: combined_periods.map(|periods| super::DecodeMethod::SoftCombined { periods }),
         info,
         ..RowDetail::default()
     }
@@ -341,7 +341,7 @@ mod wspr_impl {
             params: &DecodeParams,
             extras: &WsprExtras,
             state: &mut WsprState,
-            slot: &SlotInput<'_>,
+            slot: &DecodeInput<'_>,
             on_row: Option<OnRow<'_, WsprResult>>,
         ) -> SlotResult<WsprResult> {
             let mut owned = Vec::new();
@@ -353,7 +353,7 @@ mod wspr_impl {
                 move |r: &WsprResult| {
                     f(&Row {
                         decoded: r.to_decoded(),
-                        detail: info_detail(r.info_bits.to_vec()),
+                        detail: info_detail(r.info_bits.to_vec(), r.combined_periods),
                         native: r.clone(),
                     })
                 }
@@ -369,12 +369,12 @@ mod wspr_impl {
             if let Some(b) = slot.budget {
                 req = req.budget(b);
             }
-            let (found, exhausted, candidates) = req.decode_reported();
+            let (found, exhausted, candidates) = req.decode_with_history(slot.soft);
             let rows = found
                 .into_iter()
                 .map(|r| Row {
                     decoded: r.to_decoded(),
-                    detail: info_detail(r.info_bits.to_vec()),
+                    detail: info_detail(r.info_bits.to_vec(), r.combined_periods),
                     native: r,
                 })
                 .collect();
@@ -431,7 +431,7 @@ mod jt9_impl {
             params: &DecodeParams,
             extras: &Jt9Extras,
             _state: &mut (),
-            slot: &SlotInput<'_>,
+            slot: &DecodeInput<'_>,
             on_row: Option<OnRow<'_, Jt9Result>>,
         ) -> SlotResult<Jt9Result> {
             let mut owned = Vec::new();
@@ -443,7 +443,10 @@ mod jt9_impl {
                 move |r: &Jt9Result| {
                     f(&Row {
                         decoded: r.to_decoded(),
-                        detail: info_detail(r.message.bits72().unwrap_or_default()),
+                        detail: info_detail(
+                            r.message.bits72().unwrap_or_default(),
+                            r.combined_periods,
+                        ),
                         native: r.clone(),
                     })
                 }
@@ -463,12 +466,12 @@ mod jt9_impl {
             if let Some(b) = slot.budget {
                 req = req.budget(b);
             }
-            let (found, exhausted, candidates) = req.decode_reported();
+            let (found, exhausted, candidates) = req.decode_with_history(slot.soft);
             let rows = found
                 .into_iter()
                 .map(|r| Row {
                     decoded: r.to_decoded(),
-                    detail: info_detail(r.message.bits72().unwrap_or_default()),
+                    detail: info_detail(r.message.bits72().unwrap_or_default(), r.combined_periods),
                     native: r,
                 })
                 .collect();
@@ -535,7 +538,7 @@ mod jt65_impl {
             params: &DecodeParams,
             extras: &Jt65Extras,
             state: &mut Averager,
-            slot: &SlotInput<'_>,
+            slot: &DecodeInput<'_>,
             on_row: Option<OnRow<'_, Jt65Result>>,
         ) -> SlotResult<Jt65Result> {
             let mut owned = Vec::new();
@@ -557,7 +560,7 @@ mod jt65_impl {
                 move |r: &Jt65Result| {
                     f(&Row {
                         decoded: r.to_decoded(),
-                        detail: info_detail(r.message.bits72().unwrap_or_default()),
+                        detail: info_detail(r.message.bits72().unwrap_or_default(), None),
                         native: r.clone(),
                     })
                 }
@@ -597,7 +600,7 @@ mod jt65_impl {
                 .into_iter()
                 .map(|r| Row {
                     decoded: r.to_decoded(),
-                    detail: info_detail(r.message.bits72().unwrap_or_default()),
+                    detail: info_detail(r.message.bits72().unwrap_or_default(), None),
                     native: r,
                 })
                 .collect();

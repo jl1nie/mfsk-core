@@ -85,9 +85,10 @@ final class ModeIntrospectionTests: XCTestCase {
     func testParamsReadCrossesIntact() throws {
         guard Mode.ft8.isSupported else { throw XCTSkip("no FT8 in this build") }
         XCTAssertTrue(Mode.ft8.paramsRead.contains(.txFrequency))
+        XCTAssertTrue(Mode.ft8.paramsRead.contains(.averaging))
         XCTAssertFalse(Mode.ft8.paramsRead.contains(.myGrid))
         if Mode.wspr.isSupported {
-            XCTAssertEqual(Mode.wspr.paramsRead, .depth, "WSPR reads only the depth")
+            XCTAssertEqual(Mode.wspr.paramsRead, [.depth, .averaging])
         }
         if Mode.msk144.isSupported {
             XCTAssertEqual(Mode.msk144.paramsRead, [], "no slot decoder")

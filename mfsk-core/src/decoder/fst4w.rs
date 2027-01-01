@@ -21,7 +21,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::{
-    Decodable, DecodeParams, Decoder, OnRow, Row, RowDetail, SlotInput, SlotResult, frame,
+    Decodable, DecodeInput, DecodeParams, Decoder, OnRow, Row, RowDetail, SlotResult, frame,
 };
 use crate::engine::ProtocolId;
 use crate::fst4w::decode::{Fst4wPeriod, Fst4wResult, Fst4wState, SlotSettings, TooManyCalls};
@@ -50,8 +50,9 @@ fn row_of(r: &Fst4wResult) -> Row<Fst4wResult> {
             sync_cv: Some(r.sync_cv),
             hard_errors: Some(r.hard_errors),
             pass: r.variant,
-            // The variant is an LLR set, not a decode method.
-            method: None,
+            method: r
+                .combined_periods
+                .map(|periods| super::DecodeMethod::SoftCombined { periods }),
             info: r.info.to_vec(),
             hash_resolved: plain.as_deref() != Some(r.text.as_str()),
             copied_last_tx: false,
@@ -93,7 +94,7 @@ macro_rules! fst4w_decodable {
                 params: &DecodeParams,
                 _extras: &Fst4wExtras,
                 state: &mut Fst4wState,
-                slot: &SlotInput<'_>,
+                slot: &DecodeInput<'_>,
                 on_row: Option<OnRow<'_, Fst4wResult>>,
             ) -> SlotResult<Fst4wResult> {
                 decode_period::<$ty>(params, state, slot, on_row)
@@ -110,7 +111,7 @@ fst4w_decodable!(Fst4w1800, Fst4W1800);
 fn decode_period<P: Fst4wPeriod>(
     params: &DecodeParams,
     state: &mut Fst4wState,
-    slot: &SlotInput<'_>,
+    slot: &DecodeInput<'_>,
     on_row: Option<OnRow<'_, Fst4wResult>>,
 ) -> SlotResult<Fst4wResult> {
     let mut owned = Vec::new();
@@ -130,6 +131,7 @@ fn decode_period<P: Fst4wPeriod>(
         wrapped
             .as_ref()
             .map(|f| f as &(dyn Fn(&Fst4wResult) + Sync)),
+        slot.soft,
     );
     SlotResult {
         rows: results.iter().map(row_of).collect(),

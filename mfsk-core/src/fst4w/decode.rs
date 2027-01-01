@@ -194,6 +194,9 @@ impl core::error::Error for TooManyCalls {}
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct Fst4wResult {
+    /// Number of distinct periods whose soft bits were combined, or
+    /// `None` for an ordinary single-period decode.
+    pub combined_periods: Option<u8>,
     /// The 74 information bits: 50 payload and the CRC-24 over them.
     pub info: Box<[u8]>,
     /// The message, `<...>` resolved against the decoder's hash table as it
@@ -274,6 +277,7 @@ pub(crate) fn decode_slot<P: Fst4wPeriod>(
     state: &mut Fst4wState,
     budget: Option<BudgetCheck<'_>>,
     on_row: Option<&(dyn Fn(&Fst4wResult) + Sync)>,
+    soft: Option<&crate::engine::combining::Round>,
 ) -> (Vec<Fst4wResult>, BudgetReport) {
     let cfg = &P::DOWNSAMPLE;
     let mut report = BudgetReport::default();
@@ -323,7 +327,10 @@ pub(crate) fn decode_slot<P: Fst4wPeriod>(
         freq_shift_cd0_into(&cd0, freq_hz - cand.freq_hz, ds_rate, &mut shifted);
         let nfft2 = shifted.len() as i32;
 
-        'jitter: for &off in jitters {
+        // NOTE: Try a single blind combination at the best alignment only
+        // after exhausting every single-slot timing and metric variant.
+        let retry = soft.map(|round| (0, Some(round.candidate(freq_hz, dt_sec, score))));
+        'jitter: for (off, candidate) in jitters.iter().map(|&off| (off, None)).chain(retry) {
             let is0 = i0 + off;
             if is0 < 0 || is0 + n_sym * nss > nfft2 {
                 continue;
@@ -333,14 +340,35 @@ pub(crate) fn decode_slot<P: Fst4wPeriod>(
                 continue;
             }
             let sync_cv = sync_power_cv(&fine_sync_power_per_block::<P>(&shifted, is0));
-            for variant in 0..4u8 {
+            for variant in 0..if candidate.is_some() { 1 } else { 4u8 } {
                 let llr: Vec<f32> = match variant {
                     0 => compute_llr_fast::<P, f32>(&cs).llra,
                     1 => compute_llr_partial::<P, f32, f32>(&cs, 2),
                     2 => compute_llr_partial::<P, f32, f32>(&cs, 4),
                     _ => compute_llr_partial::<P, f32, f32>(&cs, P::LLR_NSYM_MAX as usize),
                 };
-                let Some((d, keff, text, b77)) = try_variant(state, &llr, k50) else {
+                let (d, keff, text, b77, combined_periods) = if let Some(candidate) = candidate {
+                    // NOTE: Only the CRC-protected rung can validate a sum.
+                    let Some((d, periods)) = candidate.retry::<crate::fec::Ldpc240_74, _>(
+                        &llr,
+                        |v| decode240_74(&mut state.work, v, 66, 2, 3, None),
+                        |d| &d.message74,
+                    ) else {
+                        continue;
+                    };
+                    if d.cw.iter().all(|&b| b == 0) {
+                        continue;
+                    }
+                    let Some((text, b77)) = text_of(&d.message74[..50], &state.table) else {
+                        continue;
+                    };
+                    if k50 {
+                        state.learn_wcall(&text);
+                    }
+                    (d, 66, text, b77, Some(periods))
+                } else if let Some((d, keff, text, b77)) = try_variant(state, &llr, k50) {
+                    (d, keff, text, b77, None)
+                } else {
                     continue;
                 };
                 // an unresolved hash is told apart by its 22 bits
@@ -366,6 +394,7 @@ pub(crate) fn decode_slot<P: Fst4wPeriod>(
                     i_start: is0,
                 });
                 let row = Fst4wResult {
+                    combined_periods,
                     info: Box::from(&d.message74[..]),
                     text,
                     freq_hz,

@@ -495,6 +495,7 @@ impl Ft4CellsWorker {
             skip_snr: false,
             skip_llr_nsym_max: false,
             accept: &AcceptAll,
+            soft: None,
             qso: QsoFreq::Unknown,
             nsync,
             bp_max_iter: BP_MAX_ITER,

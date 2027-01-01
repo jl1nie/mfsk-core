@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! [`Decodable`] for the 77-bit frame family: FT8, FT4 and the five FST4
+//! [`Decodable`] for the 77-bit frame family: FT8, FT4 and the seven FST4
 //! T/R periods.
 //!
 //! [`Depth`] is mapped to search settings per mode after WSJT-X v3.2.0-rc1:
@@ -32,8 +32,10 @@ use alloc::vec::Vec;
 #[allow(unused_imports)]
 use num_traits::Float;
 
+#[cfg(feature = "ft8")]
+use super::SlotInput;
 use super::{
-    Audio, Decodable, DecodeParams, Depth, F32_TO_I16_RMS, OnRow, Row, RowDetail, SlotInput,
+    Audio, Decodable, DecodeInput, DecodeParams, Depth, F32_TO_I16_RMS, OnRow, Row, RowDetail,
     SlotResult,
 };
 use crate::engine::equalize::EqMode;
@@ -265,17 +267,26 @@ impl super::Decoder<crate::Ft8> {
             })
             .collect();
         let _call = crate::ft8::stage_timing::Call::begin();
-        Ok(ft8_decode(
+        Ok(super::with_combining(
+            &mut self.history,
+            crate::Mode::Ft8,
             &params,
-            &self.extras,
-            search,
-            None,
-            None,
-            &mut self.state,
             slot,
-            None,
-            None,
-            Some((&list, known)),
+            true,
+            |slot| {
+                ft8_decode(
+                    &params,
+                    &self.extras,
+                    search,
+                    None,
+                    None,
+                    &mut self.state,
+                    slot,
+                    None,
+                    None,
+                    Some((&list, known)),
+                )
+            },
         ))
     }
 }
@@ -627,7 +638,7 @@ fn base_request<'a, P>(
     osd: bool,
     strictness: DecodeStrictness,
     eq: EqMode,
-    slot: &SlotInput<'a>,
+    slot: &DecodeInput<'a>,
     on_result: Option<&'a (dyn Fn(&DecodeResult) + Sync)>,
 ) -> DecodeRequest<'a, P>
 where
@@ -638,6 +649,7 @@ where
             .osd(osd)
             .strictness(strictness)
             .eq_mode(eq);
+    req.soft = slot.soft;
     if let Some(f) = params.rx_freq_hz {
         req = req.freq_hint(f);
     }
@@ -737,7 +749,7 @@ fn rows<P: Protocol>(
 /// free-form hint's rows are `Ap { iaptype: None }` whatever bits it locked.
 fn frame_decode<P, F>(
     state: &mut FrameState,
-    slot: &SlotInput<'_>,
+    slot: &DecodeInput<'_>,
     on_row: Option<OnRow<'_, DecodeResult>>,
     gain: Option<f32>,
     learn: bool,
@@ -768,7 +780,7 @@ where
         Some(n) => state
             .recent
             .iter()
-            .find(|(p, _)| *p == n - 2)
+            .find(|(p, _)| Some(*p) == n.checked_sub(2))
             .map(|(_, r)| r.as_slice())
             .unwrap_or(&[]),
         None => &[],
@@ -826,7 +838,9 @@ where
 #[cfg(feature = "ft8")]
 fn remember(state: &mut FrameState, period: Option<i64>, results: Vec<DecodeResult>) {
     let Some(n) = period else { return };
-    state.recent.retain(|(p, _)| *p > n - 2 && *p != n);
+    state
+        .recent
+        .retain(|(p, _)| n.checked_sub(2).is_none_or(|min| *p > min) && *p != n);
     state.recent.push((n, results));
 }
 
@@ -898,7 +912,7 @@ impl Decodable for crate::Ft8 {
         params: &DecodeParams,
         extras: &Ft8Extras,
         state: &mut FrameState,
-        slot: &SlotInput<'_>,
+        slot: &DecodeInput<'_>,
         on_row: Option<OnRow<'_, DecodeResult>>,
     ) -> SlotResult<DecodeResult> {
         let _call = crate::ft8::stage_timing::Call::begin();
@@ -918,7 +932,7 @@ impl Decodable for crate::Ft8 {
         params: &DecodeParams,
         extras: &Ft8Extras,
         state: &mut FrameState,
-        slot: &SlotInput<'_>,
+        slot: &DecodeInput<'_>,
         on_row: Option<OnRow<'_, DecodeResult>>,
         full: bool,
     ) -> SlotResult<DecodeResult> {
@@ -1012,7 +1026,7 @@ fn ft8_decode(
     sniper: Option<(Sniper, f32)>,
     gain: Option<f32>,
     state: &mut FrameState,
-    slot: &SlotInput<'_>,
+    slot: &DecodeInput<'_>,
     on_row: Option<OnRow<'_, DecodeResult>>,
     staged: Option<(
         &mut crate::ft8::decode::Staged,
@@ -1049,6 +1063,7 @@ fn ft8_decode(
                     .osd(s.osd)
                     .strictness(strictness)
                     .eq_mode(extras.eq);
+                req.soft = slot.soft;
                 req = req.ap_hint(&ap);
                 if let Some(cb) = cb {
                     req = req.on_result(cb);
@@ -1166,7 +1181,7 @@ impl Decodable for crate::Ft4 {
         params: &DecodeParams,
         extras: &Ft4Extras,
         state: &mut FrameState,
-        slot: &SlotInput<'_>,
+        slot: &DecodeInput<'_>,
         on_row: Option<OnRow<'_, DecodeResult>>,
     ) -> SlotResult<DecodeResult> {
         let (s, strictness) = ft4_search(params.depth).tuned(&extras.tuning);
@@ -1231,7 +1246,7 @@ macro_rules! fst4_decodable {
                 params: &DecodeParams,
                 extras: &Fst4Extras,
                 state: &mut FrameState,
-                slot: &SlotInput<'_>,
+                slot: &DecodeInput<'_>,
                 on_row: Option<OnRow<'_, DecodeResult>>,
             ) -> SlotResult<DecodeResult> {
                 // `fst4_decode.f90:53,234-248,308-309,421-423`: OSD at every

@@ -425,7 +425,7 @@ macro_rules! q65_decodable {
                 params: &DecodeParams,
                 extras: &Q65Extras,
                 state: &mut Q65State,
-                slot: &SlotInput<'_>,
+                slot: &super::DecodeInput<'_>,
                 on_row: Option<OnRow<'_, Q65Result>>,
             ) -> SlotResult<Q65Result> {
                 decode::<$ty>(params, extras, state, slot, on_row)

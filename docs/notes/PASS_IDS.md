@@ -15,8 +15,10 @@ the code is the authority.
 | FT4, FST4 | 0, 1, 6, 2, 3 (tried in this order) | BP on `llra`, `llrb`, `llre` (nsym 4, FST4 only), `llrc` (nsym `LLR_NSYM_MAX`), `llrd` (not on FT4) | `Bp` |
 | FT4, FST4 | 4, 5 | OSD at depth 2, depth 3 (`engine/pipeline.rs`) | `Osd` |
 | FT4, FST4 | 12, 5, 8, 9, 11, 10 | QSO-context a-priori for `iaptype` 1..6 (`decoder/frame.rs::pass_of`); a free-form `ap_hint` uses the same list (5, 6..=11, 12, and 13 with `grid_rr73`) for whatever it locks | `Ap { iaptype }` (below) |
+| FT8, FT4, FST4 | 32 | blind soft bits combined across distinct periods | `SoftCombined { periods }` |
+| WSPR, JT9, FST4W | 0 | combined soft bits, using variant 0 in FST4W | `SoftCombined { periods }` |
 | FST4W | 0..=3 | the LLR variant (nsym 1, 2, 4, 8), **not a decode pass** | `None` |
-| WSPR, JT9, JT65, Q65 | 0 | nothing recorded | `None` |
+| WSPR, JT9, JT65, Q65 | 0 | no method recorded | `None` |
 
 **The collisions.** On FT4 and FST4, **5** is both OSD depth 3 and the a-priori pass of `iaptype` 2, and **6** is
 both the nsym-4 BP rung (FST4) and a free-form hint's pass. Across modes, **4** is BP on `llre` in FT8 and OSD depth 2

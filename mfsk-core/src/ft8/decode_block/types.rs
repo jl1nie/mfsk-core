@@ -377,8 +377,9 @@ impl StaircaseBp {
     pub(in crate::ft8) const BUILD_DEFAULT: Self = Self::MinSum;
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::ft8) struct PassCtx {
+#[derive(Clone, Copy)]
+pub(in crate::ft8) struct PassCtx<'a> {
+    pub soft: Option<&'a crate::engine::combining::Round>,
     pub imetric: u8,
     /// `ndepth <= 2` (`jt9 -d1/-d2`, [`WsjtxDepth::D1`](crate::ft8::decode::WsjtxDepth)
     /// and `D2`): a higher nsync floor, see [`PassCtx::nsync_floor`].
@@ -391,15 +392,28 @@ pub(in crate::ft8) struct PassCtx {
     /// (blind passes only) while `nzhsym < 50`, i.e. in the early
     /// checkpoint; the final one and everything without a checkpoint
     /// structure run AP.
+    #[cfg_attr(
+        not(any(feature = "fft-rustfft", feature = "cells-ap")),
+        allow(dead_code)
+    )]
     pub ap: bool,
     /// Skip the staircase's variant `d` (`llrd` at one symbol, run after `llra` fails): the cells flow sets it for a candidate whose search score is under
     /// `CellsWorker`'s floor ([`CELLS_D_MIN_SCORE`](super::CELLS_D_MIN_SCORE)). Off in every WSJT-X-shaped path.
     pub skip_d: bool,
     /// The OSD fallback's runs ([`OsdSeeds`]); `Faithful` everywhere but a cells worker that asks otherwise.
+    #[cfg_attr(not(any(feature = "fft-rustfft", feature = "osd")), allow(dead_code))]
     pub osd_seeds: OsdSeeds,
     /// When the OSD fallback runs ([`OsdMode`]).
+    #[cfg_attr(
+        not(any(feature = "fft-rustfft", feature = "osd", feature = "cells-ap")),
+        allow(dead_code)
+    )]
     pub osd_mode: OsdMode,
     /// The candidate's hard-sync count from the search (of 21), for `OsdRank`; 0 where unknown.
+    #[cfg_attr(
+        not(all(feature = "cells-flow", any(feature = "fft-rustfft", feature = "osd"))),
+        allow(dead_code)
+    )]
     pub hs: u8,
     /// The staircase's BP ([`StaircaseBp`]): sum-product for the faithful pipeline, min-sum for the embedded flows.
     pub bp: StaircaseBp,
@@ -407,6 +421,10 @@ pub(in crate::ft8) struct PassCtx {
     /// QSO passes; `fft-rustfft` builds only). On everywhere but a cells worker, whose options choose it
     /// ([`CellsOptions::ladder_ap`](super::CellsOptions)): `docs/notes/FIXED_POINT_DECOUPLING_PLAN.md` S4. Not the cells flow's
     /// own QSO-context rung, which [`ap`](Self::ap) and `ap_ctx` gate.
+    #[cfg_attr(
+        not(any(feature = "fft-rustfft", feature = "cells-ap")),
+        allow(dead_code)
+    )]
     pub ladder_ap: bool,
     /// The cells flow's gate before BP (`BpGate`) and the candidate's hard-sync count it reads; `None` everywhere else.
     #[cfg(feature = "cells-flow")]
@@ -464,9 +482,10 @@ impl PartialEq for GateCtx {
 #[cfg(feature = "cells-flow")]
 impl Eq for GateCtx {}
 
-impl PassCtx {
+impl PassCtx<'_> {
     /// Pass 1: `imetric` 1.
-    pub(in crate::ft8) const FIRST: PassCtx = PassCtx {
+    pub(in crate::ft8) const FIRST: Self = PassCtx {
+        soft: None,
         imetric: 1,
         low_depth: false,
         contest: false,
@@ -487,18 +506,18 @@ impl PassCtx {
 
     /// This context with the faithful ladder's AP step on or off ([`ladder_ap`](Self::ladder_ap)).
     #[cfg(feature = "cells-flow")]
-    pub(in crate::ft8) const fn with_ladder_ap(self, ladder_ap: bool) -> PassCtx {
+    pub(in crate::ft8) const fn with_ladder_ap(self, ladder_ap: bool) -> Self {
         PassCtx { ladder_ap, ..self }
     }
 
     /// This context with the staircase's BP `bp`.
-    pub(in crate::ft8) const fn with_bp(self, bp: StaircaseBp) -> PassCtx {
+    pub(in crate::ft8) const fn with_bp(self, bp: StaircaseBp) -> Self {
         PassCtx { bp, ..self }
     }
 
     /// This context with the gate before BP (the cells flow).
     #[cfg(feature = "cells-flow")]
-    pub(in crate::ft8) const fn with_gate(self, gate: Option<GateCtx>) -> PassCtx {
+    pub(in crate::ft8) const fn with_gate(self, gate: Option<GateCtx>) -> Self {
         PassCtx { gate, ..self }
     }
 
@@ -507,19 +526,19 @@ impl PassCtx {
     pub(in crate::ft8) const fn with_ap_context(
         self,
         ap_ctx: Option<super::ap_context::ApContext>,
-    ) -> PassCtx {
+    ) -> Self {
         PassCtx { ap_ctx, ..self }
     }
 
     /// This context with the blind-CQ rung on or off ([`blind_cq`](Self::blind_cq)).
     #[cfg(feature = "cells-ap")]
-    pub(in crate::ft8) const fn with_blind_cq(self, blind_cq: bool) -> PassCtx {
+    pub(in crate::ft8) const fn with_blind_cq(self, blind_cq: bool) -> Self {
         PassCtx { blind_cq, ..self }
     }
 
     /// This context with the OSD fallback's timing and the candidate's search hard-sync count set.
     #[cfg(feature = "cells-flow")]
-    pub(in crate::ft8) const fn with_osd_mode(self, osd_mode: OsdMode, hs: u8) -> PassCtx {
+    pub(in crate::ft8) const fn with_osd_mode(self, osd_mode: OsdMode, hs: u8) -> Self {
         PassCtx {
             osd_mode,
             hs,
@@ -529,13 +548,13 @@ impl PassCtx {
 
     /// This context with the OSD fallback's runs chosen.
     #[cfg(feature = "cells-flow")]
-    pub(in crate::ft8) const fn with_osd_seeds(self, osd_seeds: OsdSeeds) -> PassCtx {
+    pub(in crate::ft8) const fn with_osd_seeds(self, osd_seeds: OsdSeeds) -> Self {
         PassCtx { osd_seeds, ..self }
     }
 
     /// This context without the staircase's variant `d` when `skip` is set.
     #[cfg(feature = "cells-flow")]
-    pub(in crate::ft8) const fn skip_d(self, skip: bool) -> PassCtx {
+    pub(in crate::ft8) const fn skip_d(self, skip: bool) -> Self {
         PassCtx {
             skip_d: skip,
             ..self
@@ -543,12 +562,16 @@ impl PassCtx {
     }
 
     /// This context without the AP passes (the early checkpoint).
-    pub(in crate::ft8) const fn without_ap(self) -> PassCtx {
-        PassCtx { ap: false, ..self }
+    pub(in crate::ft8) const fn without_ap(self) -> Self {
+        PassCtx {
+            ap: false,
+            soft: None,
+            ..self
+        }
     }
 
     /// This context with `ncontest != 0` when `on` is set.
-    pub(in crate::ft8) const fn contest(self, on: bool) -> PassCtx {
+    pub(in crate::ft8) const fn contest(self, on: bool) -> Self {
         PassCtx {
             contest: on,
             ..self
@@ -556,7 +579,7 @@ impl PassCtx {
     }
 
     /// This context for a `jt9 -d1/-d2` tier (`ndepth <= 2`) when `low` is set.
-    pub(in crate::ft8) const fn low_depth(self, low: bool) -> PassCtx {
+    pub(in crate::ft8) const fn low_depth(self, low: bool) -> Self {
         PassCtx {
             low_depth: low,
             ..self
@@ -588,7 +611,7 @@ impl PassCtx {
     /// decode whose first pass is `self`: `ft8_decode.f90` v3.0.0 sets
     /// `imetric=1` for pass 1 and `imetric=2` for passes 2 and 3; the tier
     /// (`low_depth`) carries over.
-    pub(in crate::ft8) const fn round(self, round: usize) -> PassCtx {
+    pub(in crate::ft8) const fn round(self, round: usize) -> Self {
         PassCtx {
             imetric: if round == 0 { 1 } else { 2 },
             ..self

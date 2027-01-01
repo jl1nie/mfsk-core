@@ -2946,7 +2946,41 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
         }
     }
 
-    let (bp, pass_id) = accepted?;
+    let (info, hard_errors, pass_id, method) = if let Some((bp, id)) = accepted {
+        (bp.info, bp.hard_errors, id, method_of_pass(id))
+    } else {
+        use crate::engine::FecOpts;
+        let round = pass.soft?;
+        #[cfg(feature = "fixed-point-llr")]
+        let llr = &llr_a_fast
+            .llra
+            .map(crate::engine::scalar::LlrScalar::to_f32);
+        #[cfg(not(feature = "fixed-point-llr"))]
+        let llr = &llr_a_fast.llra;
+        let opts = FecOpts {
+            bp_max_iter,
+            osd_depth: if depth.osd && q > 6 { 2 } else { 0 },
+            verify_info: Some(check_crc14),
+            ..FecOpts::default()
+        };
+        let (r, periods) = round
+            .candidate(
+                cand.freq_hz,
+                refined_dt + crate::ft8::refine_fine::XDT_OFFSET_S,
+                cand.score,
+            )
+            .retry_fec::<crate::fec::Ldpc174_91>(llr, &opts)?;
+        if r.hard_errors > strictness.ft8_nharderrors_max() {
+            return None;
+        }
+        (
+            r.info,
+            r.hard_errors,
+            crate::engine::combining::PASS,
+            Some(DecodeMethod::SoftCombined { periods }),
+        )
+    };
+    let message77: &[u8; 77] = info[..77].try_into().ok()?;
     // One decode, then the acceptance policy. Rejecting a
     // CRC-passing-but-garbage message matters here beyond the decode
     // list: `.sic_rounds()` and `.sic_early()` subtract what they
@@ -2954,22 +2988,22 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
     // and takes the real signal underneath with it — see
     // `FrameDecodable::MESSAGE_FILTER_DEFAULT`.
     if Pol::CAN_REJECT {
-        let message = unpack77_fields(&bp.message77, &CallsignHashTable::new())?;
+        let message = unpack77_fields(message77, &CallsignHashTable::new())?;
         if !policy_accepts(policy, &message, pass) {
             return None;
         }
     } else {
-        lite_accepted(&bp.message77, pass)?;
+        lite_accepted(message77, pass)?;
     }
-    if known.iter().any(|r| *r.message77() == bp.message77) {
+    if known.iter().any(|r| r.message77() == message77) {
         return None;
     }
-    let itone: [u8; 79] = crate::engine::tx::message_to_tones::<crate::ft8::Ft8>(&bp.message77)
+    let itone: [u8; 79] = crate::engine::tx::message_to_tones::<crate::ft8::Ft8>(message77)
         .try_into()
         .expect("FT8 has 79 symbols");
     let snr_db = super::super::llr::compute_snr_db(cs_scratch, &itone);
     Some(DecodeResult {
-        info: bp.info.into_boxed_slice(),
+        info: info.into_boxed_slice(),
         freq_hz: cand.freq_hz,
         // ft8b.f90 `xdt=(ibest-1)*dt2`: what is reported, and where the signal is subtracted from.
         // `refined_dt` is in `ibest` convention where a fine sync ran (the host path:
@@ -2979,10 +3013,10 @@ pub(in crate::ft8) fn process_one_candidate_inner<Pol: MessagePolicy>(
         // reader of `dt_sec` (`xsnr2_db_simple`, `compute_xsig_wsjtx`) compensates the same way.
         // Not checked on the CoreS3 (`time_sync::record_decode_dt`); #722.
         dt_sec: refined_dt + crate::ft8::refine_fine::XDT_OFFSET_S,
-        hard_errors: bp.hard_errors,
+        hard_errors,
         sync_score: cand.score,
         pass: pass_id,
-        method: method_of_pass(pass_id),
+        method,
         sync_cv,
         snr_db,
     })
