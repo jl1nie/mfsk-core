@@ -305,7 +305,7 @@ pub struct MfskParams {
     pub size: u32,
     /// `MFSK_DEPTH_*`: `ndepth & 7`. 0 is the default, Deep (the GUI's).
     pub depth: u32,
-    /// `MFSK_PARAM_*` bits: averaging (`ndepth & 16`, JT65 and Q65), deep
+    /// `MFSK_PARAM_*` bits: averaging across numbered periods, deep
     /// search (`ndepth & 32`, JT65), EME delay (`emedelay`).
     pub flags: u32,
     /// `MFSK_AP_*`: AP off, CQ only (`lapcqonly`), or every hypothesis the
@@ -500,13 +500,16 @@ pub struct MfskDecode {
     /// Appended.
     pub hash22: u32,
     /// How the row was decoded (`RowDetail::method`, #696): one of the
-    /// `MFSK_METHOD_*` constants, `MFSK_METHOD_NONE` where the mode records none (WSPR,
-    /// JT9, JT65, Q65, FST4W). Read this, not `pass`. Appended.
+    /// `MFSK_METHOD_*` constants. WSPR, JT9 and FST4W report only soft combining.
+    /// JT65 and Q65 report `MFSK_METHOD_NONE`.
     pub method: u8,
     /// With `MFSK_METHOD_AP`: WSJT-X's `iaptype` (1 `CQ ...`, 2 `MyCall ...`, 3 `MyCall
     /// DxCall ...`, 4 `... RRR`, 5 `... 73`, 6 `... RR73`), `0` for a free-form hint
     /// that has no such number. `0` for every other method. Appended.
     pub iaptype: u8,
+    /// With `MFSK_METHOD_SOFT_COMBINED`, the number of distinct periods
+    /// including the current one. Zero for all other methods.
+    pub combined_periods: u8,
 }
 
 /// [`MfskDecode::stage`]: not from a prefix sequence.
@@ -700,6 +703,9 @@ pub struct MfskIqDecode {
     pub method: u8,
     /// As `MfskDecode::iaptype`. Appended (#696).
     pub iaptype: u8,
+    /// With `MFSK_METHOD_SOFT_COMBINED`, the number of distinct periods
+    /// including the current one. Zero for all other methods.
+    pub combined_periods: u8,
 }
 
 /// The wideband IQ receiver handle.

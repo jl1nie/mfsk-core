@@ -178,6 +178,8 @@ pub const MFSK_METHOD_AP: u8 = 3;
 pub const MFSK_METHOD_LIST_A7: u8 = 4;
 /// `MfskDecode::method`: FT8's a8 list decode.
 pub const MFSK_METHOD_LIST_A8: u8 = 5;
+/// Cross-period soft combining. See `MfskDecode::combined_periods`.
+pub const MFSK_METHOD_SOFT_COMBINED: u8 = 6;
 
 // ──────────────────────────────────────────────────────────────────────────
 // Capability bits
@@ -4798,6 +4800,7 @@ pub unsafe extern "C" fn mfsk_iq_poll(rx: *mut MfskIqReceiver, out: *mut MfskIqD
         hash22: 0,
         method: 0,
         iaptype: 0,
+        combined_periods: 0,
     };
     // The detail exactly as the channel decoder's own row gives it.
     let row = decoder::row_of(v.mode, &d.decoded, &d.detail);
@@ -4813,6 +4816,7 @@ pub unsafe extern "C" fn mfsk_iq_poll(rx: *mut MfskIqReceiver, out: *mut MfskIqD
     v.hash22 = row.hash22;
     v.method = row.method;
     v.iaptype = row.iaptype;
+    v.combined_periods = row.combined_periods;
     let mut end = d.decoded.text.len().min(v.text.len() - 1);
     while !d.decoded.text.is_char_boundary(end) {
         end -= 1;

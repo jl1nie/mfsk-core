@@ -70,7 +70,7 @@ public struct Decode: Sendable, Equatable {
     /// `result%hash22`). nil on every other row.
     public let hash22: UInt32?
     /// How the row was decoded (`MFSK_METHOD_*`, #696): nil where the mode
-    /// records none (WSPR, JT9, JT65, Q65, FST4W).
+    /// records none. WSPR, JT9 and FST4W report only soft combining.
     public let method: DecodeMethod?
 
     /// When in a period a prefix sequence found a row (`MFSK_STAGE_*`, #572).
@@ -102,7 +102,7 @@ public struct Decode: Sendable, Equatable {
         self.keyBits = raw.key_bits
         self.delivery = detail.delivery
         self.hash22 = detail.hash22
-        self.method = DecodeMethod(method: raw.method, iaptype: raw.iaptype)
+        self.method = DecodeMethod(method: raw.method, iaptype: raw.iaptype, periods: raw.combined_periods)
         switch Int32(raw.stage) {
         case MFSK_STAGE_EARLY: self.stage = .early
         case MFSK_STAGE_FINAL: self.stage = .final
@@ -126,15 +126,18 @@ public enum DecodeMethod: Sendable, Equatable {
     case listA7
     /// FT8's a8 list decode: a call in the QSO.
     case listA8
+    /// Soft bits from distinct periods, including the current one.
+    case softCombined(periods: UInt8)
 
     /// nil for `MFSK_METHOD_NONE`, and for a code a newer library adds.
-    init?(method: UInt8, iaptype: UInt8) {
+    init?(method: UInt8, iaptype: UInt8, periods: UInt8) {
         switch Int32(method) {
         case MFSK_METHOD_BP: self = .bp
         case MFSK_METHOD_OSD: self = .osd
         case MFSK_METHOD_AP: self = .ap(iaptype: iaptype == 0 ? nil : iaptype)
         case MFSK_METHOD_LIST_A7: self = .listA7
         case MFSK_METHOD_LIST_A8: self = .listA8
+        case MFSK_METHOD_SOFT_COMBINED: self = .softCombined(periods: periods)
         default: return nil
         }
     }

@@ -142,6 +142,7 @@ fun main() {
             check("FT8 reports its numbers, so none is null",
                   r.syncCv != null && r.hardErrors != null)
             checkEq("the key is the 77-bit message", r.keyBits, 77)
+            checkEq("a single-slot row has no combined count", r.combinedPeriods, null)
             checkEq("packed into ten bytes of hex", r.key.length, 20)
             checkEq("and no listener means no delivery", r.delivery, null)
             check("nothing needed the hash table here", !r.hashResolved)

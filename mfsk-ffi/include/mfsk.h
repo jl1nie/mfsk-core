@@ -183,6 +183,11 @@
 #define MFSK_METHOD_LIST_A8 5
 
 /**
+ * Cross-period soft combining. See `MfskDecode::combined_periods`.
+ */
+#define MFSK_METHOD_SOFT_COMBINED 6
+
+/**
  * The mode is the 77-bit-message slot family (FT8, FT4, FST4): the AP
  * hint, equalisation and message filter of `MfskExtras` apply, and the
  * parameter block's station and QSO context build the QSO-context AP
@@ -458,7 +463,7 @@
 #define MFSK_DEPTH_DEEP 3
 
 /**
- * [`MfskParams::flags`]: average over periods (`ndepth & 16`; JT65, Q65).
+ * [`MfskParams::flags`]: average over numbered periods in every slot mode.
  */
 #define MFSK_PARAM_AVERAGING (1 << 0)
 
@@ -1191,8 +1196,8 @@ typedef struct MfskDecode {
     uint32_t hash22;
     /**
      * How the row was decoded (`RowDetail::method`, #696): one of the
-     * `MFSK_METHOD_*` constants, `MFSK_METHOD_NONE` where the mode records none (WSPR,
-     * JT9, JT65, Q65, FST4W). Read this, not `pass`. Appended.
+     * `MFSK_METHOD_*` constants. WSPR, JT9 and FST4W report only soft combining.
+     * JT65 and Q65 report `MFSK_METHOD_NONE`.
      */
     uint8_t method;
     /**
@@ -1201,6 +1206,11 @@ typedef struct MfskDecode {
      * that has no such number. `0` for every other method. Appended.
      */
     uint8_t iaptype;
+    /**
+     * With `MFSK_METHOD_SOFT_COMBINED`, the number of distinct periods
+     * including the current one. Zero for all other methods.
+     */
+    uint8_t combined_periods;
 } MfskDecode;
 
 /**
@@ -1465,7 +1475,7 @@ typedef struct MfskParams {
      */
     uint32_t depth;
     /**
-     * `MFSK_PARAM_*` bits: averaging (`ndepth & 16`, JT65 and Q65), deep
+     * `MFSK_PARAM_*` bits: averaging across numbered periods, deep
      * search (`ndepth & 32`, JT65), EME delay (`emedelay`).
      */
     uint32_t flags;
@@ -1777,6 +1787,11 @@ typedef struct MfskIqDecode {
      * As `MfskDecode::iaptype`. Appended (#696).
      */
     uint8_t iaptype;
+    /**
+     * With `MFSK_METHOD_SOFT_COMBINED`, the number of distinct periods
+     * including the current one. Zero for all other methods.
+     */
+    uint8_t combined_periods;
 } MfskIqDecode;
 
 /**

@@ -172,9 +172,13 @@ MfskStatus mfsk_decoder_decode_f32(MfskDecoder *dec, const float *samples, ...);
 ```
 
 **`period`** は周期の UTC グリッド上の番号（`utc_seconds / T`）、単発の録音なら
-`MFSK_PERIOD_NONE`（`INT64_MIN`）。連続した周期を必要とする状態 — FT8 の a7、
-JT65 と Q65 の平均 — は番号が与えられたときだけ使われ、Q65 の平均は番号に
-欠番があると最初からやり直す。
+`MFSK_PERIOD_NONE`（`INT64_MIN`）。FT8 の a7 と全モードの平均化は
+周期番号が与えられたときだけ履歴を使う。Q65 の平均は欠番があるとやり直す。
+
+デコーダを持ち続け、`flags |= MFSK_PARAM_AVERAGING` を設定する。Kotlin と Swift
+では `averaging` を使う。JT65 と Q65 はスペクトル平均、FT8・FT4・FST4・FST4W・
+JT9・WSPR は通常の復号に失敗した候補に同一メッセージの軟判定合成を試す。
+[ライブラリの解説](LIBRARY.ja.md)を参照。
 
 ハンドルが他にできること:
 
@@ -222,7 +226,7 @@ p.rx_freq_hz = 1500.0f;
 |---|---|
 | `size` | 呼び出し側が理解している `sizeof(MfskParams)` |
 | `depth` | `ndepth & 7`: `MFSK_DEPTH_FAST` 1、`_NORMAL` 2、`_DEEP` 3。0 は Deep（GUI の既定）。`ndepth` と同じく、探索設定のすべてを決める |
-| `flags` | `MFSK_PARAM_AVERAGING`（bit 0、`ndepth & 16`: JT65、Q65）、`MFSK_PARAM_DEEP_SEARCH`（bit 1、`ndepth & 32`: JT65）、`MFSK_PARAM_EME_DELAY`（bit 2、`emedelay`） |
+| `flags` | `MFSK_PARAM_AVERAGING`（bit 0、周期番号を指定した全スロットモード）、`MFSK_PARAM_DEEP_SEARCH`（bit 1、`ndepth & 32`: JT65）、`MFSK_PARAM_EME_DELAY`（bit 2、`emedelay`） |
 | `ap_mode` | `MFSK_AP_OFF` 0（`lft8apon` オフ）、`_CQ_ONLY` 1（`lapcqonly`）、`_FULL` 2（QSO 文脈が許すすべての仮説）。`_init` はモード自身の既定値を書く: FT8 と JT65 はオフ（GUI の "Enable AP" ボックス）、FT4 は full |
 | `contest` | `ncontest`: `MFSK_CONTEST_NONE` 0、`_GRID_EXCHANGE` 1（NA VHF、WW Digi、ARRL Digi、Q65 pileup）、`_EU_VHF` 2、`_FIELD_DAY` 3、`_RTTY_ROUNDUP` 4、`_FOX` 6、`_HOUND` 7 |
 | `qso_progress` | `nQSOProgress`: `MFSK_QSO_CALLING` 0、`_REPLYING` 1、`_REPORT` 2、`_ROGER_REPORT` 3、`_ROGERS` 4、`_SIGNOFF` 5 |
@@ -249,7 +253,7 @@ AP モード、contest、QSO 進行度、および NaN の帯域や `band_hi_hz 
 `QSO_PROGRESS`、`AP_MODE`、`CONTEST`、`EME_DELAY`）。MSK144・JTTY・ビルドに無いモードは 0。
 語の外のフィールドはそのモードでは何も変えないので、ホストはどの設定が効くかを示せる。
 表と条件は `params_read` のもの（`LIBRARY.md` §2.2）: たとえば `tx_freq_hz` を読むのは
-FT8 だけ、WSPR が読むのは `depth` だけ、`mygrid` を読むモードは無い。Kotlin:
+FT8 だけ、WSPR が読むのは `depth` と `averaging`、`mygrid` を読むモードは無い。Kotlin:
 `Mfsk.fieldsRead(mode)`、`Mfsk.reads(mode, Mfsk.FIELD_*)`。Swift: `Mode.paramsRead`
 （`ParamFields` オプション集合）。
 
@@ -332,7 +336,8 @@ size 版管理である: 古いヘッダでビルドした呼び出し側は短�
 | `key_bits`, `key` | メッセージの識別キー。`key_bits` ビット（FT8・FT4・FST4・Q65 は 77、JT9・JT65 は 72、WSPR と FST4W は 50、キー無しは 0）を、最上位ビットから `key` の 10 バイトに詰め、残りは 0。同じメッセージは、テキストが違っても（片方だけ `<...>` が解決した場合）2 つのデコーダで同じキーになる。1 つのメッセージが 2 つの周波数にあってもキーは 1 つ。77 ビット系のモードでは `mfsk_decoder_copy_info` のブロックの先頭 77 ビット |
 | `delivery` | この行がその周期の何番目の配信か、または何番目の配信だったか。コールバックに渡す行は自分の位置（0, 1, 2…）を持ち、返却される行は自分だった配信の位置を持つので、両者を厳密に対応づけられる。コールバックが見なかった返却行と、コールバックなしの呼び出しの全行は `-1` |
 | `hash22` | **FST4W のみ**（#649）。`MFSK_DECODE_FLAG_HAS_HASH22` が立っているとき有効: `<...>` の行の、未解決の 22 ビット・コールサインハッシュ（上流の `result%hash22`）。コールが未解決の2局はどちらも `<...> PM95AA` と読めるので、ハッシュで区別する。FST4W の行はテキストとハッシュで重複排除すること。末尾に追加。`MfskIqDecode` にも加わる |
-| `method`, `iaptype` | 行をどう復号したか（#696）: `MFSK_METHOD_BP`、`_OSD`、`_AP`、`_LIST_A7`、`_LIST_A8`、モードが記録しない場合（WSPR・JT9・JT65・Q65・FST4W）は `MFSK_METHOD_NONE`。`MFSK_METHOD_AP` のとき `iaptype` は WSJT-X の番号（1 `CQ ...` 〜 6 `... RR73`）で、自由形式のヒントは `0`。`pass` ではなくこちらを読む。末尾に追加。`MfskIqDecode` にも両方が加わる |
+| `method`, `iaptype` | `MFSK_METHOD_BP`、`_OSD`、`_AP`、`_LIST_A7`、`_LIST_A8`、`_SOFT_COMBINED` または `MFSK_METHOD_NONE`。`MFSK_METHOD_AP` のとき `iaptype` は WSJT-X の番号（1 `CQ ...` 〜 6 `... RR73`）で、自由形式のヒントは `0`。 |
+| `combined_periods` | `MFSK_METHOD_SOFT_COMBINED` なら今回を含む受信周期数、それ以外は 0。`MfskDecode` と `MfskIqDecode` の両方で使える。Kotlin は `MfskMethod.SOFT_COMBINED` と `combinedPeriods`、Swift は `.softCombined(periods:)`。 |
 | `stage` | `mfsk_decoder_decode_prefix_*` の呼び出し列がいつその行を見つけたか: `MFSK_STAGE_EARLY`（周期の終わる前の呼び出し — FT8 のチェックポイント A、約 11.8 s、次の周期で応答するのに間に合う）、`MFSK_STAGE_FINAL`（音声が周期全体だった呼び出し）、通常のデコードでは `MFSK_STAGE_NONE`。末尾に追加 |
 
 ### 2.5 ストリーミング取り込み

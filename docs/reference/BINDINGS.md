@@ -179,9 +179,14 @@ MfskStatus mfsk_decoder_decode_f32(MfskDecoder *dec, const float *samples, ...);
 
 **`period`** is the period's index on the UTC grid (`utc_seconds / T`), or
 `MFSK_PERIOD_NONE` (`INT64_MIN`) for a lone recording. The parts of the
-state that need consecutive periods — FT8's a7, JT65's and Q65's averaging
-— are used only when the index is given, and Q65's averaging also restarts
-on a gap in it.
+state that depend on the period index include FT8's a7 list and all
+message averaging. A lone recording leaves them untouched. Q65 restarts
+its average after a gap.
+
+Set `flags |= MFSK_PARAM_AVERAGING` on a persistent decoder to average messages.
+Kotlin and Swift expose `averaging`. JT65 and Q65 keep their spectral averaging.
+FT8, FT4, FST4, FST4W, JT9 and WSPR retry failed candidates with soft bits
+from earlier transmissions of the same message. See [message averaging](LIBRARY.md#2-the-decode-api).
 
 What else the handle does:
 
@@ -230,7 +235,7 @@ p.rx_freq_hz = 1500.0f;
 |---|---|
 | `size` | `sizeof(MfskParams)` as the caller understands it |
 | `depth` | `ndepth & 7`: `MFSK_DEPTH_FAST` 1, `_NORMAL` 2, `_DEEP` 3. 0 is Deep, the GUI's default. Decides every search setting the way `ndepth` does |
-| `flags` | `MFSK_PARAM_AVERAGING` (bit 0, `ndepth & 16`: JT65, Q65), `MFSK_PARAM_DEEP_SEARCH` (bit 1, `ndepth & 32`: JT65), `MFSK_PARAM_EME_DELAY` (bit 2, `emedelay`) |
+| `flags` | `MFSK_PARAM_AVERAGING` (bit 0, all numbered slot modes), `MFSK_PARAM_DEEP_SEARCH` (bit 1, `ndepth & 32`: JT65), `MFSK_PARAM_EME_DELAY` (bit 2, `emedelay`) |
 | `ap_mode` | `MFSK_AP_OFF` 0 (`lft8apon` off), `_CQ_ONLY` 1 (`lapcqonly`), `_FULL` 2 (every hypothesis the QSO context allows). `_init` writes the mode's own default: off for FT8 and JT65 (the GUI's "Enable AP" boxes), full for FT4 |
 | `contest` | `ncontest`: `MFSK_CONTEST_NONE` 0, `_GRID_EXCHANGE` 1 (NA VHF, WW Digi, ARRL Digi, Q65 pileup), `_EU_VHF` 2, `_FIELD_DAY` 3, `_RTTY_ROUNDUP` 4, `_FOX` 6, `_HOUND` 7 |
 | `qso_progress` | `nQSOProgress`: `MFSK_QSO_CALLING` 0, `_REPLYING` 1, `_REPORT` 2, `_ROGER_REPORT` 3, `_ROGERS` 4, `_SIGNOFF` 5 |
@@ -259,7 +264,7 @@ costs is the AP gain, on exactly the weak signals it was for.
 `EME_DELAY`); 0 for MSK144, JTTY and a mode the build lacks. A field outside
 the word changes nothing for the mode, so a host can show which settings are
 effective. The table and its conditions are `params_read`'s (`LIBRARY.md`
-§2.2): for example only FT8 reads `tx_freq_hz`, WSPR reads only `depth`, and
+§2.2): for example only FT8 reads `tx_freq_hz`, WSPR reads `depth` and `averaging`, and
 no mode reads `mygrid`. Kotlin: `Mfsk.fieldsRead(mode)`, `Mfsk.reads(mode,
 Mfsk.FIELD_*)`; Swift: `Mode.paramsRead` (a `ParamFields` option set).
 
@@ -345,7 +350,8 @@ caller's rows after the first landed in the wrong place.
 | `key_bits`, `key` | the message's identity key: `key_bits` bits (77 for FT8, FT4, FST4 and Q65; 72 for JT9 and JT65; 50 for WSPR and FST4W; 0: none), packed most significant bit first into the 10 bytes of `key`, zero-padded. The same message in two decoders has one key even when its text differs (a `<...>` resolved in one only); one message at two frequencies has one key too. For the 77-bit modes it is the first 77 bits of `mfsk_decoder_copy_info`'s block |
 | `delivery` | which delivery of the period this row is, or came from: a row given to the callback carries its position (0, 1, 2...), a returned row the position of the delivery it was, so the two pair exactly. `-1` for a returned row the callback never saw, and for every row of a call with no callback |
 | `hash22` | **FST4W only** (#649), valid with `MFSK_DECODE_FLAG_HAS_HASH22`: the unresolved 22-bit callsign hash of a `<...>` row (`result%hash22` upstream). Two stations whose calls are unresolved both read `<...> PM95AA`; the hash tells them apart, so de-duplicate FST4W rows on text and hash. Appended; `MfskIqDecode` gains it too |
-| `method`, `iaptype` | how the row was decoded (#696): `MFSK_METHOD_BP`, `_OSD`, `_AP`, `_LIST_A7`, `_LIST_A8`, `MFSK_METHOD_NONE` where the mode records none (WSPR, JT9, JT65, Q65, FST4W). With `MFSK_METHOD_AP`, `iaptype` is WSJT-X's number (1 `CQ ...` .. 6 `... RR73`), `0` for a free-form hint. Read these, not `pass`. Appended; `MfskIqDecode` gains both |
+| `method`, `iaptype` | `MFSK_METHOD_BP`, `_OSD`, `_AP`, `_LIST_A7`, `_LIST_A8`, `_SOFT_COMBINED` or `MFSK_METHOD_NONE`. With `MFSK_METHOD_AP`, `iaptype` is WSJT-X's number (1 `CQ ...` .. 6 `... RR73`), or `0` for a free-form hint. |
+| `combined_periods` | Number of received periods including the current one for `MFSK_METHOD_SOFT_COMBINED`, otherwise zero. Available on both `MfskDecode` and `MfskIqDecode`. Kotlin exposes `MfskMethod.SOFT_COMBINED` and `combinedPeriods`, Swift exposes `.softCombined(periods:)`. |
 | `stage` | when a `mfsk_decoder_decode_prefix_*` sequence found the row: `MFSK_STAGE_EARLY` (a call before the period ended — FT8's checkpoint A, ~11.8 s, in time to answer in the next period), `MFSK_STAGE_FINAL` (the call whose audio was the whole period), `MFSK_STAGE_NONE` from a plain decode. Appended |
 
 ### 2.5 Streaming capture

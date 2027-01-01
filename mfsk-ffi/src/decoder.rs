@@ -34,7 +34,7 @@ pub const MFSK_DEPTH_NORMAL: u32 = 2;
 /// `ndepth` 3, the GUI's default and the value 0 means.
 pub const MFSK_DEPTH_DEEP: u32 = 3;
 
-/// [`MfskParams::flags`]: average over periods (`ndepth & 16`; JT65, Q65).
+/// [`MfskParams::flags`]: average over numbered periods in every slot mode.
 pub const MFSK_PARAM_AVERAGING: u32 = 1 << 0;
 /// JT65 deep search (`ndepth & 32`).
 pub const MFSK_PARAM_DEEP_SEARCH: u32 = 1 << 1;
@@ -1206,6 +1206,7 @@ pub(crate) fn row_of(mode: MfskMode, decoded: &Decoded, detail: &RowDetail) -> M
         hash22: decoded.hash22.unwrap_or(0),
         method: MFSK_METHOD_NONE,
         iaptype: 0,
+        combined_periods: 0,
     };
     use mfsk_core::decoder::DecodeMethod;
     match detail.method {
@@ -1217,6 +1218,10 @@ pub(crate) fn row_of(mode: MfskMode, decoded: &Decoded, detail: &RowDetail) -> M
         }
         Some(DecodeMethod::ListA7) => r.method = MFSK_METHOD_LIST_A7,
         Some(DecodeMethod::ListA8) => r.method = MFSK_METHOD_LIST_A8,
+        Some(DecodeMethod::SoftCombined { periods }) => {
+            r.method = MFSK_METHOD_SOFT_COMBINED;
+            r.combined_periods = periods;
+        }
         // `DecodeMethod` is `#[non_exhaustive]`: a method this ABI does not know is none.
         Some(_) | None => {}
     }

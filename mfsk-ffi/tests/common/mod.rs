@@ -33,6 +33,7 @@ pub fn blank_row() -> MfskDecode {
         hash22: 0,
         method: MFSK_METHOD_NONE,
         iaptype: 0,
+        combined_periods: 0,
     }
 }
 

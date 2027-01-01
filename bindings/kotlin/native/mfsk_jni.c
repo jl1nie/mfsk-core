@@ -214,7 +214,7 @@ static jmethodID row_ctor(JNIEnv* env, jclass rowCls) {
         env, rowCls, "<init>",
         "(ILjava/lang/String;FFFLjava/lang/Float;Ljava/lang/Float;Ljava/lang/Integer;"
         "IIZZLjava/lang/String;ILjava/lang/Integer;L" CLS "MfskStage;Ljava/lang/Long;"
-        "L" CLS "MfskMethod;Ljava/lang/Integer;)V");
+        "L" CLS "MfskMethod;Ljava/lang/Integer;Ljava/lang/Integer;)V");
 }
 
 /// `MfskMethod?` from `MfskDecode::method`: null for `MFSK_METHOD_NONE`.
@@ -223,7 +223,8 @@ static jobject method_of(JNIEnv* env, uint8_t method) {
                      : method == MFSK_METHOD_OSD ? "OSD"
                      : method == MFSK_METHOD_AP ? "AP"
                      : method == MFSK_METHOD_LIST_A7 ? "LIST_A7"
-                     : method == MFSK_METHOD_LIST_A8 ? "LIST_A8" : NULL;
+                     : method == MFSK_METHOD_LIST_A8 ? "LIST_A8"
+                     : method == MFSK_METHOD_SOFT_COMBINED ? "SOFT_COMBINED" : NULL;
     if (name == NULL) return NULL;
     jclass c = (*env)->FindClass(env, CLS "MfskMethod");
     if (c == NULL) return NULL;
@@ -312,6 +313,7 @@ static jobject make_row(JNIEnv* env, jclass rowCls, jmethodID ctor, const MfskDe
     jobject hash22 = box_long(env, (r->flags & MFSK_DECODE_FLAG_HAS_HASH22) != 0, r->hash22);
     jobject method = method_of(env, r->method);
     jobject iaptype = box_int(env, r->method == MFSK_METHOD_AP && r->iaptype != 0, r->iaptype);
+    jobject periods = box_int(env, r->method == MFSK_METHOD_SOFT_COMBINED, r->combined_periods);
     if ((*env)->ExceptionCheck(env)) return NULL;
     jobject obj = (*env)->NewObject(
         env, rowCls, ctor,
@@ -321,10 +323,11 @@ static jobject make_row(JNIEnv* env, jclass rowCls, jmethodID ctor, const MfskDe
         (jint)r->info_bits, (jint)r->pass,
         (jboolean)((r->flags & MFSK_DECODE_FLAG_HASH_RESOLVED) != 0),
         (jboolean)((r->flags & MFSK_DECODE_FLAG_COPIED_LAST_TX) != 0),
-        key, (jint)r->key_bits, delivery, stage, hash22, method, iaptype);
+        key, (jint)r->key_bits, delivery, stage, hash22, method, iaptype, periods);
     (*env)->DeleteLocalRef(env, text);
     if (method) (*env)->DeleteLocalRef(env, method);
     if (iaptype) (*env)->DeleteLocalRef(env, iaptype);
+    if (periods) (*env)->DeleteLocalRef(env, periods);
     if (stage) (*env)->DeleteLocalRef(env, stage);
     if (hash22) (*env)->DeleteLocalRef(env, hash22);
     (*env)->DeleteLocalRef(env, key);
@@ -1938,7 +1941,7 @@ Java_io_github_mfskcore_MfskIqReceiver_nativePoll(JNIEnv* env, jclass cls, jlong
         env, rowCls, "<init>",
         "(IILjava/lang/String;DFFFJJZJLjava/lang/Float;Ljava/lang/Float;Ljava/lang/Integer;"
         "IZZLjava/lang/String;ILjava/lang/Integer;L" CLS "MfskStage;Ljava/lang/Long;"
-        "L" CLS "MfskMethod;Ljava/lang/Integer;)V");
+        "L" CLS "MfskMethod;Ljava/lang/Integer;Ljava/lang/Integer;)V");
     if (ctor == NULL) return NULL;
     const size_t n = mfsk_iq_pending(rx);
     jobjectArray out = (*env)->NewObjectArray(env, (jsize)n, rowCls, NULL);
@@ -1961,6 +1964,7 @@ Java_io_github_mfskcore_MfskIqReceiver_nativePoll(JNIEnv* env, jclass cls, jlong
         jobject hash22 = box_long(env, (r.flags & MFSK_DECODE_FLAG_HAS_HASH22) != 0, r.hash22);
         jobject method = method_of(env, r.method);
         jobject iaptype = box_int(env, r.method == MFSK_METHOD_AP && r.iaptype != 0, r.iaptype);
+        jobject periods = box_int(env, r.method == MFSK_METHOD_SOFT_COMBINED, r.combined_periods);
         if ((*env)->ExceptionCheck(env)) return NULL;
         jobject obj = (*env)->NewObject(
             env, rowCls, ctor, (jint)r.channel, (jint)r.mode, text, (jdouble)r.abs_freq_hz,
@@ -1969,11 +1973,12 @@ Java_io_github_mfskcore_MfskIqReceiver_nativePoll(JNIEnv* env, jclass cls, jlong
             (jlong)r.slot_start_utc_ns, sync, cv, hard, (jint)r.pass,
             (jboolean)((r.flags & MFSK_DECODE_FLAG_HASH_RESOLVED) != 0),
             (jboolean)((r.flags & MFSK_DECODE_FLAG_COPIED_LAST_TX) != 0),
-            key, (jint)r.key_bits, delivery, stage, hash22, method, iaptype);
+            key, (jint)r.key_bits, delivery, stage, hash22, method, iaptype, periods);
         (*env)->DeleteLocalRef(env, text);
         (*env)->DeleteLocalRef(env, key);
         if (method) (*env)->DeleteLocalRef(env, method);
         if (iaptype) (*env)->DeleteLocalRef(env, iaptype);
+        if (periods) (*env)->DeleteLocalRef(env, periods);
         if (hash22) (*env)->DeleteLocalRef(env, hash22);
         if (sync) (*env)->DeleteLocalRef(env, sync);
         if (cv) (*env)->DeleteLocalRef(env, cv);

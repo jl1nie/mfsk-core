@@ -91,14 +91,15 @@ data class MfskDecode(
     /// stations that both read `<...> PM95AA` can be told apart (WSJT-X's
     /// `result%hash22`). Null on every other row, and on a resolved one.
     val hash22: Long? = null,
-    /// How the row was decoded: plain BP, the OSD fallback, an a-priori decode
-    /// ([iaptype] says what was assumed) or one of FT8's list decodes. Null
-    /// where the mode records none: WSPR, JT9, JT65, Q65, FST4W (`MFSK_METHOD_*`, #696).
+    /// How the row was decoded. WSPR, JT9 and FST4W report only soft
+    /// combining. Null for JT65 and Q65.
     val method: MfskMethod? = null,
     /// With [MfskMethod.AP]: WSJT-X's `iaptype` (1 `CQ ...`, 2 `MyCall ...`,
     /// 3 `MyCall DxCall ...`, 4 `... RRR`, 5 `... 73`, 6 `... RR73`); null for a
     /// free-form hint, which upstream has no number for, and for every other method.
     val iaptype: Int? = null,
+    /// With [MfskMethod.SOFT_COMBINED], the number of periods including the current one.
+    val combinedPeriods: Int? = null,
 ) {
     val modeName: String get() = Mfsk.modeName(mode)
 }
@@ -115,6 +116,8 @@ enum class MfskMethod {
     LIST_A7,
     /// FT8's a8 list decode: a call in the QSO.
     LIST_A8,
+    /// Soft bits combined across distinct periods.
+    SOFT_COMBINED,
 }
 
 /// When in a period a [MfskDecoder.decodePrefix] sequence found a row
@@ -1560,6 +1563,8 @@ class MfskIqDecode internal constructor(
     val method: MfskMethod? = null,
     /// As [MfskDecode.iaptype].
     val iaptype: Int? = null,
+    /// With [MfskMethod.SOFT_COMBINED], the number of periods including the current one.
+    val combinedPeriods: Int? = null,
 ) {
     /// UTC of the slot start, ns since the Unix epoch, or null on a
     /// free-running grid.
